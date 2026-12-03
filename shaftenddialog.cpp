@@ -85,18 +85,27 @@ ShaftKeywayDialog::ShaftKeywayDialog(int index, int segCount, double segDiameter
         stdBtn->setToolTip(tr("KS 평행키 표의 축 지름 범위(6~130) 밖입니다."));
     }
     sizeForm->addRow(stdBtn);
-    m_upper  = makeSpin(this, 0.001);
-    m_center = makeSpin(this, -100000.0);
-    m_lower  = makeSpin(this, 0.001);
-    m_depth  = makeSpin(this, 0.001);
-    sizeForm->addRow(tr("상단 (홈 중앙선 → 위쪽 벽) :"), m_upper);
-    sizeForm->addRow(tr("중앙 (축 중심선 → 홈 중앙선, 위쪽 +) :"), m_center);
-    sizeForm->addRow(tr("하단 (홈 중앙선 → 아래쪽 벽) :"), m_lower);
-    sizeForm->addRow(tr("홈 깊이 (축 윗면 → 홈 바닥, 단면·3D) :"), m_depth);
+    m_width = makeSpin(this, 0.001);
+    m_depth = makeSpin(this, 0.001);
+    sizeForm->addRow(tr("홈 폭 :"), m_width);
+    sizeForm->addRow(tr("홈 깊이 (축 표면 → 홈 바닥) :"), m_depth);
     mainLayout->addWidget(sizeBox);
 
-    m_section = new QCheckBox(tr("단면으로 표시 (위쪽 절반을 해칭 단면으로)"), this);
-    mainLayout->addWidget(m_section);
+    // 표시 위치: 겹쳐 고를 수 있다
+    //   상단/하단 = 윗면/아랫면에 놓인 홈을 단면 노치로(해칭 없음), 중앙 = 정면 홈 외곽
+    QGroupBox *posBox = new QGroupBox(tr("위치"), this);
+    QHBoxLayout *posBoxRow = new QHBoxLayout(posBox);
+    m_posTop    = new QCheckBox(tr("상단"), posBox);
+    m_posCenter = new QCheckBox(tr("중앙"), posBox);
+    m_posBottom = new QCheckBox(tr("하단"), posBox);
+    m_posTop->setToolTip(tr("축 윗면의 홈 — 홈 깊이만큼 파인 단면으로 표시 (해칭 없음)"));
+    m_posCenter->setToolTip(tr("축 정면(보는 쪽)의 홈 — 홈 외곽(직선+반원)으로 표시"));
+    m_posBottom->setToolTip(tr("축 아랫면의 홈 — 홈 깊이만큼 파인 단면으로 표시 (해칭 없음)"));
+    posBoxRow->addWidget(m_posTop);
+    posBoxRow->addWidget(m_posCenter);
+    posBoxRow->addWidget(m_posBottom);
+    posBoxRow->addStretch(1);
+    mainLayout->addWidget(posBox);
 
     m_info = new QLabel(this);
     m_info->setWordWrap(true);
@@ -111,8 +120,10 @@ ShaftKeywayDialog::ShaftKeywayDialog(int index, int segCount, double segDiameter
     connect(m_open,    &QRadioButton::toggled, this, &ShaftKeywayDialog::updateState);
     connect(m_closed,  &QRadioButton::toggled, this, &ShaftKeywayDialog::updateState);
     connect(m_ref, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ShaftKeywayDialog::updateState);
-    connect(m_section, &QCheckBox::toggled, this, &ShaftKeywayDialog::updateState);
-    QDoubleSpinBox *spins[] = {m_offset, m_length, m_upper, m_center, m_lower, m_depth};
+    connect(m_posTop,    &QCheckBox::toggled, this, &ShaftKeywayDialog::updateState);
+    connect(m_posCenter, &QCheckBox::toggled, this, &ShaftKeywayDialog::updateState);
+    connect(m_posBottom, &QCheckBox::toggled, this, &ShaftKeywayDialog::updateState);
+    QDoubleSpinBox *spins[] = {m_offset, m_length, m_width, m_depth};
     for (QDoubleSpinBox *sp : spins)
         connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &ShaftKeywayDialog::updateState);
 
@@ -149,8 +160,8 @@ ShaftKeyway ShaftKeywayDialog::defaultFor(int index, int segCount, double segDia
 }
 
 void ShaftKeywayDialog::setKeyway(const ShaftKeyway &k) {
-    QWidget *widgets[] = {m_open, m_closed, m_ref, m_offset, m_length, m_upper, m_center, m_lower, m_depth,
-                          m_section};
+    QWidget *widgets[] = {m_open, m_closed, m_ref, m_offset, m_length, m_width, m_depth,
+                          m_posTop, m_posCenter, m_posBottom};
     for (QWidget *w : widgets) w->blockSignals(true);
     const bool open = k.type == ShaftKeywayType::Open &&
                       (canOpen(ShaftKeywayRef::Left) || canOpen(ShaftKeywayRef::Right));
@@ -159,11 +170,12 @@ void ShaftKeywayDialog::setKeyway(const ShaftKeyway &k) {
     m_ref->setCurrentIndex(int(k.ref));
     m_offset->setValue(k.offset);
     m_length->setValue(k.length);
-    m_upper->setValue(k.upper);
-    m_center->setValue(k.center);
-    m_lower->setValue(k.lower);
+    m_width->setValue(k.width());
+    m_center = k.center;
     m_depth->setValue(k.sectionDepth);
-    m_section->setChecked(k.showSection);
+    m_posTop->setChecked(k.posTop);
+    m_posCenter->setChecked(k.posCenter);
+    m_posBottom->setChecked(k.posBottom);
     for (QWidget *w : widgets) w->blockSignals(false);
     updateState();
 }
@@ -176,20 +188,20 @@ ShaftKeyway ShaftKeywayDialog::keyway() const {
     k.ref    = (r == 1) ? ShaftKeywayRef::Left : (r == 2) ? ShaftKeywayRef::Right : ShaftKeywayRef::Center;
     k.offset = (k.type == ShaftKeywayType::Open || k.ref == ShaftKeywayRef::Center) ? 0.0 : m_offset->value();
     k.length = m_length->value();
-    k.upper  = m_upper->value();
-    k.center = m_center->value();
-    k.lower  = m_lower->value();
+    k.upper  = m_width->value() * 0.5;
+    k.lower  = k.upper;
+    k.center = m_center;
     k.sectionDepth = m_depth->value();
-    k.showSection  = m_section->isChecked();
+    k.posTop    = m_posTop->isChecked();
+    k.posCenter = m_posCenter->isChecked();
+    k.posBottom = m_posBottom->isChecked();
     return k;
 }
 
 void ShaftKeywayDialog::applyStandard() {
     double w = 0.0, d = 0.0;
     if (!ShaftKeyway::standardSize(m_segDiameter, w, d)) return;
-    m_upper->setValue(w * 0.5);
-    m_lower->setValue(w * 0.5);
-    m_center->setValue(0.0);
+    m_width->setValue(w);
     m_depth->setValue(d);
 }
 

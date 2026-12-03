@@ -84,6 +84,15 @@ private:
   QJsonObject toolInsertBearing(const QJsonObject &args);      // 축 구간에 베어링 넣기          // 축 위 한 점의 구간 정보 (선택 클릭과 같은 계산·표시)      // 부품을 등각도·3D 창 방향 선으로   // 3D 데이터로 좌·우측면도·평면도
   QJsonObject toolRegenProjections(const QJsonObject &args);   // 투상도 다시 그리기
   QJsonObject toolCreateExtrude(const QJsonObject &args);      // 측면도 공간 → 축 방향 돌출
+  QJsonObject toolBoolParts(const QJsonObject &args);          // 부품 합치기 (bool3d): 판 A ∪/−/∩ 판 B
+  QJsonObject toolSectionView(const QJsonObject &args);        // 단면도 만들기 (C-C 정면 단면)
+  QJsonObject toolPlateDepth(const QJsonObject &args);         // 판 높이·두께·깊이 맞춤 (속성 창과 같은 처리)
+  QJsonObject toolPlacePart(const QJsonObject &args);
+  QJsonObject toolCreateCylinder(const QJsonObject &args);     // 원기둥 만들기 (cyl3d) 창 없이 / 고치기          // 부품 배치 (place3d) 창 없이
+  QJsonObject toolMoveEntities(const QJsonObject &args);       // MOVE (보이는 객체 전체/사각 안) 창 없이
+  QJsonObject toolBoolSketch(const QJsonObject &args);
+  QJsonObject toolEdgeFillet(const QJsonObject &args);         // 합친 판 스케치선 끄기/켜기
+  QJsonObject toolCreateRectangle(const QJsonObject &args);    // 그리기 탭 "사각형" (R 모서리 폴리라인/라인)
   QJsonObject toolDepthMove(const QJsonObject &args);          // 기준면에서 깊이만큼 축 방향 이동   // 해칭 단면 + 회전축 → 3D 기계용 회전체   // 기계 Tools 깊은 홈 볼베어링 (설정창 없이)
   void insertOpeningHeightsUsed(class MyGraphicsScene *scene, const QList<QString> &symBefore,
                                 QJsonObject &used);
@@ -101,6 +110,9 @@ private:
   QJsonObject toolCreateDatum(const QJsonObject &args);
   QJsonObject toolEditGdt(const QJsonObject &args);
   QJsonObject toolEditEntity(const QJsonObject &args);
+  QJsonObject toolEraseEntities(const QJsonObject &args);
+  QJsonObject toolGetRecords(const QJsonObject &args);
+  QJsonObject toolDeleteRecords(const QJsonObject &args);   // 부품 기록 지우기 (투상도·붙은 돌기·R 포함, 실행 취소 1단계)      // 부품 기록(SymbolInfo) 속성 읽기 — 3D·투상도 문제 점검용   // ERASE 명령과 같은 경로로 지우기 (+ 걸린 시간)
   QJsonObject toolDimensionStyle(const QJsonObject &args);
   QJsonObject toolCreateBoxText(const QJsonObject &args);
   QJsonObject toolCreateHatch(const QJsonObject &args);

@@ -2,6 +2,9 @@
 
 #include "advancedboundaryfinder.h"
 #include "caditem.h"
+#include "myarc.h"
+#include "myline.h"
+#include "extrudefeature.h"
 #include "drawingsettingscommand.h"
 #include "hatchitem.h"
 #include "holedata.h"
@@ -609,6 +612,77 @@ QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPain
     return region;
 }
 
+namespace {
+// 합친 부품 A 의 정면 재료 모양 (A + 합친 판 B, 빼기 판 제외) — 결과 외형선 중 안쪽 단차선 가려내기용
+// 저장된 모양(JSON 고리 목록) → 경로
+QPainterPath regionPath(const QString &json)
+{
+    QPainterPath path;
+    path.setFillRule(Qt::OddEvenFill);
+    const QJsonArray polys = QJsonDocument::fromJson(json.toUtf8()).array();
+    for (int i = 0; i < polys.size(); ++i) {
+        const QJsonArray poly = polys.at(i).toArray();
+        QPolygonF pg;
+        for (int k = 0; k < poly.size(); ++k)
+            pg << QPointF(poly.at(k).toArray().at(0).toDouble(), poly.at(k).toArray().at(1).toDouble());
+        if (pg.size() >= 3) {
+            path.addPolygon(pg);
+            path.closeSubpath();
+        }
+    }
+    return path;
+}
+
+// 합친 부품 A 의 정면 재료 모양 = A 의 저장 모양 ∪ 합치기(union)로 붙은 판들의 저장 모양 — 결과 외형선 중 안쪽 단차선 가려내기용
+//   결과 외형선("boolout:")은 스케치선을 끈 부품에만 있고, 끌 때 각 판의 모양(Region)을 기록해 두므로
+//   판을 다시 계산(resolve)하지 않고 기록만 읽는다 — resolve 를 부르면 판 고르기 때마다 공간 찾기가 겹겹이 돌아 매우 느려짐
+QPainterPath boolGroupShape(MyGraphicsScene *scene, const QString &a)
+{
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    if (!reg->hasSymbol(a))
+        return QPainterPath();
+    const QMap<QString, QVariant> ap = reg->symbolInfo(a).props;
+    QPainterPath shape = regionPath(ap.value(QStringLiteral("Region")).toString());
+    const QJsonArray entries = QJsonDocument::fromJson(ap.value(QStringLiteral("Bool")).toString().toUtf8()).array();
+    for (int i = 0; i < entries.size(); ++i) {
+        const QJsonObject e = entries.at(i).toObject();
+        if (e.value(QStringLiteral("op")).toString() != QLatin1String("union"))
+            continue;                                   // 빼기·겹침 판은 재료를 늘리지 않음
+        const QString b = e.value(QStringLiteral("with")).toString();
+        if (!reg->hasSymbol(b))
+            continue;
+        const QPainterPath bp = regionPath(reg->symbolInfo(b).props.value(QStringLiteral("Region")).toString());
+        if (!bp.isEmpty())
+            shape = shape.isEmpty() ? bp : shape.united(bp);
+    }
+    return shape;
+}
+
+// 선이 모양 안쪽에 있나 (선 가운데 점의 사방 eps 가 모두 재료 안) — 바깥 윤곽 위의 선은 false
+//   가운데 점 = 직선은 두 끝 가운데, 호는 호 위 가운데 (경계 사각 가운데는 R 모서리 안쪽이라 쓰면 안 됨). 그 밖은 false
+bool insideShape(const QPainterPath &shape, const CadItem *ci)
+{
+    const MyEntity *en = ci->getEntityData();
+    if (!en || shape.isEmpty())
+        return false;
+    QPointF local;
+    if (en->type() == EntityType::Line) {
+        const MyLine *l = static_cast<const MyLine *>(en);
+        local = QPointF((l->start.x + l->end.x) * 0.5, (l->start.y + l->end.y) * 0.5);
+    } else if (en->type() == EntityType::Arc) {
+        const MyArc *a = static_cast<const MyArc *>(en);
+        const double t = qDegreesToRadians(a->startAngle + a->spanAngle * 0.5);
+        local = QPointF(a->center.x + a->radius * std::cos(t), a->center.y + a->radius * std::sin(t));
+    } else {
+        return false;
+    }
+    const QPointF m = ci->sceneTransform().map(local);
+    const double eps = 0.05;
+    return shape.contains(m + QPointF(eps, 0.0)) && shape.contains(m - QPointF(eps, 0.0)) &&
+           shape.contains(m + QPointF(0.0, eps)) && shape.contains(m - QPointF(0.0, eps));
+}
+} // namespace
+
 QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
                                         bool includeViewLines, bool excludeHoleSections, bool excludeHoles,
                                         const QStringList &excludeViewIds, bool excludeCenterLines)
@@ -620,6 +694,7 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
         return out;
     // 해치 명령과 같은 후보: 사각에 걸치는 도형 (해칭·투상도 선은 제외)
     QList<CadItem *> items;
+    QHash<QString, QPainterPath> groupShapes;           // 합친 부품 A → 정면 재료 모양 (안쪽 단차선 가려내기)
     // 내부 점 방식은 점을 둘러싼 가장 작은 공간을 찾으므로 후보를 넓게 잡아도 안전하다
     //   → 선을 사각 밖으로 늘려도(고쳐도) 다시 찾을 수 있게 사각 크기만큼 사방으로 넓힌다
     const double grow = picks.isEmpty() ? 0.0 : std::max(box.width(), box.height());
@@ -632,6 +707,19 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
         const QString vid = ci->data(MECH_VIEW_ID).toString();
         if (!vid.isEmpty() && (!includeViewLines || excludeViewIds.contains(vid)))
             continue;
+        // 부품 배치 선("place:<UUID>")은 하우징 안에 그려지므로 언제나 빼야 하우징 공간이 쪼개지지 않음 (PartPlacement)
+        if (vid.startsWith(QLatin1String("place:")))
+            continue;
+        // 합친 부품 결과 외형선("boolout:<A>") 중 모양 안쪽의 단차선(정면도에서 몸체 아래로 지나는 바닥판 윗선 등)은
+        //   경계가 아님 — 그 위에 그린 빈 공간 사각이 단차선에서 쪼개져 윗부분만 판이 되던 문제 (사용자 보고 2026-11-29)
+        //   바깥 윤곽 선은 그대로 경계 (부품 모서리에 붙여 그린 스케치를 닫아 줌)
+        if (vid.startsWith(QLatin1String("boolout:"))) {
+            const QString a = vid.mid(8);
+            if (!groupShapes.contains(a))
+                groupShapes.insert(a, boolGroupShape(scene, a));
+            if (insideShape(groupShapes.value(a), ci))
+                continue;
+        }
         if (excludeHoleSections && !ci->data(HOLE_SECTION_GROUP_ID).toString().isEmpty())
             continue;
         // 구멍 객체와 그 중심선(같은 HOLE_DATA_GROUP_ID 의 독립 선) — 판을 가로질러 공간을 쪼개지 않게
@@ -656,7 +744,82 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
     return out;
 }
 
+// ── PartPathsCache ──
+namespace {
+// 캐시에 담는 한 부품의 결과
+struct PartPathsEntry {
+    bool ok = false;
+    QList<QPainterPath> paths;
+    QPointF ref;
+};
+int s_cacheDepth = 0;                           // 겹쳐 만든 PartPathsCache 수
+MyGraphicsScene *s_cacheScene = nullptr;        // 캐시가 켜진 도면
+QHash<QString, PartPathsEntry> s_cacheEntries;  // 부품 UUID → 결과
+} // namespace
+
+PartPathsCache::PartPathsCache(MyGraphicsScene *scene)
+{
+    // 다른 도면의 캐시가 켜져 있으면 손대지 않음 (그 도면 결과가 섞이지 않게)
+    if (!scene || (s_cacheDepth > 0 && s_cacheScene != scene))
+        return;
+    if (s_cacheDepth == 0) {
+        s_cacheScene = scene;
+        s_cacheEntries.clear();
+    }
+    ++s_cacheDepth;
+    m_active = true;
+}
+
+PartPathsCache::~PartPathsCache()
+{
+    if (!m_active)
+        return;
+    if (--s_cacheDepth == 0) {
+        s_cacheScene = nullptr;
+        s_cacheEntries.clear();
+    }
+}
+
+bool PartPathsCache::lookup(MyGraphicsScene *scene, const QString &uuid, bool &ok, QList<QPainterPath> &paths,
+                            QPointF &ref)
+{
+    if (s_cacheDepth == 0 || scene != s_cacheScene)
+        return false;
+    QHash<QString, PartPathsEntry>::const_iterator it = s_cacheEntries.constFind(uuid);
+    if (it == s_cacheEntries.constEnd())
+        return false;
+    ok = it.value().ok;
+    paths = it.value().paths;
+    ref = it.value().ref;
+    return true;
+}
+
+void PartPathsCache::store(MyGraphicsScene *scene, const QString &uuid, bool ok, const QList<QPainterPath> &paths,
+                           const QPointF &ref)
+{
+    if (s_cacheDepth == 0 || scene != s_cacheScene)
+        return;
+    PartPathsEntry e;
+    e.ok = ok;
+    e.paths = paths;
+    e.ref = ref;
+    s_cacheEntries.insert(uuid, e);
+}
+
 bool RevolveProfile::partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref)
+{
+    // 작업 중 캐시에 있으면 그대로 (실패 결과도 기억)
+    bool cachedOk = false;
+    if (PartPathsCache::lookup(scene, uuid, cachedOk, paths, ref))
+        return cachedOk;
+    const bool ok = computePartPaths(scene, uuid, paths, ref);
+    PartPathsCache::store(scene, uuid, ok, paths, ref);
+    return ok;
+}
+
+// 실제 계산 (partPaths 의 캐시 없는 본체)
+bool RevolveProfile::computePartPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths,
+                                      QPointF &ref)
 {
     paths.clear();
     if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
@@ -688,6 +851,63 @@ bool RevolveProfile::partPaths(MyGraphicsScene *scene, const QString &uuid, QLis
     paths << region;
     ref = QPointF(pr.value(QStringLiteral("refX")).toDouble(), pr.value(QStringLiteral("refY")).toDouble());
     return true;
+}
+
+QString RevolveProfile::areaPartOfItem(MyGraphicsScene *scene, const QGraphicsItem *item)
+{
+    const CadItem *ci = dynamic_cast<const CadItem *>(item);
+    if (!scene || !ci || dynamic_cast<const HatchItem *>(ci))
+        return QString();
+    const QPainterPath ip = item->sceneTransform().map(ci->geometryPath());
+    const QRectF ib = ip.boundingRect();
+    if (ip.isEmpty())
+        return QString();
+    // 선 위 고른 점들 (경계 위에 있는지 볼 표본)
+    const int n = 24;
+    QList<QPointF> samples;
+    for (int k = 0; k <= n; ++k)
+        samples << ip.pointAtPercent(double(k) / n);
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &pr = it.value().props;
+        if (it.value().type != QLatin1String("MechRevolve") || pr.value(QStringLiteral("Source")).toString() != QLatin1String("area"))
+            continue;
+        // 먼저 가볍게: 기록된 사각(경계 후보를 고른 사각)을 그 크기만큼 넓힌 범위 안의 선만 (다시 찾기는 무거움)
+        const QJsonArray b = QJsonDocument::fromJson(pr.value(QStringLiteral("Box")).toString().toUtf8()).array();
+        QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
+        const double grow = std::max(box.width(), box.height());
+        if (!box.adjusted(-grow, -grow, grow, grow).intersects(ib.adjusted(-1e-6, -1e-6, 1e-6, 1e-6)))
+            continue;
+        QList<QPainterPath> paths;
+        QPointF ref;
+        if (!partPaths(scene, it.key(), paths, ref) || paths.isEmpty())
+            continue;
+        const QPainterPath region = paths.first();
+        const QRectF rb = region.boundingRect();
+        const double tol = std::max(0.05, 1e-3 * std::max(rb.width(), rb.height()));
+        // 경계 띠 = 단면 공간 테두리 + 축 반대쪽 미러 테두리 (미러 단면을 그린 경우 반대쪽 선도)
+        QPainterPathStroker st;
+        st.setWidth(2.0 * tol);
+        QPainterPath band = st.createStroke(region);
+        {
+            const QPointF a0(pr.value(QStringLiteral("ox")).toDouble(), pr.value(QStringLiteral("oy")).toDouble());
+            const double ang = pr.value(QStringLiteral("angleDeg")).toDouble();
+            QTransform t;                               // 축(a0, ang) 에 대한 대칭
+            t.translate(a0.x(), a0.y());
+            t.rotate(ang);
+            t.scale(1.0, -1.0);
+            t.rotate(-ang);
+            t.translate(-a0.x(), -a0.y());
+            band = band.united(st.createStroke(t.map(region)));
+        }
+        int on = 0;
+        for (int k = 0; k < samples.size(); ++k)
+            if (band.contains(samples.at(k)))
+                ++on;
+        if (on >= int(0.75 * samples.size()))           // 중심선처럼 양 끝이 조금 나간 선도 인정
+            return it.key();
+    }
+    return QString();
 }
 
 QString RevolveProfile::registerRevolveArea(MyGraphicsScene *scene, QUndoStack *undo, const QRectF &box,

@@ -31,8 +31,12 @@ enum class ShaftKeywayRef {
 
 // 키홈(측면도): 구간 위에 놓인 홈.
 //   길이 = 홈 전체 길이(반원 포함). 끝 열림은 끝면에서 안쪽 반원 끝까지.
-//   상단/하단 = 홈의 위쪽·아래쪽 벽이 "홈 중앙선"에서 떨어진 거리,
-//   중앙      = 홈 중앙선이 축 중심선에서 위(+)/아래(-)로 벗어난 양.
+//   upper/lower = 홈의 위쪽·아래쪽 벽이 "홈 중앙선"에서 떨어진 거리 (폭 = upper + lower),
+//   center      = 홈 중앙선이 축 중심선에서 위(+)/아래(-)로 벗어난 양 (대화상자는 0 고정, MCP 용).
+//   표시 위치(겹쳐 고를 수 있음):
+//     posCenter = 축 정면(보는 사람 쪽)에 놓인 홈 → 홈 외곽(직선+반원)을 그린다.
+//     posTop    = 축 윗면에 놓인 홈 → 윗면에서 홈 깊이만큼 파인 단면 노치(해칭 없음).
+//     posBottom = 축 아랫면에 놓인 홈 → 아랫면에서 홈 깊이만큼 파인 단면 노치(해칭 없음).
 //   끝 열림은 ref 가 열린 쪽(Left=축 왼쪽 끝, Right=축 오른쪽 끝)이고 offset 은 쓰지 않는다.
 struct ShaftKeyway {
     bool            enabled = false;
@@ -43,8 +47,10 @@ struct ShaftKeyway {
     double upper  = 2.5;  // 상단
     double center = 0.0;  // 중앙
     double lower  = 2.5;  // 하단
-    bool   showSection  = false; // 위쪽 절반을 길이 방향 단면(해칭)으로 그림
-    double sectionDepth = 3.0;   // 홈 깊이 (축 윗면에서 홈 바닥까지) — 단면 표시·3D 공용
+    bool   posTop    = false; // 상단: 윗면 단면 노치
+    bool   posCenter = true;  // 중앙: 정면 홈 외곽
+    bool   posBottom = false; // 하단: 아랫면 단면 노치
+    double sectionDepth = 3.0;   // 홈 깊이 (축 표면에서 홈 바닥까지) — 상단/하단 노치·3D 공용
 
     double width() const { return upper + lower; }
 

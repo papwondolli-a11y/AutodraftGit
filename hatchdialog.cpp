@@ -13,6 +13,8 @@
 #include <QDoubleSpinBox>
 #include <QRadioButton>
 #include <QComboBox>
+#include <QPainter>
+#include <QPixmap>
 
 HatchDialog::HatchDialog(HatchPatternManager* patManager, QWidget* parent)
     : QDialog(parent), m_patternManager(patManager)\
@@ -174,9 +176,28 @@ void HatchDialog::setPattern(const QString& name) {
     }
 }
 
-void HatchDialog::initLayers(const QStringList& layers, const QString& currentLayer) {
+// 레이어 색을 보여 주는 작은 사각형 아이콘 (테두리 회색 1px)
+static QIcon makeLayerColorIcon(const QColor& color)
+{
+    QPixmap pix(14, 14);
+    pix.fill(color);
+    QPainter p(&pix);
+    p.setPen(QColor(128, 128, 128));
+    p.drawRect(0, 0, pix.width() - 1, pix.height() - 1);
+    return QIcon(pix);
+}
+
+void HatchDialog::initLayers(const QStringList& layers, const QString& currentLayer,
+                             const QList<QColor>& colors) {
     m_layerCombo->clear();
-    m_layerCombo->addItems(layers);
+    m_layerCombo->setIconSize(QSize(14, 14));
+    for (int i = 0; i < layers.size(); ++i) {
+        // 색 목록이 있으면 같은 순서의 색으로 아이콘을 만들고, 없으면 글자만 넣는다
+        if (i < colors.size() && colors[i].isValid())
+            m_layerCombo->addItem(makeLayerColorIcon(colors[i]), layers[i]);
+        else
+            m_layerCombo->addItem(layers[i]);
+    }
     
     int idx = m_layerCombo->findText(currentLayer);
     if (idx >= 0) {

@@ -9,12 +9,14 @@
 #include "mechparttag.h"
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
+#include "partplacement.h"
 #include "plateview.h"
 #include "projectionview.h"
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
 
 #include <QGraphicsItem>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,8 +24,16 @@
 #include <QStringList>
 #include <QUndoStack>
 #include <QtMath>
+#include <QPainterPathStroker>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+// 깊이 맞춤 (아래 익명 이름공간에 정의) — setPlateHeight·alignedRange 가 앞에서 씀
+extern int g_alignDepth;
+extern int g_groupExtend;
+void zRangeAligned(MyGraphicsScene *scene, const QMap<QString, QVariant> &p, double &z0, double &z1);
+}
 
 namespace {
 
@@ -195,6 +205,26 @@ QPolygonF outerRing(const QPainterPath &region)
     return best;
 }
 
+// 고리 p 의 꼭짓점·변 가운데 점이 모두 고리 q 둘레에서 tol 안인가
+bool ringNear(const QPolygonF &p, const QPolygonF &q, double tol)
+{
+    const int n = p.size(), m = q.size();
+    for (int i = 0; i < 2 * n; ++i) {
+        const QPointF x = (i % 2 == 0) ? p.at(i / 2) : (p.at(i / 2) + p.at((i / 2 + 1) % n)) * 0.5;
+        double best = 1e300;
+        for (int k = 0; k < m && best > tol; ++k) {
+            const QPointF u = q.at(k), v = q.at((k + 1) % m);
+            const QPointF uv = v - u;
+            const double L2 = uv.x() * uv.x() + uv.y() * uv.y();
+            const double t = L2 > 1e-18 ? std::max(0.0, std::min(1.0, ((x - u).x() * uv.x() + (x - u).y() * uv.y()) / L2)) : 0.0;
+            best = std::min(best, QLineF(x, u + uv * t).length());
+        }
+        if (best > tol)
+            return false;
+    }
+    return true;
+}
+
 // 두 고리가 (거의) 같은 모양인가 — 크기의 0.5 % 까지
 bool sameRing(const QPolygonF &a, const QPolygonF &b)
 {
@@ -202,11 +232,10 @@ bool sameRing(const QPolygonF &a, const QPolygonF &b)
         return false;
     const QRectF bb = b.boundingRect();
     const double tol = std::max(0.05, 0.005 * std::max(bb.width(), bb.height()));
-    QPainterPath pa, pb;
-    pa.addPolygon(a);
-    pb.addPolygon(b);
-    const QRectF d1 = pa.subtracted(pb).boundingRect(), d2 = pb.subtracted(pa).boundingRect();
-    return !((d1.width() >= tol && d1.height() >= tol) || (d2.width() >= tol && d2.height() >= tol));
+    // 두 고리 사이 가장 먼 거리(하우스도르프)로 본다: 각 고리의 꼭짓점·변 가운데 점이 다른 고리 둘레에서 tol 안이면 같은 모양.
+    //   (예전 경로 빼기 방식은 변이 거의 겹치는 두 다각형에서 결과가 흔들려, 호를 촘촘하게/성기게 나눈 차이만으로도
+    //    "다른 모양"이 되어 저장된 거친 모양(R10 이 4 조각)을 계속 썼음 — 2026-12-01)
+    return ringNear(a, b, tol) && ringNear(b, a, tol);
 }
 
 // 고리 둘레가 모두(97 %) 도면 선 위에 있는가 — 경계에서 빼는 뷰(excludeViewIds)의 선은 치지 않음
@@ -247,22 +276,74 @@ bool ringFullyDrawn(MyGraphicsScene *scene, const QPolygonF &ring, const QString
 //     등록 모양에 더 가까운 쪽을 쓰고, 그래도 등록 모양보다 4배 넘게 크면 그 모양은 없어진 것으로 본다(빈 경로).
 //   strict (단독 돌출 = 판): 다시 찾은 공간이 등록 모양과 거의 안 겹치면(겹친 넓이/합친 넓이 < 0.25) 없어진 것으로 봄
 //     — 판을 지운 뒤 그 자리에 그린 다른 부품(축 투상선 등) 사이의 작은 공간을 옛 판 기록이 잡아 되살아나던 문제
+// [점검] repickRegion 이 어느 판정으로 끝났나 (get_records)
+QString g_repickWhy;
+
+// 저장 모양(stored)을 지금 도면 선으로 다시 만들기: 저장 모양 안의 점마다 공간을 찾아 합친다.
+//   저장 모양은 만들 때의 꺾은선(예전엔 R10 이 4 조각)이라 3D 둥근 면이 넓적한 띠로 보였음 — 저장 모양을 쓰는 경우
+//   (선이 겹쳐 고른 점의 공간이 조각남) 그 조각들을 모두 합치면 같은 모양을 촘촘한 꺾은선으로 얻는다 (2026-12-01).
+//   조각 하나라도 저장 모양 밖으로 나가거나, 합친 모양이 저장 모양과 다르면 빈 경로 (저장 모양을 그대로 씀)
+QPainterPath refineStored(MyGraphicsScene *scene, const QRectF &box, const QPainterPath &stored,
+                          const QStringList &excludeViewIds, bool plateFlags)
+{
+    const QPolygonF so = outerRing(stored);
+    const QRectF sb = stored.boundingRect();
+    const double tol = std::max(0.05, 0.005 * std::max(sb.width(), sb.height()));
+    QPainterPath uni;
+    uni.setFillRule(Qt::WindingFill);
+    const int n = 10;
+    int calls = 0;
+    for (int iy = 0; iy < n; ++iy)
+        for (int ix = 0; ix < n; ++ix) {
+            const QPointF q(sb.left() + (ix + 0.5) * sb.width() / n, sb.top() + (iy + 0.5) * sb.height() / n);
+            if (!stored.contains(q) || (!uni.isEmpty() && uni.contains(q)))
+                continue;
+            if (++calls > 12)
+                return QPainterPath();                  // 조각이 너무 많음 — 그냥 저장 모양
+            const QPainterPath f = findArea(scene, box, QList<QPointF>{q}, excludeViewIds, plateFlags);
+            if (f.isEmpty())
+                return QPainterPath();
+            // 조각의 바깥 고리가 저장 모양 안(또는 둘레 가까이)에 있어야 함
+            const QPolygonF fo = outerRing(f);
+            for (int k = 0; k < fo.size(); ++k)
+                if (!stored.contains(fo.at(k)) && !ringNear(QPolygonF{fo.at(k), fo.at(k), fo.at(k)}, so, tol))
+                    return QPainterPath();
+            uni = uni.isEmpty() ? f : uni.united(f);
+        }
+    if (uni.isEmpty())
+        return QPainterPath();
+    uni = uni.simplified();
+    if (!sameRing(outerRing(uni), so))
+        return QPainterPath();
+    return uni;
+}
+
+
 QPainterPath repickRegion(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
                           const QString &storedJson, const QStringList &excludeViewIds, bool plateFlags,
                           bool strict = false)
 {
+    g_repickWhy = QStringLiteral("other");
     QPainterPath region = findArea(scene, box, picks, excludeViewIds, plateFlags);
     const QPainterPath stored = regionFromJson(storedJson);
-    if (stored.isEmpty() || region.isEmpty())
+    if (stored.isEmpty() || region.isEmpty()) {
+        g_repickWhy = QStringLiteral("noStored/empty");
         return region;
+    }
     const QRectF sb = stored.boundingRect();
     QRectF rb = region.boundingRect();
     const double tol = std::max(1e-3, 1e-4 * std::max(sb.width(), sb.height()));
     const QPolygonF storedOuter = outerRing(stored);
     if (!sameRing(outerRing(region), storedOuter) && ringFullyDrawn(scene, storedOuter, excludeViewIds))
-        return stored;                                  // ⓪ 겹친 선에 조각남 — 등록 모양
+    {
+        // ⓪ 겹친 선에 조각남 — 등록 모양. 단 그 안의 조각들을 지금 선으로 다시 합쳐 같은 모양이면 그것을 씀 (촘촘한 호)
+        const QPainterPath refined = refineStored(scene, box, stored, excludeViewIds, plateFlags);
+        if (!refined.isEmpty())
+            return (g_repickWhy = QStringLiteral("0-refined"), refined);
+        return (g_repickWhy = QStringLiteral("0-stored"), stored);
+    }
     if (sameRect(sb, rb, tol))
-        return region;                                  // 등록 때와 같은 바깥 경계 — 그대로
+        return (g_repickWhy = QStringLiteral("sameRect"), region);                                  // 등록 때와 같은 바깥 경계 — 그대로
     // 고른 점 없는 옛 기록(복합모양 B, 지금은 없앤 옵션): 사각 안 아무 닫힌 선이나 잡히므로
     //   등록 모양과 절반 이상 겹칠 때만 같은 판으로 본다 (선을 조금 고친 것은 따라가고,
     //   지우고 같은 범위에 새로 그린 다른 모양은 옛 판이 되살아나지 않게)
@@ -285,7 +366,9 @@ QPainterPath repickRegion(MyGraphicsScene *scene, const QRectF &box, const QList
     }
     if (rectArea(rb) > 4.0 * rectArea(sb))
         return QPainterPath();                          // 등록 모양을 다시 찾지 못함 (지워졌거나 옮겨짐)
-    if (strict && overlapRatio(stored, region) < 0.25)
+    // (0.25 였을 때는 스케치를 지운 판이 고른 점을 둘러싼 더 큰 윤곽(하우징 단면 등)을 잡아 기록이 계속 살아 있었음
+    //  — 하우징 속에 숨었다가 근처로 옮긴 다른 스케치를 잡아 3D 에 나타남, 2026-12-01)
+    if (strict && overlapRatio(stored, region) < 0.7)
         return QPainterPath();                          // 등록 모양과 딴판인 공간 — 다른 선을 잘못 잡음
     return region;
 }
@@ -318,9 +401,14 @@ bool sketchOff(MyGraphicsScene *scene, const QMap<QString, QVariant> &p)
 //   숨긴 뷰는 스케치 선도 숨으므로 기록 모양을 그대로 씀
 QPainterPath bossRegion(MyGraphicsScene *scene, const QMap<QString, QVariant> &pr)
 {
+    if (pr.value(QStringLiteral("EdgeFillet")).toBool())
+        return QPainterPath();                          // 모서리 R: 스케치 공간 없음
     const QString viewId = pr.value(QStringLiteral("ViewId")).toString();
     if (viewConcealed(scene, pr.value(QStringLiteral("Host")).toString(), viewId))
         return pr.value(QStringLiteral("ConcealedGone")).toBool() ? QPainterPath() : regionFromJson(pr.value(QStringLiteral("Region")).toString());
+    // 스케치를 숨긴 관통 파내기: 숨긴 선은 공간 찾기에서 빠지므로 등록 모양을 쓴다
+    if (pr.value(QStringLiteral("SketchConcealed")).toBool())
+        return regionFromJson(pr.value(QStringLiteral("Region")).toString());
     const QJsonArray b = QJsonDocument::fromJson(pr.value(QStringLiteral("Box")).toString().toUtf8()).array();
     const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
     QList<QPointF> picks;
@@ -474,10 +562,14 @@ QList<QRectF> frontCutBoxes(MyGraphicsScene *scene, const QString &plateUuid, co
 {
     QList<QRectF> out;
     const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    // 이 판이 부품 합치기로 다른 판(A)에 합쳐진 판 B 면, A 가 주인인 정면 파내기 스케치도 이 판의 섬에서 뺀다
+    //   (블록 윤곽 안 포켓의 주인은 A 인데, 스케치는 블록 공간 안에 있어 블록이 관통 구멍으로 보면 안 됨)
+    const QString into = all.value(plateUuid).props.value(QStringLiteral("BoolInto")).toString();
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         const QMap<QString, QVariant> &p = it.value().props;
+        const QString host = p.value(QStringLiteral("Host")).toString();
         if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("PlateFront")).toBool() ||
-            p.value(QStringLiteral("Host")).toString() != plateUuid)
+            (host != plateUuid && (into.isEmpty() || host != into)))
             continue;
         const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
         const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
@@ -494,7 +586,8 @@ QList<QRectF> frontCutBoxes(MyGraphicsScene *scene, const QString &plateUuid, co
 
 } // namespace
 
-void ExtrudeFeature::removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region)
+void ExtrudeFeature::removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region,
+                                         bool skipBool)
 {
     if (!scene || region.isEmpty())
         return;
@@ -504,6 +597,9 @@ void ExtrudeFeature::removeSameStandalone(MyGraphicsScene *scene, QUndoStack *un
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         if (it.value().type != QLatin1String("MechExtrude") || !it.value().props.value(QStringLiteral("Standalone")).toBool())
             continue;
+        if (skipBool && (!it.value().props.value(QStringLiteral("Bool")).toString().isEmpty() ||
+                         !it.value().props.value(QStringLiteral("BoolInto")).toString().isEmpty()))
+            continue;                                   // 합친 판·합쳐진 판은 진짜 부품
         ExtrudeInfo ei;
         if (!resolve(scene, it.key(), ei))
             continue;
@@ -578,6 +674,9 @@ QPainterPath ExtrudeFeature::currentArea(MyGraphicsScene *scene, const QString &
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
         return QPainterPath();
+    // 판(돌출) 기록만 — 부품 합치기의 B 가 배치(MechPlacement)인 경우 등은 공간이 없음
+    if (scene->symbolRegistry()->symbolInfo(uuid).type != QLatin1String("MechExtrude"))
+        return QPainterPath();
     const QMap<QString, QVariant> pr = scene->symbolRegistry()->symbolInfo(uuid).props;
     const QString host = pr.value(QStringLiteral("Host")).toString();
     const QString viewId = pr.value(QStringLiteral("ViewId")).toString();
@@ -597,7 +696,7 @@ QPainterPath ExtrudeFeature::currentArea(MyGraphicsScene *scene, const QString &
     for (int i = 0; i < pj.size(); ++i)
         picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble());
     if (plateBoss)
-        return bossRegion(scene, pr);
+        return bossRegion(scene, pr);                   // (모서리 R 은 빈 공간)
     if (standalone && sketchOff(scene, pr))
         return regionFromJson(pr.value(QStringLiteral("Region")).toString());   // 스케치 선을 끈 합친 판
     // 경계로 치지 않는 뷰 (resolve 와 같은 규칙)
@@ -741,12 +840,29 @@ QMap<QString, QPointF> ExtrudeFeature::sketchesMovedBy(MyGraphicsScene *scene, c
     const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         const QMap<QString, QVariant> &p = it.value().props;
-        ExtrudeInfo ei;
-        if (it.value().type != QLatin1String("MechExtrude") || !resolve(scene, it.key(), ei))
+        // (예전엔 resolve 로 한 번, currentArea 로 또 한 번 공간을 찾아 기록마다 두 배로 느렸음 — currentArea 하나로 충분:
+        //  공간을 못 찾으면 빈 경로라 아래에서 건너뜀)
+        if (it.value().type != QLatin1String("MechExtrude"))
             continue;
         const QString host = p.value(QStringLiteral("Host")).toString(), viewId = p.value(QStringLiteral("ViewId")).toString();
         if (viewConcealed(scene, host, viewId))
             continue;                                   // 숨긴 스케치는 선택되지 않음
+        if (p.value(QStringLiteral("SketchConcealed")).toBool())
+            continue;                                   // 숨긴 스케치 (outlinesMovedBy 가 처리)
+        // 빠른 거르기: 기록의 고른 사각 근처에 옮긴 객체가 하나도 없으면 스케치가 옮겨졌을 리 없음
+        {
+            const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
+            if (b.size() == 4) {
+                const QRectF box = QRectF(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble())
+                                       .normalized().adjusted(-1.0, -1.0, 1.0, 1.0);
+                bool near = false;
+                // 수평·수직 선은 경계 사각의 높이·폭이 0 이라 intersects 가 항상 거짓 → 조금 넓혀서 비교
+                for (QSet<QGraphicsItem *>::const_iterator m = moved.constBegin(); m != moved.constEnd() && !near; ++m)
+                    near = box.intersects((*m)->sceneBoundingRect().adjusted(-0.5, -0.5, 0.5, 0.5));
+                if (!near)
+                    continue;
+            }
+        }
         QSet<QGraphicsItem *> sketch;
         collectSketch(items, outerLoop(currentArea(scene, it.key())), sketch);
         if (sketch.isEmpty() || !moved.contains(sketch))
@@ -841,10 +957,59 @@ void ExtrudeFeature::outlinesMovedBy(MyGraphicsScene *scene, const QSet<QGraphic
                     extra.insert(*s);
         }
     }
+
+    // 스케치를 숨긴 관통 파내기 (SketchConcealed): 숨긴 선은 선택되지 않아 같이 옮겨지지 않으므로,
+    //   그 파내기를 그린 투상도의 선이 모두 옮겨지면 기록(사각·고른 점·등록 모양)과 숨긴 스케치 선도 함께 옮긴다
+    //   (전체를 MOVE 하면 파내기만 옛 자리에 남아 투상도·3D 가 어긋났음, 2026-11-28)
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("SketchConcealed")).toBool())
+            continue;
+        const QString viewId = p.value(QStringLiteral("ViewId")).toString();
+        if (viewId.isEmpty() || records.contains(it.key()))
+            continue;
+        bool any = false, allMoved = true;
+        for (int i = 0; i < items.size() && allMoved; ++i) {
+            if (items.at(i)->data(MECH_VIEW_ID).toString() != viewId)
+                continue;
+            any = true;
+            allMoved = moved.contains(items.at(i));
+        }
+        if (!any || !allMoved)
+            continue;                                   // 투상도 일부만 옮김 → 파내기는 그대로
+        records.insert(it.key(), QPointF());
+        QSet<QGraphicsItem *> sk;
+        collectSketch(items, currentArea(scene, it.key()), sk);
+        for (QSet<QGraphicsItem *>::const_iterator s = sk.constBegin(); s != sk.constEnd(); ++s)
+            if (!moved.contains(*s))
+                extra.insert(*s);
+    }
+}
+
+// 부품의 투상도 선(Views 기록의 뷰 ID 태그)이 모두 moved 안에 있는가 — 그러면 투상도는 이미 함께 옮겨졌음.
+//   그려진 투상도가 하나도 없으면 다시 그릴 것도 없으므로 true.
+static bool partViewsAllMoved(MyGraphicsScene *scene, const QString &part, const QSet<QGraphicsItem *> &moved)
+{
+    if (!scene->symbolRegistry()->hasSymbol(part))
+        return false;
+    const QJsonArray views = QJsonDocument::fromJson(
+        scene->symbolRegistry()->symbolInfo(part).props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+    QSet<QString> ids;
+    for (int i = 0; i < views.size(); ++i)
+        ids.insert(views.at(i).toObject().value(QStringLiteral("id")).toString());
+    if (ids.isEmpty())
+        return true;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const QString v = items.at(i)->data(MECH_VIEW_ID).toString();
+        if (!v.isEmpty() && ids.contains(v) && !moved.contains(items.at(i)))
+            return false;                               // 이 부품 투상도 선 중 안 옮긴 것이 있음
+    }
+    return true;
 }
 
 void ExtrudeFeature::followMove(IAppContext *ctx, MyGraphicsScene *scene, const QMap<QString, QPointF> &records,
-                                const QPointF &delta)
+                                const QPointF &delta, const QSet<QGraphicsItem *> *moved)
 {
     if (!ctx || !scene || records.isEmpty())
         return;
@@ -871,8 +1036,12 @@ void ExtrudeFeature::followMove(IAppContext *ctx, MyGraphicsScene *scene, const 
         else
             reg->registerSymbol(it.key(), info);
     }
-    for (QSet<QString>::const_iterator p = parts.constBegin(); p != parts.constEnd(); ++p)
+    for (QSet<QString>::const_iterator p = parts.constBegin(); p != parts.constEnd(); ++p) {
+        // 부품 투상도 선이 전부 같은 만큼 함께 옮겨졌으면 다시 계산할 필요 없음 (모양·상대 위치 그대로)
+        if (moved && partViewsAllMoved(scene, *p, *moved))
+            continue;
         ProjectionView::regeneratePart(ctx, scene, *p);
+    }
 }
 
 QString ExtrudeFeature::plateOfItem(MyGraphicsScene *scene, QGraphicsItem *item)
@@ -952,8 +1121,19 @@ bool ExtrudeFeature::setPlateHeight(IAppContext *ctx, MyGraphicsScene *scene, co
                 coplanar << it.key();
         }
     }
+    // 깊이 맞춤 중인 판: 시작 높이는 맞춤이 정함 → 두께만 바꾸고 새 Z 범위는 맞춤으로 계산
+    DepthAlign align;
+    const bool aligned = depthAlign(scene, uuid, align);
+    double newTop = bottom + thickness;
+    if (aligned) {
+        double z0 = 0.0, z1 = 0.0;
+        if (alignedRange(scene, align.host, align.mode, align.dist, thickness, z0, z1)) {
+            bottom = z0;
+            newTop = z1;
+        }
+    }
     // 위에 쌓인 판들: 바꾸기 전 모양으로 찾아 둔다 (윗면 변화량만큼 함께 옮김)
-    const double delta = (bottom + thickness) - before.x1;
+    const double delta = newTop - before.x1;
     QStringList stacked;
     if (std::fabs(delta) > 1e-9) {
         const QStringList seeds = QStringList{uuid} + coplanar;
@@ -1004,6 +1184,246 @@ bool ExtrudeFeature::setPlateHeight(IAppContext *ctx, MyGraphicsScene *scene, co
         ProjectionView::regeneratePart(ctx, scene, coplanar.at(i));
     for (int i = 0; i < stacked.size(); ++i)
         ProjectionView::regeneratePart(ctx, scene, stacked.at(i));
+    // 이 판(·같이 바뀐 판)에 깊이를 맞춘 판들도 Z 가 바뀜 → 다시 그림
+    {
+        QStringList done = QStringList{uuid} + coplanar + stacked;
+        for (int s = 0; s < done.size(); ++s) {
+            const QStringList deps = alignedDependents(scene, done.at(s));
+            for (int k = 0; k < deps.size(); ++k)
+                if (!done.contains(deps.at(k))) {
+                    done << deps.at(k);
+                    ProjectionView::regeneratePart(ctx, scene, deps.at(k));
+                }
+        }
+    }
+    if (undo)
+        undo->endMacro();
+    return true;
+}
+
+bool ExtrudeFeature::depthAlign(MyGraphicsScene *scene, const QString &uuid, DepthAlign &out)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
+        return false;
+    const QMap<QString, QVariant> &p = scene->symbolRegistry()->symbolInfo(uuid).props;
+    out.host = p.value(QStringLiteral("AlignTo")).toString();
+    if (out.host.isEmpty() || !scene->symbolRegistry()->hasSymbol(out.host))
+        return false;
+    out.mode = p.value(QStringLiteral("AlignMode"), QStringLiteral("center")).toString();
+    out.dist = p.value(QStringLiteral("AlignDist")).toDouble();
+    return true;
+}
+
+bool ExtrudeFeature::alignedRange(MyGraphicsScene *scene, const QString &host, const QString &mode, double dist,
+                                  double depth, double &z0, double &z1)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(host) || g_alignDepth > 8)
+        return false;
+    const QMap<QString, QVariant> hp = scene->symbolRegistry()->symbolInfo(host).props;
+    if (!hp.value(QStringLiteral("Standalone")).toBool())
+        return false;
+    double h0 = 0.0, h1 = 0.0;
+    ++g_alignDepth;
+    zRangeAligned(scene, hp, h0, h1);                   // 기준 판도 맞춤일 수 있음 (사슬)
+    // 기준 판이 합친 부품 A 면 합친 판 B 들까지 포함한 전체 깊이 (사용자 요청 2026-11-29: 합친 부품은 한 덩어리)
+    if (g_groupExtend == 0) {
+        ++g_groupExtend;
+        const QMap<QString, SymbolInfo> &recs = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = recs.constBegin(); it != recs.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude") ||
+                it.value().props.value(QStringLiteral("BoolInto")).toString() != host)
+                continue;
+            ExtrudeInfo bi;
+            if (resolve(scene, it.key(), bi) && bi.boolRole == ExtrudeInfo::BoolMerged) {
+                h0 = std::min(h0, bi.x0);
+                h1 = std::max(h1, bi.x1);
+            }
+        }
+        --g_groupExtend;
+    }
+    --g_alignDepth;
+    if (mode == QLatin1String("front")) {               // 앞면(+Z, 보는 쪽) 맞춤
+        z1 = h1;
+        z0 = h1 - depth;
+    } else if (mode == QLatin1String("back")) {         // 뒷면(−Z) 맞춤
+        z0 = h0;
+        z1 = h0 + depth;
+    } else if (mode == QLatin1String("offset")) {       // 앞면에서 안쪽으로 dist
+        z1 = h1 - dist;
+        z0 = z1 - depth;
+    } else {                                            // 가운데 맞춤
+        const double c = 0.5 * (h0 + h1);
+        z0 = c - depth * 0.5;
+        z1 = c + depth * 0.5;
+    }
+    return true;
+}
+
+QStringList ExtrudeFeature::alignedDependents(MyGraphicsScene *scene, const QString &uuid)
+{
+    QStringList out;
+    if (!scene)
+        return out;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    QStringList queue{uuid};
+    while (!queue.isEmpty() && out.size() < 200) {
+        const QString cur = queue.takeFirst();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude") || it.key() == uuid || out.contains(it.key()))
+                continue;
+            if (it.value().props.value(QStringLiteral("AlignTo")).toString() == cur) {
+                out << it.key();
+                queue << it.key();
+            }
+        }
+    }
+    return out;
+}
+
+QString ExtrudeFeature::alignModeLabel(const QString &mode, double dist)
+{
+    if (mode == QLatin1String("front"))
+        return QStringLiteral("앞면 맞춤");
+    if (mode == QLatin1String("back"))
+        return QStringLiteral("뒷면 맞춤");
+    if (mode == QLatin1String("offset"))
+        return QStringLiteral("앞면에서 %1").arg(dist, 0, 'f', 2);
+    return QStringLiteral("가운데 맞춤");
+}
+
+bool ExtrudeFeature::groupZRange(MyGraphicsScene *scene, const QString &a, double &z0, double &z1)
+{
+    ExtrudeInfo ei;
+    if (!scene || !resolve(scene, a, ei))
+        return false;
+    z0 = ei.x0;
+    z1 = ei.x1;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude") ||
+            it.value().props.value(QStringLiteral("BoolInto")).toString() != a)
+            continue;
+        ExtrudeInfo bi;
+        if (resolve(scene, it.key(), bi) && bi.boolRole == ExtrudeInfo::BoolMerged) {
+            z0 = std::min(z0, bi.x0);
+            z1 = std::max(z1, bi.x1);
+        }
+    }
+    return true;
+}
+
+QString ExtrudeFeature::plateAt(MyGraphicsScene *scene, const QPointF &pos, double tol, const QString &exclude)
+{
+    if (!scene)
+        return QString();
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    // 묶음(합친 부품 = A + 합친 판 B 들, 따로 있는 판 = 자기 자신)별 정면 모양을 합쳐 둠
+    QMap<QString, QPainterPath> groups;
+    const QMap<QString, SymbolInfo> &all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude") ||
+            !it.value().props.value(QStringLiteral("Standalone")).toBool() ||
+            it.value().props.value(QStringLiteral("Cut")).toBool())
+            continue;
+        ExtrudeInfo ei;
+        if (!resolve(scene, it.key(), ei) || ei.rings.isEmpty())
+            continue;
+        if (ei.boolRole == ExtrudeInfo::BoolCutter || ei.boolRole == ExtrudeInfo::BoolConsumed)
+            continue;                                   // 빼기·A 모양에 이미 들어간 판은 고를 대상이 아님
+        const QString into = it.value().props.value(QStringLiteral("BoolInto")).toString();
+        const QString g = (!into.isEmpty() && reg->hasSymbol(into)) ? into : it.key();
+        if (g == exclude || it.key() == exclude)
+            continue;
+        const QPainterPath path = ringsPath(ei.rings);
+        groups[g] = groups.value(g).isEmpty() ? path : groups.value(g).united(path);
+    }
+    QString best;
+    double bestArea = 1e300;
+    for (QMap<QString, QPainterPath>::const_iterator g = groups.constBegin(); g != groups.constEnd(); ++g) {
+        // 안쪽이거나 윤곽에서 tol 안 (얇은 판의 선을 눌러도 잡히게)
+        bool hit = g.value().contains(pos);
+        if (!hit) {
+            QPainterPathStroker st;
+            st.setWidth(std::max(1e-6, 2.0 * tol));
+            hit = st.createStroke(g.value()).contains(pos);
+        }
+        if (!hit)
+            continue;
+        const QRectF br = g.value().boundingRect();
+        const double area = br.width() * br.height();
+        if (area < bestArea) {
+            bestArea = area;
+            best = g.key();
+        }
+    }
+    return best;
+}
+
+bool ExtrudeFeature::setDepthAlign(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid, const DepthAlign &a,
+                                   QString *error)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(uuid)) {
+        if (error)
+            *error = QStringLiteral("판을 찾지 못했습니다.");
+        return false;
+    }
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const SymbolInfo oldInfo = reg->symbolInfo(uuid);
+    if (!oldInfo.props.value(QStringLiteral("Standalone")).toBool()) {
+        if (error)
+            *error = QStringLiteral("판(단독 돌출)만 깊이를 맞출 수 있습니다.");
+        return false;
+    }
+    SymbolInfo info = oldInfo;
+    if (a.host.isEmpty()) {
+        // 맞춤 풀기: 지금 Z 를 시작 높이·두께로 고정 (모양 그대로)
+        ExtrudeInfo cur;
+        if (resolve(scene, uuid, cur)) {
+            info.props[QStringLiteral("Offset")] = cur.x0;
+            info.props[QStringLiteral("Depth")] = cur.x1 - cur.x0;
+            info.props[QStringLiteral("Symmetric")] = false;
+        }
+        info.props.remove(QStringLiteral("AlignTo"));
+        info.props.remove(QStringLiteral("AlignMode"));
+        info.props.remove(QStringLiteral("AlignDist"));
+    } else {
+        if (a.host == uuid || !reg->hasSymbol(a.host) ||
+            !reg->symbolInfo(a.host).props.value(QStringLiteral("Standalone")).toBool()) {
+            if (error)
+                *error = QStringLiteral("기준으로 고른 것이 다른 판(단독 돌출)이 아닙니다.");
+            return false;
+        }
+        // 고리 막기: 기준 판의 맞춤 사슬에 이 판이 있으면 안 됨
+        QString h = a.host;
+        for (int guard = 0; !h.isEmpty() && guard < 50; ++guard) {
+            if (h == uuid) {
+                if (error)
+                    *error = QStringLiteral("서로 깊이를 맞추는 고리가 됩니다 (기준 판이 이 판에 맞춰져 있음).");
+                return false;
+            }
+            h = reg->hasSymbol(h) ? reg->symbolInfo(h).props.value(QStringLiteral("AlignTo")).toString() : QString();
+        }
+        info.props[QStringLiteral("AlignTo")] = a.host;
+        info.props[QStringLiteral("AlignMode")] = a.mode;
+        info.props[QStringLiteral("AlignDist")] = a.dist;
+    }
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(QStringLiteral("깊이 맞춤"));
+    if (undo)
+        undo->push(new UpdateRegistryCommand(reg, uuid, oldInfo, info));
+    else
+        reg->registerSymbol(uuid, info);
+    if (ctx) {
+        ProjectionView::regeneratePart(ctx, scene, uuid);
+        const QStringList deps = alignedDependents(scene, uuid);
+        for (int i = 0; i < deps.size(); ++i)
+            ProjectionView::regeneratePart(ctx, scene, deps.at(i));
+        // 합친 판이면 묶음의 A 도 (단면 외형·투상)
+        const QString into = info.props.value(QStringLiteral("BoolInto")).toString();
+        if (!into.isEmpty() && reg->hasSymbol(into))
+            ProjectionView::regeneratePart(ctx, scene, into);
+    }
     if (undo)
         undo->endMacro();
     return true;
@@ -1080,6 +1500,12 @@ QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scen
             sketchOff(scene, p))
             collectSketch(items, currentArea(scene, it.key()), hide);
     }
+    // 바깥면으로 관통한 투상도 파내기의 스케치 (그 뷰에는 열린 변을 뺀 윤곽이 대신 그려짐)
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type == QLatin1String("MechExtrude") && p.value(QStringLiteral("SketchConcealed")).toBool())
+            collectSketch(items, currentArea(scene, it.key()), hide);
+    }
     if (hide.isEmpty())
         return hide;
     // 판의 윤곽·정면 파내기에도 쓰는 선은 숨기지 않음 (숨기면 그 판이 없어짐)
@@ -1105,6 +1531,27 @@ void zRangeOf(const QMap<QString, QVariant> &p, double &z0, double &z1)
     } else {
         z0 = off;
         z1 = off + d;
+    }
+}
+
+// 깊이 맞춤 되부름 방어 (맞춤 사슬 A→B→C…, 고리는 setDepthAlign 이 막지만 옛 파일 대비)
+int g_alignDepth = 0;
+// 기준 판이 합친 부품이면 묶음 전체 Z 범위로 넓힘 — 넓히는 중 B 를 풀 때 다시 넓히지 않게 (B 가 A 에 맞춰진 경우 되부름 방지)
+int g_groupExtend = 0;
+
+// 단독 돌출 기록의 Z 범위 — 깊이 맞춤(AlignTo)이 있으면 기준 판 기준으로 계산
+void zRangeAligned(MyGraphicsScene *scene, const QMap<QString, QVariant> &p, double &z0, double &z1)
+{
+    zRangeOf(p, z0, z1);
+    const QString host = p.value(QStringLiteral("AlignTo")).toString();
+    if (host.isEmpty() || !scene)
+        return;
+    double a0 = 0.0, a1 = 0.0;
+    if (ExtrudeFeature::alignedRange(scene, host, p.value(QStringLiteral("AlignMode")).toString(),
+                                     p.value(QStringLiteral("AlignDist")).toDouble(),
+                                     p.value(QStringLiteral("Depth")).toDouble(), a0, a1)) {
+        z0 = a0;
+        z1 = a1;
     }
 }
 
@@ -1303,6 +1750,13 @@ void ExtrudeFeature::setSketchHidden(MyGraphicsScene *scene, QUndoStack *undo, c
     const QJsonArray entries = boolEntries(reg->symbolInfo(a).props);
     for (int i = 0; i < entries.size(); ++i)
         ids << entries.at(i).toObject().value(QStringLiteral("with")).toString();
+    // 모양은 기록을 바꾸기 전에 모두 구한다 — A 를 먼저 "끔"으로 바꾸면 B 는 이미 끈 것으로 보여
+    //   저장된 옛 모양을 그대로 다시 저장했음 (예: 거친 호 분할이 계속 남음, 2026-12-01)
+    QHash<QString, QPainterPath> regions;
+    if (hidden)
+        for (int i = 0; i < ids.size(); ++i)
+            if (reg->hasSymbol(ids.at(i)))
+                regions.insert(ids.at(i), currentArea(scene, ids.at(i)));
     for (int i = 0; i < ids.size(); ++i) {
         if (!reg->hasSymbol(ids.at(i)))
             continue;
@@ -1315,7 +1769,7 @@ void ExtrudeFeature::setSketchHidden(MyGraphicsScene *scene, QUndoStack *undo, c
                 info.props.remove(QStringLiteral("SketchHidden"));
         }
         if (hidden) {
-            const QPainterPath region = currentArea(scene, ids.at(i));
+            const QPainterPath region = regions.value(ids.at(i));
             if (!region.isEmpty())
                 info.props[QStringLiteral("Region")] = regionJson(region);
         }
@@ -1326,7 +1780,39 @@ void ExtrudeFeature::setSketchHidden(MyGraphicsScene *scene, QUndoStack *undo, c
     }
 }
 
+namespace {
+// resolve 결과 캐시 — PartPlacement 계산 캐시 범위(하우징 갱신 한 번) 동안만 유효
+struct ResolveEntry {
+    bool ok = false;
+    ExtrudeInfo info;
+};
+int g_resolveGen = -1;
+MyGraphicsScene *g_resolveScene = nullptr;
+QHash<QString, ResolveEntry> g_resolveCache;
+}
+
 bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info)
+{
+    if (!PartPlacement::calcCacheActive(scene))
+        return resolveUncached(scene, uuid, info);
+    if (g_resolveGen != PartPlacement::calcCacheGeneration() || g_resolveScene != scene) {
+        g_resolveCache.clear();
+        g_resolveGen = PartPlacement::calcCacheGeneration();
+        g_resolveScene = scene;
+    }
+    QHash<QString, ResolveEntry>::const_iterator it = g_resolveCache.constFind(uuid);
+    if (it != g_resolveCache.constEnd()) {
+        info = it.value().info;
+        return it.value().ok;
+    }
+    ResolveEntry e;
+    e.ok = resolveUncached(scene, uuid, e.info);
+    g_resolveCache.insert(uuid, e);
+    info = e.info;
+    return e.ok;
+}
+
+bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info)
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
         return false;
@@ -1344,6 +1830,7 @@ bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, Extrud
     info.symmetric = pr.value(QStringLiteral("Symmetric")).toBool();
     info.plateBoss = pr.value(QStringLiteral("PlateBoss")).toBool();
     info.plateFront = pr.value(QStringLiteral("PlateFront")).toBool();
+    info.sketchConcealed = pr.value(QStringLiteral("SketchConcealed")).toBool();
     info.cut = pr.value(QStringLiteral("Cut")).toBool();
     info.through = pr.value(QStringLiteral("Through")).toBool();
 
@@ -1367,17 +1854,69 @@ bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, Extrud
         info.a0 = QPointF(0.0, 0.0);
         info.angleDeg = 0.0;
         info.rings = orientRings(cleanRings(region));
-        info.x1 = pe.x1;
-        info.x0 = info.through ? pe.x0 : std::max(pe.x0, pe.x1 - info.depth);
+        // 앞면 Z: 주인 판과 거기 합쳐진 판 B 들 중 포켓 자리를 덮는 판의 가장 높은 윗면에서 −Z 로
+        //   (블록을 판 위에 쌓아 합친 뒤 블록 윤곽 안에 그린 포켓은 블록 윗면부터 파여야 함)
+        double topZ = pe.x1, botZ = pe.x0;
+        {
+            const QPointF probe = region.boundingRect().center();
+            QString a = info.host;
+            const QString into = scene->symbolRegistry()->hasSymbol(info.host)
+                ? scene->symbolRegistry()->symbolInfo(info.host).props.value(QStringLiteral("BoolInto")).toString()
+                : QString();
+            if (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into))
+                a = into;                               // 옛 기록: 주인이 합쳐진 판 B
+            QStringList group{a};
+            const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+            for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+                if (it.value().type == QLatin1String("MechExtrude") &&
+                    it.value().props.value(QStringLiteral("BoolInto")).toString() == a)
+                    group << it.key();
+            bool any = false;
+            for (int g = 0; g < group.size(); ++g) {
+                ExtrudeInfo gi;
+                if (!ExtrudeFeature::resolve(scene, group.at(g), gi) || !gi.standalone || gi.rings.isEmpty())
+                    continue;
+                if (g > 0 && gi.boolRole != ExtrudeInfo::BoolMerged)
+                    continue;                           // 빼기 도구 판 등은 받침면 아님
+                if (!ringsPath(gi.rings).contains(probe))
+                    continue;
+                topZ = any ? std::max(topZ, gi.x1) : gi.x1;
+                botZ = any ? std::min(botZ, gi.x0) : gi.x0;
+                any = true;
+            }
+        }
+        info.x1 = topZ;
+        info.x0 = info.through ? botZ : std::max(botZ, topZ - info.depth);
         return !info.rings.isEmpty() && info.x1 - info.x0 > 1e-6;
     }
 
+    if (info.plateBoss && pr.value(QStringLiteral("EdgeFillet")).toBool()) {
+        // 모서리 R (FILLET 으로 판 투상도 선): 스케치 없이 기록된 꼭짓점·R·범위로 R 조각 단면을 만든다
+        return PlateView::filletSection(scene, info.host, pr, info);
+    }
     if (info.plateBoss) {
         // 판 돌기: 그린 뷰 안의 공간 (그 뷰의 판 투상선은 경계에서 뺌 — 돌기 뒤로 숨은선이 되며 공간을 쪼개지 않게)
-        const QPainterPath region = bossRegion(scene, pr);
+        QPainterPath region = bossRegion(scene, pr);
         if (region.isEmpty())
             return false;                               // 공간 선을 지우면 돌기도 없어짐
-        return PlateView::bossSection(scene, info.host, info.viewId, region, info.depth, info.merge, info);
+        // 이 돌기 위에 올린 돌기·파내기(OnBosses 에 이 돌기가 있는 기록)의 스케치는 이 공간을 쪼개므로 다시 합침
+        //   (안쪽에 그린 사각이 이 돌기에 구멍을 내던 것, 2026-12-03)
+        {
+            const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+            for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+                const QMap<QString, QVariant> &cp = it.value().props;
+                if (it.key() == uuid || it.value().type != QLatin1String("MechExtrude") ||
+                    !cp.value(QStringLiteral("PlateBoss")).toBool() ||
+                    cp.value(QStringLiteral("ViewId")).toString() != info.viewId ||   // 다른 뷰 스케치는 이 공간을 쪼개지 않음
+                    !cp.value(QStringLiteral("OnBosses")).toString().split(QLatin1Char(','), Qt::SkipEmptyParts).contains(uuid))
+                    continue;
+                const QPainterPath childRegion = bossRegion(scene, cp);
+                if (!childRegion.isEmpty())
+                    region = region.united(childRegion);
+            }
+        }
+        const QStringList bases = pr.value(QStringLiteral("OnBosses")).toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+        return PlateView::bossSection(scene, info.host, info.viewId, region, info.depth, info.merge, info, bases);
     }
 
     if (info.standalone) {
@@ -1392,6 +1931,8 @@ bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, Extrud
             info.x0 = info.offset;
             info.x1 = info.offset + info.depth;
         }
+        // 깊이 맞춤: 기준 판의 지금 Z 범위로 (기준 판이 바뀌면 따라감)
+        zRangeAligned(scene, pr, info.x0, info.x1);
         const QJsonArray b = QJsonDocument::fromJson(pr.value(QStringLiteral("Box")).toString().toUtf8()).array();
         const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
         QList<QPointF> picks;
@@ -1458,7 +1999,7 @@ bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, Extrud
             for (int i = 0; i < ae.size(); ++i)
                 if (ae.at(i).toObject().value(QStringLiteral("with")).toString() == uuid) {
                     double a0 = 0.0, a1 = 0.0;
-                    zRangeOf(pa, a0, a1);
+                    zRangeAligned(scene, pa, a0, a1);
                     info.boolRole = roleFor(opFromKey(ae.at(i).toObject().value(QStringLiteral("op")).toString()), a0, a1,
                                             info.x0, info.x1);
                     info.boolTarget = into;
@@ -1584,6 +2125,121 @@ bool ExtrudeFeature::findHostView(MyGraphicsScene *scene, const QPainterPath &re
     return best < 1e300;
 }
 
+QStringList ExtrudeFeature::bossBases(MyGraphicsScene *scene, const QString &plate, const QString &viewId,
+                                      const QPainterPath &region)
+{
+    QStringList out;
+    if (!scene || region.isEmpty())
+        return out;
+    // 새 스케치 안쪽 점: 가장 큰 고리의 무게중심(공간 안이면), 아니면 경계 사각 가운데
+    QPointF probe = region.boundingRect().center();
+    {
+        const QList<QPolygonF> polys = region.toSubpathPolygons();
+        double best = 0.0;
+        for (int i = 0; i < polys.size(); ++i) {
+            const QPolygonF &g = polys.at(i);
+            double a2 = 0.0, cx = 0.0, cy = 0.0;
+            for (int k = 0; k < g.size(); ++k) {
+                const QPointF p = g.at(k), q = g.at((k + 1) % g.size());
+                const double cr = p.x() * q.y() - q.x() * p.y();
+                a2 += cr;
+                cx += (p.x() + q.x()) * cr;
+                cy += (p.y() + q.y()) * cr;
+            }
+            if (std::fabs(a2) > best && std::fabs(a2) > 1e-12) {
+                const QPointF c(cx / (3.0 * a2), cy / (3.0 * a2));
+                if (region.contains(c)) {
+                    best = std::fabs(a2);
+                    probe = c;
+                }
+            }
+        }
+    }
+    // 새 스케치를 그린 뷰의 축 (다른 방향 뷰 돌기 판정용): 뷰 점 = c + u·s − n·Z
+    bool newViewOk = false;
+    QPointF plateA0, viewU;
+    double probeS = 0.0, probeZ = 0.0;
+    {
+        ExtrudeInfo pe;
+        QPointF ref;
+        if (PlateView::frame(scene, plate, pe, plateA0, ref)) {
+            const QList<PlateView::FaceView> fvs = PlateView::views(scene, plate);
+            for (int i = 0; i < fvs.size() && !newViewOk; ++i)
+                if (fvs.at(i).viewId == viewId) {
+                    viewU = fvs.at(i).u;
+                    const QPointF d = probe - fvs.at(i).center;
+                    probeS = d.x() * viewU.x() + d.y() * viewU.y();
+                    probeZ = -(d.x() * fvs.at(i).n.x() + d.y() * fvs.at(i).n.y());
+                    newViewOk = true;
+                }
+        }
+    }
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &pr = it.value().props;
+        if (it.value().type != QLatin1String("MechExtrude") || !pr.value(QStringLiteral("PlateBoss")).toBool() ||
+            pr.value(QStringLiteral("EdgeFillet")).toBool() || pr.value(QStringLiteral("Cut")).toBool() ||
+            pr.value(QStringLiteral("Host")).toString() != plate)
+            continue;
+        if (pr.value(QStringLiteral("ViewId")).toString() != viewId) {
+            // 다른 방향 뷰에서 만든 돌기 (2026-12-03): 새 뷰의 안쪽 점 (s, Z) 에서 보는 방향(−n)으로 들어가는 선이
+            //   그 돌기 입체(깊이 Z 의 단면 구간 × 법선 t)를 지나면 받침
+            if (!newViewOk)
+                continue;
+            ExtrudeInfo b;
+            if (!resolve(scene, it.key(), b) || b.rings.isEmpty() || b.filletPath)
+                continue;
+            // 그 돌기 단면 (s', Z) 를 깊이 Zp 에서 가로로 자른 s' 구간
+            QList<double> ss;
+            for (int r = 0; r < b.rings.size(); ++r) {
+                const QPolygonF &g = b.rings.at(r);
+                for (int k = 0; k < g.size(); ++k) {
+                    const QPointF p = g.at(k), q = g.at((k + 1) % g.size());
+                    if ((p.y() > probeZ) == (q.y() > probeZ))
+                        continue;
+                    ss << p.x() + (probeZ - p.y()) * (q.x() - p.x()) / (q.y() - p.y());
+                }
+            }
+            std::sort(ss.begin(), ss.end());
+            const double ang = qDegreesToRadians(b.angleDeg);
+            const QPointF bn(std::cos(ang), std::sin(ang)), bu(-std::sin(ang), std::cos(ang));
+            bool hit = false;
+            for (int k = 0; k + 1 < ss.size() && !hit; k += 2) {
+                // 발자국 사각 꼭짓점을 새 뷰 가로 s 로 → 새 스케치 s 가 그 범위 안이면 선이 지나감 (볼록 사각)
+                double lo = 1e300, hi = -1e300;
+                const QPointF cs[4] = {b.a0 + bn * b.x0 + bu * ss.at(k), b.a0 + bn * b.x1 + bu * ss.at(k),
+                                       b.a0 + bn * b.x1 + bu * ss.at(k + 1), b.a0 + bn * b.x0 + bu * ss.at(k + 1)};
+                for (int c = 0; c < 4; ++c) {
+                    const double sv = (cs[c].x() - plateA0.x()) * viewU.x() + (cs[c].y() - plateA0.y()) * viewU.y();
+                    lo = std::min(lo, sv);
+                    hi = std::max(hi, sv);
+                }
+                hit = probeS > lo + 1e-9 && probeS < hi - 1e-9;
+            }
+            if (hit)
+                out << it.key();
+            continue;
+        }
+        // 기존 돌기 공간의 바깥 윤곽(가장 큰 고리 — 새 스케치가 쪼개 구멍처럼 보여도 바깥 윤곽으로 봄)
+        const QList<QPolygonF> polys = bossRegion(scene, pr).toSubpathPolygons();
+        int bi = -1;
+        double best = 0.0;
+        for (int i = 0; i < polys.size(); ++i) {
+            double a2 = 0.0;
+            const QPolygonF &g = polys.at(i);
+            for (int k = 0; k < g.size(); ++k)
+                a2 += g.at(k).x() * g.at((k + 1) % g.size()).y() - g.at((k + 1) % g.size()).x() * g.at(k).y();
+            if (std::fabs(a2) > best) {
+                best = std::fabs(a2);
+                bi = i;
+            }
+        }
+        if (bi >= 0 && polys.at(bi).containsPoint(probe, Qt::OddEvenFill))
+            out << it.key();
+    }
+    return out;
+}
+
 QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,
                                           const QString &viewId, int viewKind, const QRectF &box,
                                           const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
@@ -1594,7 +2250,40 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
             *error = QStringLiteral("돌출할 공간 또는 판의 투상도를 찾지 못했습니다.");
         return QString();
     }
+    // 같은 스케치로 예전에 (투상도 밖으로 판정되어) 따로 만들어진 단독 판이 있으면 지운다 —
+    //   스케치를 돌기·파내기가 함께 쓰게 되면 선을 지워 없앨 수도 없어 3D 에 떠 있는 상자로 남았음 (2026-11-27)
+    removeSameStandalone(scene, undo, region, true);
+    if (scene->symbolRegistry()->hasSymbol(plate) == false) {
+        if (error)
+            *error = QStringLiteral("판을 찾지 못했습니다.");
+        return QString();
+    }
     QMap<QString, QVariant> props;
+    // 돌기 위 돌기·파내기: 이 스케치를 품은 기존 돌기 = 받침 (등록 때 정해 기록 — 순환 없음, 2026-12-03)
+    const QStringList bases = bossBases(scene, plate, viewId, region);
+    if (!bases.isEmpty())
+        props[QStringLiteral("OnBosses")] = bases.join(QLatin1Char(','));
+    // 파내기 단면 변이 판 덩어리 바깥면과 겹치면(그쪽으로 관통) 스케치 선을 숨긴다 — 그 뷰에는 열린 변을 뺀 윤곽을 자동으로 그림
+    //   (사용자 요청 2026-11-27: 판 밑변까지 그린 포켓의 아랫변이 보이지 않게). 숨긴 동안 공간은 등록 모양(Region)을 씀
+    bool conceal = false;
+    if (cut) {
+        ExtrudeInfo probe;
+        probe.cut = true;
+        probe.through = through;
+        if (PlateView::bossSection(scene, plate, viewId, region, depth, false, probe, bases)) {
+            double zLo = 0.0, zHi = 0.0, sLo = 0.0, sHi = 0.0;
+            if (PlateView::outerExtents(scene, plate, probe.a0, probe.angleDeg, zLo, zHi, sLo, sHi)) {
+                const double etol = std::max(1e-3, 1e-5 * std::max(sHi - sLo, zHi - zLo));
+                for (int r = 0; r < probe.rings.size() && !conceal; ++r)
+                    for (int k = 0; k < probe.rings.at(r).size() && !conceal; ++k)
+                        conceal = PlateView::onOuterExtent(probe.rings.at(r).at(k),
+                                                           probe.rings.at(r).at((k + 1) % probe.rings.at(r).size()),
+                                                           zLo, zHi, sLo, sHi, etol);
+            }
+        }
+    }
+    if (conceal)
+        props[QStringLiteral("SketchConcealed")] = true;
     props[QStringLiteral("Name")] = name;
     props[QStringLiteral("Host")] = plate;
     props[QStringLiteral("ViewId")] = viewId;
@@ -1613,8 +2302,13 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
     props[QStringLiteral("Depth")] = depth;
     props[QStringLiteral("Merge")] = merge;
     const QPointF ref = region.boundingRect().topLeft();
+    // 스케치 숨김은 undo 와 함께 다시 계산되도록 등록 앞뒤로 숨김 적용 명령을 넣는다 (BoolMenu::setSketch 와 같은 방식)
+    if (conceal)
+        ProjectionView::pushApplyConcealed(undo, scene);
     const QString uuid = MechPartTag::registerPart(scene, undo, nullptr, QStringLiteral("MechExtrude"), name, props,
                                                    ref, 0.0, &ref);
+    if (conceal)
+        ProjectionView::pushApplyConcealed(undo, scene);
     if (uuid.isEmpty() && error)
         *error = QStringLiteral("부품 등록에 실패했습니다.");
     return uuid;
@@ -1630,9 +2324,17 @@ QString ExtrudeFeature::registerPlateFrontCut(MyGraphicsScene *scene, QUndoStack
             *error = QStringLiteral("파낼 공간 또는 판을 찾지 못했습니다.");
         return QString();
     }
+    // 같은 스케치로 예전에 따로 만들어진 단독 판이 있으면 지운다 (합치기에 쓰인 판·주인 판은 남김)
+    removeSameStandalone(scene, undo, region, true);
+    // 고른 판이 부품 합치기로 다른 판(A)에 합쳐진 판 B 면 주인은 A 로 — 투상도·3D 가 A 기준으로 파내기를 모은다
+    //   (예전엔 B 가 주인이 되어 투상도 숨은선·3D 표시가 빠졌음, 2026-11-27). 깊이는 resolve 가 덮는 판들의 윗면에서 잼
+    QString host = plate;
+    const QString into = scene->symbolRegistry()->symbolInfo(plate).props.value(QStringLiteral("BoolInto")).toString();
+    if (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into))
+        host = into;
     QMap<QString, QVariant> props;
     props[QStringLiteral("Name")] = name;
-    props[QStringLiteral("Host")] = plate;
+    props[QStringLiteral("Host")] = host;
     props[QStringLiteral("PlateFront")] = true;
     props[QStringLiteral("Cut")] = true;
     props[QStringLiteral("Through")] = through;
@@ -1756,4 +2458,66 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
     if (uuid.isEmpty() && error)
         *error = QStringLiteral("부품 등록에 실패했습니다.");
     return uuid;
+}
+
+QString ExtrudeFeature::lastRepickWhy()
+{
+    return g_repickWhy;
+}
+
+int ExtrudeFeature::refreshHiddenRegions(MyGraphicsScene *scene)
+{
+    if (!scene)
+        return 0;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    // 스케치선을 끈 A 와 그 B 들
+    QStringList as;
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+        if (it.value().type == QLatin1String("MechExtrude") && it.value().props.value(QStringLiteral("SketchHidden")).toBool())
+            as << it.key();
+    if (as.isEmpty())
+        return 0;
+    QStringList ids;
+    for (int i = 0; i < as.size(); ++i) {
+        ids << as.at(i);
+        const QJsonArray entries = boolEntries(all.value(as.at(i)).props);
+        for (int k = 0; k < entries.size(); ++k)
+            ids << entries.at(k).toObject().value(QStringLiteral("with")).toString();
+    }
+    // 잠시 스케치를 켠 상태로: 숨긴 스케치 선 보이기 + A 의 "끔" 표시 떼기 → 지금 선으로 공간 다시 찾기
+    const QSet<QGraphicsItem *> sketch = concealedSketchItems(scene);
+    QHash<QGraphicsItem *, bool> wasVisible;
+    for (QSet<QGraphicsItem *>::const_iterator it = sketch.constBegin(); it != sketch.constEnd(); ++it) {
+        wasVisible.insert(*it, (*it)->isVisible());
+        (*it)->setVisible(true);
+    }
+    for (int i = 0; i < as.size(); ++i) {
+        SymbolInfo info = all.value(as.at(i));
+        info.props.remove(QStringLiteral("SketchHidden"));
+        reg->registerSymbol(as.at(i), info);
+    }
+    QHash<QString, QPainterPath> regions;
+    for (int i = 0; i < ids.size(); ++i)
+        if (reg->hasSymbol(ids.at(i)))
+            regions.insert(ids.at(i), currentArea(scene, ids.at(i)));
+    // 되돌리기 (표시·보이기) + 새 모양 저장
+    for (QHash<QGraphicsItem *, bool>::const_iterator it = wasVisible.constBegin(); it != wasVisible.constEnd(); ++it)
+        it.key()->setVisible(it.value());
+    int n = 0;
+    for (int i = 0; i < ids.size(); ++i) {
+        if (!all.contains(ids.at(i)))
+            continue;
+        SymbolInfo info = all.value(ids.at(i));             // 원래 기록 (A 는 "끔" 표시 그대로)
+        const QPainterPath region = regions.value(ids.at(i));
+        if (!region.isEmpty()) {
+            const QString js = regionJson(region);
+            if (js != info.props.value(QStringLiteral("Region")).toString()) {
+                info.props[QStringLiteral("Region")] = js;
+                ++n;
+            }
+        }
+        reg->registerSymbol(ids.at(i), info);
+    }
+    return n;
 }

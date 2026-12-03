@@ -103,6 +103,42 @@ public:
 
     // 회전체 부품의 현재 단면 경로 (해칭 방식 = 태그된 해칭, 영역 방식 = 다시 찾은 공간)와 기준점
     static bool partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref);
+
+    // 영역 방식 회전체의 경계 선인가 (2026-12-03, 속성 도크용) — 선에 부품 표시가 없으므로 모양으로 찾는다.
+    //   선의 대부분(75% 이상)이 그 회전체 단면 공간의 경계(또는 축 반대쪽 미러 경계) 위에 있으면 그 UUID, 아니면 빈 문자열
+    static QString areaPartOfItem(MyGraphicsScene *scene, const QGraphicsItem *item);
+
+private:
+    // partPaths 의 실제 계산 (캐시 없이)
+    static bool computePartPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths,
+                                 QPointF &ref);
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PartPathsCache — 작업 한 번(투상도 만들기·다시 그리기) 동안 partPaths 결과를 부품별로 기억
+//
+//   partPaths 는 해칭 안쪽 점 찾기 + 도면 선으로 경계 찾기라 무겁다. 투상도 하나를 만들 때
+//   같은 부품에 대해 6~10번 다시 계산하던 것을 한 번으로 줄인다 (사용자 요청 2026-12-02).
+//   안전한 이유: partPaths 는 투상도 선(MECH_VIEW_ID)·구멍 단면 선을 빼고 찾으며 해칭은 위치만 쓰므로,
+//   투상도를 그리고 지우는 동안에는 결과가 바뀌지 않는다.
+//   사용: 함수 안에서 PartPathsCache cache(scene); — 겹쳐 만들면 가장 바깥 것이 끝날 때 비운다.
+//   부품 선을 고치는 작업(합치기·돌출 등) 안에서는 쓰지 않는다.
+// ─────────────────────────────────────────────────────────────────────────────
+class PartPathsCache {
+public:
+    explicit PartPathsCache(MyGraphicsScene *scene);
+    ~PartPathsCache();
+    // 캐시가 켜져 있고 이 부품 결과가 있으면 꺼내 줌
+    static bool lookup(MyGraphicsScene *scene, const QString &uuid, bool &ok, QList<QPainterPath> &paths,
+                       QPointF &ref);
+    // 캐시가 켜져 있으면 결과를 기억
+    static void store(MyGraphicsScene *scene, const QString &uuid, bool ok, const QList<QPainterPath> &paths,
+                      const QPointF &ref);
+
+private:
+    PartPathsCache(const PartPathsCache &) = delete;
+    PartPathsCache &operator=(const PartPathsCache &) = delete;
+    bool m_active = false;   // 이 객체가 캐시를 켰는가 (다른 도면 캐시가 이미 켜져 있으면 아무것도 안 함)
 };
 
 #endif // REVOLVEPROFILE_H

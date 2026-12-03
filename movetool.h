@@ -3,6 +3,7 @@
 
 #include "abstracttool.h"
 #include "myvector.h"
+#include <QPainterPath>
 
 class MoveTool : public AbstractTool {
   Q_OBJECT
@@ -49,6 +50,12 @@ private:
   State m_currentState;
   bool m_isCopyMode;
   QPointF m_basePoint;
+
+  // 이동 미리보기 캐시: 선택 객체 전체의 모양(이동량 0)을 기준점을 찍을 때 한 번만 만들고,
+  //   마우스를 움직이면 평행이동만 한다 (예전엔 움직일 때마다 객체마다 경로를 새로 만들어 큰 도면에서 끊겼음, 2026-11-28)
+  QPainterPath m_ghostCache;
+  QString m_ghostLayer;      // 미리보기 레이어 (선택 객체 공통 레이어)
+  bool m_ghostValid = false;
 
   // 박스 선택용
   bool m_isBoxSelecting; // true면 첫 번째 점을 찍은 상태

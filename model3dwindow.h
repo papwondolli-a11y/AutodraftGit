@@ -74,7 +74,8 @@ private:
 
     static QPointer<Model3DWindow> s_instance;
     Model3D m_model;        // 지금 보이는 모델 (내보내기·Blender 용, 기계용은 고른 부품만)
-    Model3D m_fullModel;    // 기계용: 도면 전체 부품
+    Model3D m_fullModel;    // 기계용: 도면 전체 부품 (내보내기·Blender — 커터 그대로)
+    Model3D m_viewFull;     // 기계용 화면용: 판끼리 빼기를 미리 계산한 모양 (MechModel3D::build forView)
     QSet<QString> m_hidden; // 기계용: 끈 부품 UUID (새로고침해도 유지, 새 부품은 켜짐)
     QWidget *m_partPanel = nullptr;
     QListWidget *m_partList = nullptr;

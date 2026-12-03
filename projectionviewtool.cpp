@@ -1,4 +1,5 @@
 #include "projectionviewtool.h"
+#include "sectionviewtool.h"
 
 #include "commanddock.h"
 #include "extrudefeature.h"
@@ -8,6 +9,10 @@
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
 #include "plateview.h"
+#include "tooldefaults.h"
+#include "revolveprofile.h"
+#include "partplacement.h"
+#include "scenesymbolregistry.h"
 
 #include <QApplication>
 #include <QGraphicsView>
@@ -25,9 +30,12 @@ void ProjectionViewTool::activate(MyGraphicsScene *scene)
     AbstractTool::activate(scene);
     m_state = PickPart;
     m_part.clear();
-    m_hidden = false;
+    // 숨은선: 기본 켬, 마지막으로 고른 설정을 도면마다 기억 (사용자 요청 2026-11-29: 평면도에 빈 공간 숨은선이 안 나옴)
+    m_hidden = ToolDefaults("ProjectionView", scene).getBool(QStringLiteral("Hidden"), true);
     m_plate = false;
     m_revFace = false;
+    m_previewKey.clear();            // 부품 모양이 바뀌었을 수 있으니 미리보기 캐시 비움
+    m_previewPath = QPainterPath();
     IAppContext *ctx = getContext();
     if (ctx && ctx->commandDock()) {
         ctx->commandDock()->setToolActive(true);
@@ -96,6 +104,7 @@ bool ProjectionViewTool::processCommand(const QString &command)
     const QString c = command.trimmed().toUpper();
     if ((m_state == PickKind || m_state == Place) && (c == QLatin1String("H") || c.contains(QLatin1String("(H)")))) {
         m_hidden = !m_hidden;
+        ToolDefaults("ProjectionView", m_scene).put("Hidden", m_hidden);
         showPrompt();
         return true;
     }
@@ -149,7 +158,24 @@ void ProjectionViewTool::mouseMove(QPointF pos)
     if (m_state != Place)
         return;
     const double param = ProjectionView::paramFor(m_kind, m_a0, m_angle, pos);
-    updateGhostPreview(ProjectionView::buildPart(m_scene, m_part, m_kind, param, m_hidden).path());
+    updateGhostPreview(previewAt(param));
+}
+
+QPainterPath ProjectionViewTool::previewAt(double param)
+{
+    // 부품·투상 종류·숨은선 설정이 같으면 처음 계산한 모양을 위치만 옮겨 쓴다
+    const QString key = m_part + QLatin1Char('|') + QString::number(m_kind) + QLatin1Char('|') +
+                        (m_hidden ? QLatin1Char('1') : QLatin1Char('0'));
+    if (key != m_previewKey || m_previewPath.isEmpty()) {
+        m_previewPath = ProjectionView::buildPart(m_scene, m_part, m_kind, param, m_hidden).path();
+        m_previewParam = param;
+        m_previewKey = key;
+        return m_previewPath;
+    }
+    // 투상도 기준점은 param 에 정비례로 움직임 (anchorFor) → 두 기준점 차이만큼 평행이동
+    const QPointF shift = ProjectionView::anchorFor(m_kind, m_a0, m_angle, param) -
+                          ProjectionView::anchorFor(m_kind, m_a0, m_angle, m_previewParam);
+    return m_previewPath.translated(shift);
 }
 
 void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
@@ -164,9 +190,32 @@ void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
         return;
 
     if (m_state == PickPart) {
-        const QString id = ProjectionView::partAt(m_scene, pos);
-        if (id.isEmpty())
+        IAppContext *pctx = getContext();
+        // 부품 배치 선(조립)을 눌렀으면 — 배치는 원본 부품의 놓은 자리라 아직 투상도를 따로 만들지 않음.
+        //   예전엔 배치가 하우징과 겹친 자리면 하우징이 골라지고, 밖으로 나온 자리면 아무 안내 없이 무시됐음 (2026-12-03)
+        const QString placed = PartPlacement::placementAt(m_scene, pos);
+        if (!placed.isEmpty()) {
+            const SceneSymbolRegistry *reg = m_scene->symbolRegistry();
+            const QString src = reg->symbolInfo(placed).props.value(QStringLiteral("Source")).toString();
+            if (pctx && pctx->commandDock())
+                pctx->commandDock()->logMessage(
+                    tr("'%1' 은(는) 부품 배치입니다 — 투상도는 원본 '%2'(부품도) 또는 하우징을 골라 만드세요. "
+                       "하우징 투상도에는 배치가 지나간 구멍이 숨은선으로 나옵니다.")
+                        .arg(reg->symbolInfo(placed).name, reg->symbolInfo(src).name),
+                    CommandDock::Warning);
             return;
+        }
+        QString id = ProjectionView::partAt(m_scene, pos);
+        if (id.isEmpty()) {
+            if (pctx && pctx->commandDock())
+                pctx->commandDock()->logMessage(
+                    tr("이 점에 투상도를 만들 부품이 없습니다 — 단면 회전체·축·베어링의 선이나 판(돌출) 공간 안을 클릭하세요."),
+                    CommandDock::Warning);
+            return;
+        }
+        // 합친 부품(부품 합치기)의 판 B 를 골라도 묶음의 A 로 — 투상도는 A 에 기록되고 합친 덩어리 전체를 그림
+        //   (사용자 요청 2026-11-28: 아래 판·위 판 어디를 골라도 같은 평면도)
+        id = SectionView::groupOf(m_scene, id);
         if (!ProjectionView::partFrame(m_scene, id, m_a0, m_angle, m_name)) {
             QMessageBox::information(QApplication::activeWindow(), tr("투상도 만들기"),
                                      tr("이 부품은 아직 투상도를 만들 수 없습니다.\n(지원: 단면 회전체, 축, 깊은 홈 볼베어링, 단독 돌출 판)"));
@@ -210,6 +259,9 @@ void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
     IAppContext *ctx = getContext();
     const double param = ProjectionView::paramFor(m_kind, m_a0, m_angle, pos);
     const QString viewId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    // 투상도 그리기 + 기록을 한 캐시로 (부품 단면 계산은 한 번만)
+    PartPathsCache pathsCache(m_scene);
+    PartPlacement::CacheScope plateCache(m_scene);      // 판 모양(resolve)·판 구멍 계산도 한 번만
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
     if (undo)
         undo->beginMacro(tr("투상도"));
@@ -226,7 +278,8 @@ void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
         ctx->commandDock()->logMessage(tr("%1 — %2 생성. 모양을 고친 뒤에는 3D 기계용 > 투상도 다시 그리기.")
                                            .arg(m_name, ProjectionView::kindName(m_kind)),
                                        CommandDock::Info);
-    // 같은 부품의 다른 방향을 이어서 만들 수 있게
+    // 같은 부품의 다른 방향을 이어서 만들 수 있게 (새 뷰가 생겼으니 미리보기 캐시는 다시 계산)
+    m_previewKey.clear();
     m_state = PickKind;
     showPrompt();
 }

@@ -283,7 +283,11 @@ void HolePTool::placeArrayAndReset(const MyVector &anchor, double distance) {
         ctx->undoStack()->beginMacro(QObject::tr("구멍 생성 (P)"));
         placeAll();
         // [3D 기계용] 단면 회전체 측면도에 뚫은 구멍 → 3D·다른 투상도·정면 구멍 단면 갱신
-        ProjectionView::syncHoleLinks(ctx, m_scene);
+        //   구멍을 놓은 자리(원형 배열 범위)와 겹치는 부품만 다시 그림
+        {
+            const double rr = std::abs(distance) + std::max(1.0, m_pendingData.diameter);
+            ProjectionView::syncHoleLinks(ctx, m_scene, QRectF(anchor.x - rr, anchor.y - rr, 2.0 * rr, 2.0 * rr));
+        }
         ctx->undoStack()->endMacro();
     } else {
         placeAll();

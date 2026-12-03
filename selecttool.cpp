@@ -5,6 +5,7 @@
 #include "gripitem.h"
 #include "iappcontext.h"
 #include "mygraphicsscene.h"
+#include "partplacement.h"
 #include "projectionview.h"
 #include "shaftpick.h"
 #include "commanddock.h"
@@ -62,8 +63,12 @@ void SelectTool::deactivate() {
 void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
   if (!m_scene)
     return;
-  // 오른쪽 클릭: 합친 판(3D 기계용 > 부품 합치기)이면 스케치 선 보기·끄기 / 합치기 풀기 메뉴
+  // 오른쪽 클릭:
+  //   ① 배치된 부품 선(3D 기계용 > 부품 배치) 위면 [안보이기] 메뉴
+  //   ② 합친 판(3D 기계용 > 부품 합치기)이면 스케치 선 보기·끄기 / 합치기 풀기 메뉴
   if (button == Qt::RightButton) {
+    if (PartPlacement::execContextMenu(getContext(), m_scene, pos))
+      return;
     BoolMenu::exec(getContext(), m_scene, pos);
     return;
   }

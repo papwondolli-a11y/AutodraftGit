@@ -91,6 +91,8 @@
 #include "boltpickerdialog.h"
 #include "bearingpickerdialog.h"
 #include "polygontool.h"
+#include "placeparttool.h"
+#include "rectangletool.h"
 #include "stairplantool.h"
 #include "rubbletool.h"
 #include "elevatortool.h"
@@ -102,9 +104,11 @@
 #include "ellipsetool.h"
 #include "detailviewtool.h"
 #include "revolvebodytool.h"
+#include "cylindertool.h"
 #include "projectionviewtool.h"
 #include "extrudetool.h"
 #include "booltool.h"
+#include "sectionviewtool.h"
 #include "isodrawtool.h"
 #include "depthmovetool.h"
 #include "shafttool.h"
@@ -145,6 +149,22 @@ static CommandBase *createBoolCommand(IAppContext *c) {
   return new ToolCommand<BoolTool>(c);
 }
 
+static CommandBase *createSectionViewCommand(IAppContext *c) {
+  return new ToolCommand<SectionViewTool>(c);
+}
+
+static CommandBase *createPlacePartCommand(IAppContext *c) {
+  return new ToolCommand<PlacePartTool>(c);
+}
+
+static CommandBase *createPlacePartHideCommand(IAppContext *c) {
+  return new ToolCommand<PlacePartHideTool>(c);
+}
+
+static CommandBase *createPlacePartShowCommand(IAppContext *c) {
+  return new ToolCommand<PlacePartShowTool>(c);
+}
+
 static CommandBase *createUnboolCommand(IAppContext *c) {
   return new ToolCommand<UnboolTool>(c);
 }
@@ -171,6 +191,10 @@ static CommandBase *createProjectionShowCommand(IAppContext *c) {
 
 static CommandBase *createRevolveBodyCommand(IAppContext *c) {
   return new ToolCommand<RevolveBodyTool>(c);
+}
+
+static CommandBase *createCylinderCommand(IAppContext *c) {
+  return new ToolCommand<CylinderTool>(c);
 }
 
 static CommandBase *createShaftCommand(IAppContext *c) {
@@ -291,17 +315,25 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("draw.polyline", [](IAppContext *c) {
     return new ToolCommand<PolylineTool>(c);
   });
+  factory.registerCommand("draw.rectangle", [](IAppContext *c) {
+    return new ToolCommand<RectangleTool>(c);
+  });
   factory.registerCommand("draw.polygon", [](IAppContext *c) {
     return new ToolCommand<PolygonTool>(c);
   });
   factory.registerCommand("mech3d.revolve", createRevolveBodyCommand);
+  factory.registerCommand("mech3d.cylinder", createCylinderCommand);
   factory.registerCommand("mech3d.projection", createProjectionViewCommand);
+  factory.registerCommand("mech3d.section", createSectionViewCommand);
   factory.registerCommand("mech3d.projectionregen", createProjectionRegenCommand);
   factory.registerCommand("mech3d.projectionhide", createProjectionHideCommand);
   factory.registerCommand("mech3d.projectionshow", createProjectionShowCommand);
   factory.registerCommand("mech3d.extrude", createExtrudeCommand);
   factory.registerCommand("mech3d.cut", createCutCommand);
   factory.registerCommand("mech3d.bool", createBoolCommand);
+  factory.registerCommand("mech3d.place", createPlacePartCommand);
+  factory.registerCommand("mech3d.placehide", createPlacePartHideCommand);
+  factory.registerCommand("mech3d.placeshow", createPlacePartShowCommand);
   factory.registerCommand("mech3d.unbool", createUnboolCommand);
   factory.registerCommand("mech3d.isodraw", createIsoDrawCommand);
   factory.registerCommand("mech3d.depthmove", createDepthMoveCommand);
@@ -725,6 +757,14 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      QStringLiteral("po"));
     mgr->registerCommand(factory.createCommand("draw.polyline", ctx), info,
                          "pline");
+  }
+
+  {
+    // 사각형: X/Y 크기·모서리 R·중심선을 설정창에서 받아 중심점 클릭으로 배치
+    CommandInfo info(QStringLiteral("tab.draw.rectangle"), tr("그리기"),
+                     tr(" 사각형 "), QString(":/icons/rectangle.png"), QStringLiteral("rec"));
+    mgr->registerCommand(factory.createCommand("draw.rectangle", ctx), info,
+                         "rectangle");
   }
 
   {
@@ -1907,6 +1947,13 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
     mgr->registerCommand(factory.createCommand("mech3d.revolve", ctx), info,
                          QStringLiteral("rev3d"));
   }
+  // 메뉴 3D 기계용 — 지름·길이로 원기둥 (단면 회전체로 등록, 2026-12-03)
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.cylinder"), tr("3D 기계용"),
+                     tr("원기둥 만들기"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.cylinder", ctx), info,
+                         QStringLiteral("cyl3d"));
+  }
   // 메뉴 3D 기계용 — 3D 데이터(회전 단면)로 좌·우측면도·평면도 생성 / 다시 그리기
   {
     CommandInfo info(QStringLiteral("menu.mech3d.projection"), tr("3D 기계용"),
@@ -1951,6 +1998,33 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      tr("부품 합치기"), QString(), QString());
     mgr->registerCommand(factory.createCommand("mech3d.bool", ctx), info,
                          QStringLiteral("bool3d"));
+  }
+  // 메뉴 3D 기계용 — 부품 배치(조립 1단계): 축을 골라 하우징 정면 단면에 고스트로 놓기
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.place"), tr("3D 기계용"),
+                     tr("부품 배치"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.place", ctx), info,
+                         QStringLiteral("place3d"));
+  }
+  // 메뉴 3D 기계용 — 배치된 부품 안보이기 / 보이기 (선만 감춤, 기록·하우징 구멍·3D 유지)
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.placehide"), tr("3D 기계용"),
+                     tr("배치된 부품 안보이기"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.placehide", ctx), info,
+                         QStringLiteral("place3dhide"));
+  }
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.placeshow"), tr("3D 기계용"),
+                     tr("배치된 부품 보이기"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.placeshow", ctx), info,
+                         QStringLiteral("place3dshow"));
+  }
+  // 메뉴 3D 기계용 — 단면도 만들기: 부품 평면도에 가로 절단선 → 그 깊이의 정면 단면 (C-C)
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.section"), tr("3D 기계용"),
+                     tr("단면도 만들기"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.section", ctx), info,
+                         QStringLiteral("section3d"));
   }
   {
     CommandInfo info(QStringLiteral("menu.mech3d.unbool"), tr("3D 기계용"),

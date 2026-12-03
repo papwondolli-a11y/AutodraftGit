@@ -1,5 +1,6 @@
 #include "movetool.h"
 #include "extrudefeature.h"
+#include "partplacement.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -113,6 +114,7 @@ void MoveTool::mousePress(QPointF pos, Qt::MouseButton button) {
   if (m_currentState == State_WaitingForBase) {
     m_basePoint = snappedPos;
     m_currentState = State_WaitingForSecond;
+    m_ghostValid = false;   // 새 기준점 → 미리보기 모양은 첫 마우스 이동 때 한 번 만듦
     updatePrompt();
   }
   // [상태 3] 목적점 찍기
@@ -162,24 +164,30 @@ void MoveTool::mouseMove(QPointF pos) {
   if (m_currentState == State_WaitingForSecond) {
     MyVector delta = MyVector(snappedPos) - MyVector(m_basePoint);
 
-    QPainterPath combinedGhostPath;
-    QList<QGraphicsItem *> selectedItems = m_scene->selectedItems();
-    for (int i = 0; i < selectedItems.size(); ++i) {
-      QGraphicsItem *item = selectedItems.at(i);
-      if (CadItem *cadItem = dynamic_cast<CadItem *>(item)) {
-        QPainterPath itemPath = cadItem->getMovedPath(delta);
-        if (!itemPath.isEmpty()) {
-          combinedGhostPath.addPath(itemPath);
+    // 선택 객체 모양은 처음 한 번만 합쳐 두고(이동량 0), 이후엔 평행이동만
+    if (!m_ghostValid) {
+      m_ghostCache = QPainterPath();
+      const MyVector zero(0.0, 0.0);
+      QList<QGraphicsItem *> selectedItems = m_scene->selectedItems();
+      for (int i = 0; i < selectedItems.size(); ++i) {
+        QGraphicsItem *item = selectedItems.at(i);
+        if (CadItem *cadItem = dynamic_cast<CadItem *>(item)) {
+          QPainterPath itemPath = cadItem->getMovedPath(zero);
+          if (!itemPath.isEmpty()) {
+            m_ghostCache.addPath(itemPath);
+          }
         }
       }
+      m_ghostLayer = getCommonLayerName(selectedItems);   // 미리보기 색 = 선택 객체 공통 레이어 (한 번만)
+      m_ghostValid = true;
     }
+    QPainterPath combinedGhostPath = m_ghostCache.translated(delta.x, delta.y);
 
     // [중요] 기준점으로부터 현재 마우스 위치까지의 가상선(Rubber-band) 추가
     combinedGhostPath.moveTo(m_basePoint);
     combinedGhostPath.lineTo(snappedPos);
 
-    updateGhostPreview(combinedGhostPath,
-                       getCommonLayerName(selectedItems));
+    updateGhostPreview(combinedGhostPath, m_ghostLayer);
   }
 }
 
@@ -444,8 +452,19 @@ void MoveTool::executeMoveOrCopy(const MyVector &delta) {
       ci->move(delta);
   }
 
-  // 스케치를 옮긴 돌출·파내기가 따라가게 (같은 undo 매크로)
-  ExtrudeFeature::followMove(ctx, m_scene, movedSketches, delta.toPointF());
+  // 스케치를 옮긴 돌출·파내기가 따라가게 (같은 undo 매크로).
+  //   함께 옮긴 객체 목록을 넘겨, 투상도 선까지 다 옮겨진 부품은 투상도를 다시 계산하지 않게 한다
+  QSet<QGraphicsItem *> movedAll;
+  for (int i = 0; i < topItems.size(); ++i)
+    if (topItems.at(i))
+      movedAll.insert(topItems.at(i));
+  ExtrudeFeature::followMove(ctx, m_scene, movedSketches, delta.toPointF(), m_isCopyMode ? nullptr : &movedAll);
+  // 부품 배치 선을 통째로 옮겼으면 배치 기록(놓은 자리)도 따라감 → 3D 위치도 따라감
+  // 하우징 구멍(조립 2단계)도 새 자리로: 배치를 옮겼으면 단면 외형·투상도를 다시 그림
+  if (!m_isCopyMode &&
+      PartPlacement::followMove(ctx, m_scene, ctx ? ctx->undoStack() : nullptr, movedAll, delta.toPointF(),
+                                movedSketches.keys()) > 0)
+    PartPlacement::refreshHousings(ctx, m_scene, true);
 
   if (ctx && ctx->undoStack()) {
     ctx->undoStack()->endMacro();

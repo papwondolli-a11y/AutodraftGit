@@ -1,14 +1,25 @@
 #include "revolveprofile.h"
+#include "cylinderpart.h"
 #include <QUuid>
 #include "isodrawtool.h"
 #include "isodrawing.h"
 #include "plateview.h"
+#include "rectangletool.h"
+#include "movetool.h"
+#include "partplacement.h"
+#include "booltool.h"
+#include "sectionviewtool.h"
+#include "mechpartdata.h"
+#include "mypolyline.h"
 #include "shaftpick.h"
 #include "bearinginserttool.h"
 #include "projectionview.h"
 #include "extrudefeature.h"
+#include "extrudetarget.h"
 #include "depthmovetool.h"
 #include "aibridgeserver.h"
+#include "edgefillet.h"
+#include <QElapsedTimer>
 #include "blockitem.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -328,6 +339,12 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolCreateDatum(args);
   if (tool == QLatin1String("edit_gdt"))
     return toolEditGdt(args);
+  if (tool == QLatin1String("erase_entities"))
+    return toolEraseEntities(args);
+  if (tool == QLatin1String("get_records"))
+    return toolGetRecords(args);
+  if (tool == QLatin1String("delete_records"))
+    return toolDeleteRecords(args);
   if (tool == QLatin1String("edit_entity"))
     return toolEditEntity(args);
   if (tool == QLatin1String("dimension_style"))
@@ -388,6 +405,24 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolCreateExtrude(args);
   if (tool == QLatin1String("depth_move"))
     return toolDepthMove(args);
+  if (tool == QLatin1String("bool_parts"))
+    return toolBoolParts(args);
+  if (tool == QLatin1String("place_part"))
+    return toolPlacePart(args);
+  if (tool == QLatin1String("create_cylinder"))
+    return toolCreateCylinder(args);
+  if (tool == QLatin1String("plate_depth"))
+    return toolPlateDepth(args);
+  if (tool == QLatin1String("section_view"))
+    return toolSectionView(args);
+  if (tool == QLatin1String("move_entities"))
+    return toolMoveEntities(args);
+  if (tool == QLatin1String("bool_sketch"))
+    return toolBoolSketch(args);
+  if (tool == QLatin1String("edge_fillet"))
+    return toolEdgeFillet(args);
+  if (tool == QLatin1String("create_rectangle"))
+    return toolCreateRectangle(args);
 
   return fail(QStringLiteral("알 수 없는 도구입니다: '%1'. 사용 가능: ping, "
                              "get_layers, get_entities, create_line, "
@@ -473,8 +508,23 @@ QJsonObject AiBridgeServer::toolGetEntities(const QJsonObject &args) {
             typeFilter, Qt::CaseInsensitive) != 0)
       continue;
 
-    if (matched >= offset && entities.size() < limit)
-      entities.append(describeItem(item));
+    if (matched >= offset && entities.size() < limit) {
+      QJsonObject o = describeItem(item);
+      // withPart: 이 도형이 속한 기계 부품 (부품 표시 · 영역 방식 회전체 경계 — 속성 도크와 같은 판정, 2026-12-03)
+      if (args.value(QStringLiteral("withPart")).toBool(false)) {
+        QString pid = item->data(MECH_DATA_PART_ID).toString();
+        QString how = QStringLiteral("tag");
+        if (pid.isEmpty()) {
+          pid = RevolveProfile::areaPartOfItem(scene, item);
+          how = QStringLiteral("areaBoundary");
+        }
+        if (!pid.isEmpty() && scene->symbolRegistry()->hasSymbol(pid)) {
+          o.insert(QStringLiteral("part"), scene->symbolRegistry()->symbolInfo(pid).name);
+          o.insert(QStringLiteral("partBy"), how);
+        }
+      }
+      entities.append(o);
+    }
     ++matched;
   }
 
@@ -3681,6 +3731,160 @@ QJsonObject AiBridgeServer::toolEditGdt(const QJsonObject &args) {
 }
 
 // 객체 속성 편집(치수 문자·공차 등, 치수편집 도구의 창 없는 버전). 키는 get_entities 의 props 이름.
+// ERASE 명령과 같은 경로: 객체 지우기(undo 한 단계) + 투상도·돌출·배치 연동(syncAfterErase). ids = get_entities 의 id
+// 부품 기록 읽기: type(예 MechExtrude)·name 으로 거름. 속성 값은 문자열로 (길면 maxLen 까지 자름)
+//   resolve=true 면 판·돌출의 풀이 결과(고리 점 수·Z 범위·역할)도 함께
+QJsonObject AiBridgeServer::toolGetRecords(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  const QString type = args.value(QStringLiteral("type")).toString();
+  const QString name = args.value(QStringLiteral("name")).toString();
+  const int maxLen = args.value(QStringLiteral("maxLen")).toInt(400);
+  const bool doResolve = args.value(QStringLiteral("resolve")).toBool(false);
+  QJsonArray out;
+  const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+  for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+    if (!type.isEmpty() && it.value().type != type)
+      continue;
+    if (!name.isEmpty() && !it.value().name.contains(name))
+      continue;
+    QJsonObject r;
+    r.insert(QStringLiteral("uuid"), it.key());
+    r.insert(QStringLiteral("type"), it.value().type);
+    r.insert(QStringLiteral("name"), it.value().name);
+    QJsonObject props;
+    for (QMap<QString, QVariant>::const_iterator p = it.value().props.constBegin(); p != it.value().props.constEnd(); ++p) {
+      QString v = p.value().toString();
+      if (v.size() > maxLen)
+        v = v.left(maxLen) + QStringLiteral("…(%1)").arg(v.size());
+      props.insert(p.key(), v);
+    }
+    r.insert(QStringLiteral("props"), props);
+    if (doResolve && it.value().type == QLatin1String("MechExtrude")) {
+      ExtrudeInfo ei;
+      if (ExtrudeFeature::resolve(scene, it.key(), ei)) {
+        QJsonArray rings;
+        for (int k = 0; k < ei.rings.size(); ++k)
+          rings.append(ei.rings.at(k).size());
+        r.insert(QStringLiteral("ringPoints"), rings);
+        r.insert(QStringLiteral("x0"), ei.x0);
+        r.insert(QStringLiteral("x1"), ei.x1);
+        r.insert(QStringLiteral("boolRole"), ei.boolRole);
+      }
+      // 지금 도면에서 다시 찾은 공간(고른 점)과 currentArea 의 고리 점 수 — 저장 모양과 비교 (점검용)
+      const QMap<QString, QVariant> &pp = it.value().props;
+      if (pp.value(QStringLiteral("Standalone")).toBool()) {
+        const QJsonArray b = QJsonDocument::fromJson(pp.value(QStringLiteral("Box")).toString().toUtf8()).array();
+        const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
+        QList<QPointF> picks;
+        const QJsonArray pj = QJsonDocument::fromJson(pp.value(QStringLiteral("Picks")).toString().toUtf8()).array();
+        for (int k = 0; k < pj.size(); ++k)
+          picks << QPointF(pj.at(k).toArray().at(0).toDouble(), pj.at(k).toArray().at(1).toDouble());
+        const QPainterPath found = RevolveProfile::areaRegion(scene, box, picks, true, true, true, QStringList(), true);
+        QJsonArray fa, ca;
+        const QList<QPolygonF> fp = found.toSubpathPolygons();
+        for (int k = 0; k < fp.size(); ++k)
+          fa.append(fp.at(k).size());
+        const QList<QPolygonF> cp = ExtrudeFeature::currentArea(scene, it.key()).toSubpathPolygons();
+        for (int k = 0; k < cp.size(); ++k)
+          ca.append(cp.at(k).size());
+        r.insert(QStringLiteral("foundPoints"), fa);
+        if (args.value(QStringLiteral("rings")).toBool(false)) {
+          QJsonArray fr;                                // 다시 찾은 공간의 고리 좌표 (점검용)
+          for (int k = 0; k < fp.size(); ++k) {
+            QJsonArray ring;
+            for (int q = 0; q < fp.at(k).size(); ++q)
+              ring.append(QJsonArray{fp.at(k).at(q).x(), fp.at(k).at(q).y()});
+            fr.append(ring);
+          }
+          r.insert(QStringLiteral("foundRings"), fr);
+        }
+        r.insert(QStringLiteral("currentAreaPoints"), ca);
+        r.insert(QStringLiteral("repickWhy"), ExtrudeFeature::lastRepickWhy());
+      }
+    }
+    out.append(r);
+  }
+  QJsonObject res;
+  res.insert(QStringLiteral("ok"), true);
+  res.insert(QStringLiteral("records"), out);
+  return res;
+}
+
+// 부품 기록 지우기: uuids(앞부분만 줘도 됨)의 MechExtrude 기록을 투상도 선·붙은 돌기·R 과 함께 (ExtrudeTargets::removeRecord)
+QJsonObject AiBridgeServer::toolDeleteRecords(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  const QJsonArray want = args.value(QStringLiteral("uuids")).toArray();
+  QStringList ids;
+  const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+  for (int i = 0; i < want.size(); ++i) {
+    const QString w = want.at(i).toString();
+    if (w.size() < 6)
+      continue;
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+      if (it.key().startsWith(w) && it.value().type == QLatin1String("MechExtrude") && !ids.contains(it.key()))
+        ids << it.key();
+  }
+  if (ids.isEmpty())
+    return fail(QStringLiteral("uuids 에 맞는 기록이 없습니다 (앞 6자 이상)."));
+  QJsonArray names;
+  if (m_ctx->undoStack())
+    m_ctx->undoStack()->beginMacro(QStringLiteral("AI: delete_records"));
+  for (int i = 0; i < ids.size(); ++i) {
+    if (!scene->symbolRegistry()->hasSymbol(ids.at(i)))
+      continue;
+    names.append(scene->symbolRegistry()->symbolInfo(ids.at(i)).name);
+    ExtrudeTargets::removeRecord(m_ctx, scene, ids.at(i));
+  }
+  if (m_ctx->undoStack())
+    m_ctx->undoStack()->endMacro();
+  QJsonObject res;
+  res.insert(QStringLiteral("ok"), true);
+  res.insert(QStringLiteral("deleted"), names);
+  return res;
+}
+
+QJsonObject AiBridgeServer::toolEraseEntities(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  const QJsonArray ids = args.value(QStringLiteral("ids")).toArray();
+  QList<QGraphicsItem *> gone;
+  for (int i = 0; i < ids.size(); ++i) {
+    QGraphicsItem *item = itemById(scene, ids.at(i).toInt(-1));
+    if (item && dynamic_cast<CadItem *>(item) && !gone.contains(item))
+      gone << item;
+  }
+  if (gone.isEmpty())
+    return fail(QStringLiteral("ids 에 지울 객체가 없습니다. get_entities 로 id 를 확인하세요."));
+  QElapsedTimer timer;
+  timer.start();
+  const QSet<QString> touched = ProjectionView::viewIdsOf(gone);
+  if (m_ctx->undoStack()) {
+    m_ctx->undoStack()->beginMacro(QStringLiteral("AI: erase_entities"));
+    for (int i = 0; i < gone.size(); ++i)
+      m_ctx->undoStack()->push(new RemoveEntityCommand(scene, gone.at(i)));
+  }
+  const qint64 tRemove = timer.restart();
+  ProjectionView::syncAfterErase(m_ctx, scene, touched);
+  const qint64 tSync = timer.restart();
+  if (m_ctx->undoStack())
+    m_ctx->undoStack()->endMacro();
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("erased"), gone.size());
+  result.insert(QStringLiteral("removeMs"), double(tRemove));
+  result.insert(QStringLiteral("syncMs"), double(tSync));
+  result.insert(QStringLiteral("finishMs"), double(timer.elapsed()));
+  return result;
+}
+
 QJsonObject AiBridgeServer::toolEditEntity(const QJsonObject &args) {
   QJsonObject err;
   MyGraphicsScene *scene = requireScene(err);
@@ -5230,6 +5434,10 @@ QJsonObject AiBridgeServer::describeItem(QGraphicsItem *item) {
     o.insert(QStringLiteral("props"), p);
   }
 
+  // 자동 생성 선의 태그 (투상도·단면 외형·배치 선 등 — 어느 기능이 만든 선인지 확인용)
+  const QString vt = item->data(MECH_VIEW_ID).toString();
+  if (!vt.isEmpty())
+    o.insert(QStringLiteral("viewTag"), vt);
   const QRectF box = item->sceneBoundingRect();
   QJsonArray bbox;
   bbox.append(box.left());
@@ -5531,7 +5739,7 @@ QJsonObject AiBridgeServer::toolExport3DObj(const QJsonObject &args) {
 // ─────────────────────────────────────────────────────────────────────────────
 // 기계 Tools 의 축(ShaftTool)을 설정창 없이 배치한다. 배치되면 3D 기계용 파라미터도 함께 저장된다.
 //   at = 왼쪽 끝면 중심, segments = [{diameter, length, chamferLeft, chamferRight, fit}],
-//   segments[i].keyway = {type:"open"|"closed", ref:"center"|"left"|"right", offset, length, width, center, depth, section}
+//   segments[i].keyway = {type:"open"|"closed", ref:"center"|"left"|"right", offset, length, width, center, depth, positions:["top"|"center"|"bottom"]}
 //     (width·depth 를 빼면 KS 평행키 표준값, 끝 열림의 ref 는 열린 쪽)
 //   thread = {side:"none"|"left"|"right"|"both", length, pitch, left:{length,pitch}, right:{length,pitch}}
 //   옛 형식 leftEnd/rightEnd = {type:"keyway"|"thread", ...} 도 받는다 (키홈 → 끝 구간 끝 열림, 나사 → 그 끝)
@@ -5581,7 +5789,28 @@ static bool readShaftKeyway(const QJsonObject &o, int index, int segCount, doubl
   k.offset = o.value(QStringLiteral("offset")).toDouble(0.0);
   k.length = o.value(QStringLiteral("length")).toDouble(14.0);
   k.sectionDepth = o.value(QStringLiteral("depth")).toDouble(stdD);
-  k.showSection = o.value(QStringLiteral("section")).toBool(false);
+  // 표시 위치: positions:["top","center","bottom"] (겹쳐 가능). 옛 section:true 는 상단.
+  const QJsonValue posV = o.value(QStringLiteral("positions"));
+  if (posV.isArray()) {
+    k.posTop = k.posCenter = k.posBottom = false;
+    const QJsonArray arr = posV.toArray();
+    for (int i = 0; i < arr.size(); ++i) {
+      const QString ps = arr.at(i).toString();
+      if (ps == QLatin1String("top"))
+        k.posTop = true;
+      else if (ps == QLatin1String("center"))
+        k.posCenter = true;
+      else if (ps == QLatin1String("bottom"))
+        k.posBottom = true;
+      else {
+        err = QStringLiteral("keyway.positions 는 top, center, bottom 중에서 고릅니다.");
+        return false;
+      }
+    }
+  } else if (o.value(QStringLiteral("section")).toBool(false)) {
+    k.posTop = true;
+    k.posCenter = false;
+  }
   return true;
 }
 
@@ -6021,6 +6250,7 @@ QJsonObject AiBridgeServer::toolCreateProjection(const QJsonObject &args) {
   }
   if (uuid.isEmpty())
     return fail(QStringLiteral("부품 '%1' 이 없습니다. 있는 부품: %2").arg(partName, names.join(QStringLiteral(", "))));
+  uuid = SectionView::groupOf(scene, uuid);   // 합친 판 B 이름이면 묶음 A (메뉴 도구와 같음)
   const QString kindStr = args.value(QStringLiteral("kind")).toString(QStringLiteral("left"));
   int kind = kindStr == QLatin1String("right") ? ProjectionView::Right
              : kindStr == QLatin1String("top") ? ProjectionView::Top
@@ -6052,6 +6282,8 @@ QJsonObject AiBridgeServer::toolCreateProjection(const QJsonObject &args) {
     return fail(QStringLiteral("이 부품은 투상도를 만들 수 있는 부품(회전체·축·베어링·단독 돌출 판)이 아닙니다."));
   const double param = ProjectionView::paramFor(kind, a0, angle, at);
   const QString viewId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  PartPathsCache pathsCache(scene);   // 그리기·기록·결과 계산 동안 부품 단면 계산은 한 번만
+  PartPlacement::CacheScope plateCache(scene);   // 판 모양(resolve)·판 구멍 계산도 한 번만
   QUndoStack *undo = m_ctx->undoStack();
   if (undo)
     undo->beginMacro(QStringLiteral("투상도"));
@@ -6153,7 +6385,10 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
     cres.insert(QStringLiteral("ok"), true);
     cres.insert(QStringLiteral("cut"), true);
     cres.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(cuuid).name);
-    cres.insert(QStringLiteral("host"), scene->symbolRegistry()->symbolInfo(chost).name);
+    // 실제로 등록된 주인 (합쳐진 판 B 를 골랐으면 합친 판 A 로 바뀜)
+    const QString regHost = scene->symbolRegistry()->symbolInfo(cuuid).props.value(QStringLiteral("Host")).toString();
+    cres.insert(QStringLiteral("host"),
+                scene->symbolRegistry()->symbolInfo(regHost.isEmpty() ? chost : regHost).name);
     cres.insert(QStringLiteral("where"), where);
     cres.insert(QStringLiteral("resolved"), cok);
     cres.insert(QStringLiteral("x0"), cei.x0);
@@ -6204,6 +6439,22 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
         scene, sundo, box, picks, region, args.value(QStringLiteral("name")).toString(QStringLiteral("판")),
         args.value(QStringLiteral("offset")).toDouble(0.0), args.value(QStringLiteral("depth")).toDouble(10.0),
         args.value(QStringLiteral("symmetric")).toBool(false), &serr);
+    // 깊이 맞춤 (도구의 기준 판 클릭과 같음): alignTo = 기준 판 이름, alignMode = center|front|back|offset, alignDist
+    QString aerr;
+    const QString alignName = args.value(QStringLiteral("alignTo")).toString().trimmed();
+    if (!suuid.isEmpty() && !alignName.isEmpty()) {
+      ExtrudeFeature::DepthAlign a;
+      const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+      for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && a.host.isEmpty(); ++it)
+        if (it.value().type == QLatin1String("MechExtrude") && it.value().name == alignName && it.key() != suuid)
+          a.host = it.key();
+      a.mode = args.value(QStringLiteral("alignMode")).toString(QStringLiteral("center"));
+      a.dist = args.value(QStringLiteral("alignDist")).toDouble(0.0);
+      if (a.host.isEmpty())
+        aerr = QStringLiteral("기준 판 \"%1\" 를 찾지 못했습니다.").arg(alignName);
+      else
+        ExtrudeFeature::setDepthAlign(m_ctx, scene, suuid, a, &aerr);
+    }
     if (sundo)
       sundo->endMacro();
     if (suuid.isEmpty())
@@ -6218,6 +6469,8 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
     sres.insert(QStringLiteral("z0"), sei.x0);
     sres.insert(QStringLiteral("z1"), sei.x1);
     sres.insert(QStringLiteral("rings"), int(sei.rings.size()));
+    if (!aerr.isEmpty())
+      sres.insert(QStringLiteral("alignError"), aerr);
     return sres;
   }
   QUndoStack *undo = m_ctx->undoStack();
@@ -6278,6 +6531,704 @@ QJsonObject AiBridgeServer::toolDepthMove(const QJsonObject &args) {
   result.insert(QStringLiteral("part"), scene->symbolRegistry()->symbolInfo(uuid).name);
   result.insert(QStringLiteral("isExtrude"), isExtrude);
   result.insert(QStringLiteral("delta"), delta);
+  return result;
+}
+
+// 부품 합치기 (메뉴 3D 기계용 > 부품 합치기, bool3d) — 설정창 없이 BoolTool::finish 와 같은 처리
+//   a = 남길 판(A) 안의 점, b = 도구 판(B) 안의 점, op = union|subtract|intersect (기본 union), name = A 새 이름(선택)
+QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QPointF pa, pb;
+  if (!readPoint(args.value(QStringLiteral("a")), pa) || !readPoint(args.value(QStringLiteral("b")), pb))
+    return fail(QStringLiteral("a = 남길 판 안의 점, b = 도구 판 안의 점 [x, y] 가 필요합니다."));
+  // 판 고르기는 BoolTool 과 같은 규칙 (섬도 판으로 봄, 겹치면 가장 앞 판)
+  //   A = 합친 부품이면 묶음 A, B = A 묶음의 판은 빼고 찾음 (A 속에 묻힌 빼기용 판도 고를 수 있게)
+  const QString a = SectionView::groupOf(scene, PlateView::plateAt(scene, pa, true));
+  QStringList aGroup{a};
+  {
+    const QMap<QString, SymbolInfo> &recs = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = recs.constBegin(); it != recs.constEnd(); ++it)
+      if (it.value().type == QLatin1String("MechExtrude") &&
+          it.value().props.value(QStringLiteral("BoolInto")).toString() == a)
+        aGroup << it.key();
+  }
+  // B = 판 부품 배치 안의 점이면 그 배치 (부품 배치 후 합치기, 2026-12-03), 아니면 판
+  QString b;
+  bool bPlacement = false;
+  if (!a.isEmpty()) {
+    const QString pid = PartPlacement::prismPlacementAt(scene, pb, true);
+    if (!pid.isEmpty() && scene->symbolRegistry()->symbolInfo(pid).props.value(QStringLiteral("Source")).toString() != a) {
+      b = pid;
+      bPlacement = true;
+    } else {
+      b = PlateView::plateAt(scene, pb, true, aGroup);
+    }
+  }
+  if (a.isEmpty() || b.isEmpty())
+    return fail(QStringLiteral("a 또는 b 점에 판(단독 돌출)이 없습니다."));
+  if (a == b)
+    return fail(QStringLiteral("a 와 b 가 같은 판입니다. 서로 다른 판 안의 점을 주세요."));
+
+  // 방법 문자열 → ExtrudeFeature::BoolOp
+  const QString opKey = args.value(QStringLiteral("op")).toString(QStringLiteral("union")).trimmed().toLower();
+  int op = ExtrudeFeature::BoolUnion;
+  if (opKey == QLatin1String("subtract"))
+    op = ExtrudeFeature::BoolSubtract;
+  else if (opKey == QLatin1String("intersect"))
+    op = ExtrudeFeature::BoolIntersect;
+  else if (opKey != QLatin1String("union"))
+    return fail(QStringLiteral("op 은 union | subtract | intersect 중 하나입니다."));
+  if (bPlacement && op == ExtrudeFeature::BoolIntersect)
+    return fail(QStringLiteral("배치한 부품은 합치기(union)·빼기(subtract)만 됩니다."));
+
+  // Z 범위가 같아 평면 모양으로 끝나는지(exact) 미리 알려 준다
+  QPainterPath preview;
+  double z0 = 0.0, z1 = 0.0;
+  bool exact = true;
+  if (bPlacement)
+    exact = false;                                   // 배치: 3D 는 Blender 불리언 / 화면은 Z 구간 모양
+  else
+    ExtrudeFeature::previewBool(scene, a, b, op, preview, z0, z1, exact);
+
+  QUndoStack *undo = m_ctx->undoStack();
+  if (undo)
+    undo->beginMacro(QStringLiteral("부품 합치기"));
+  ProjectionView::pushApplyConcealedOnUndo(undo, scene);   // 실행 취소 끝에 숨김 다시 계산 (BoolTool 과 같음)
+  QString error;
+  const bool done = ExtrudeFeature::setBool(scene, undo, a, b, op, args.value(QStringLiteral("name")).toString().trimmed(),
+                                            &error);
+  bool sectionOutline = false;
+  if (done && bPlacement) {
+    // 배치 선: keepLines = true 면 조립 선(점선)으로 남김, 아니면 하우징 외형에 흡수 (메뉴 설정창과 같음)
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const SymbolInfo ob = reg->symbolInfo(b);
+    SymbolInfo nb = ob;
+    if (args.value(QStringLiteral("keepLines")).toBool(false))
+      nb.props[QStringLiteral("BoolKeepLines")] = true;
+    else
+      nb.props.remove(QStringLiteral("BoolKeepLines"));
+    if (undo)
+      undo->push(new UpdateRegistryCommand(reg, b, ob, nb));
+    else
+      reg->registerSymbol(b, nb);
+    PartPlacement::redraw(m_ctx, scene, b);
+  }
+  if (done) {
+    SectionView::holdOutline(true);                   // 투상도 다시 그리는 동안 외형은 그리지 않음 (끝에서 한 번)
+    ProjectionView::regeneratePart(m_ctx, scene, a);   // A 의 투상도는 새 모양으로
+    if (!bPlacement)
+      ProjectionView::regeneratePart(m_ctx, scene, b);
+    SectionView::holdOutline(false);
+    // 메뉴 도구와 같이: 단면이면 스케치선 자동 끄기 + 단면 외형
+    sectionOutline = BoolMenu::autoSectionOutline(m_ctx, scene, a);
+    if (!sectionOutline && ExtrudeFeature::sketchHidden(scene, a))
+      BoolMenu::refreshOutline(m_ctx, scene, a);
+    else if (!sectionOutline && bPlacement)
+      BoolMenu::setSketch(m_ctx, scene, a, true);     // 배치 합치기: 합친 모양을 결과 외형선으로 (메뉴 도구와 같음)
+  }
+  if (undo)
+    undo->endMacro();
+  if (!done)
+    return fail(error.isEmpty() ? QStringLiteral("부품 합치기에 실패했습니다.") : error);
+
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("a"), scene->symbolRegistry()->symbolInfo(a).name);
+  result.insert(QStringLiteral("b"), scene->symbolRegistry()->symbolInfo(b).name);
+  result.insert(QStringLiteral("op"), ExtrudeFeature::boolOpKey(op));
+  result.insert(QStringLiteral("exact"), exact);   // false = Z 범위가 달라 Blender 불리언으로 처리
+  result.insert(QStringLiteral("bIsPlacement"), bPlacement);
+  result.insert(QStringLiteral("sectionOutline"), sectionOutline);   // true = 단면이라 스케치선 끄고 단면 외형
+  return result;
+}
+
+// 합친 판의 스케치선 끄기/켜기 (선택 모드 오른쪽 클릭 메뉴와 같은 처리)
+//   at = 합친 판(A 또는 B) 안의 점, hide = true(끄기, 기본) / false(켜기)
+// 판 투상도 모서리 R — FILLET 으로 판 투상도 선 두 개를 고른 것과 같음: at = 판 투상도(측면도·평면도·보조)의 꼭짓점 근처, r = 반지름,
+//   probe = true 면 모서리만 찾아 돌려줌 (기록 안 함)
+QJsonObject AiBridgeServer::toolEdgeFillet(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  // lines = [id1, id2]: FILLET 도구와 똑같이 두 선으로 (EdgeFillet::fromViewLines — 곧은 모서리 / 둘레 R 자동)
+  if (args.value(QStringLiteral("lines")).isArray()) {
+    const QJsonArray la = args.value(QStringLiteral("lines")).toArray();
+    CadItem *a = la.size() > 0 ? dynamic_cast<CadItem *>(itemById(scene, la.at(0).toInt(-1))) : nullptr;
+    CadItem *b = la.size() > 1 ? dynamic_cast<CadItem *>(itemById(scene, la.at(1).toInt(-1))) : nullptr;
+    if (!a || !b)
+      return fail(QStringLiteral("lines 의 두 선을 찾지 못했습니다."));
+    if (args.contains(QStringLiteral("all")))
+      EdgeFillet::setCurveAll(args.value(QStringLiteral("all")).toBool());
+    QString msg;
+    bool ok = false;
+    const bool handled = EdgeFillet::fromViewLines(m_ctx, scene, a, b, args.value(QStringLiteral("r")).toDouble(5.0), msg, ok);
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), ok);
+    res.insert(QStringLiteral("handled"), handled);
+    res.insert(QStringLiteral("message"), msg);
+    return res;
+  }
+  QPointF at;
+  if (!readPoint(args.value(QStringLiteral("at")), at))
+    return fail(QStringLiteral("at = 판 투상도 꼭짓점 근처 점 [x, y] 가 필요합니다."));
+  const double r = args.value(QStringLiteral("r")).toDouble(5.0);
+  const double tol = args.value(QStringLiteral("tol")).toDouble(2.0);
+  // curve = true: 둘레 R (곡면을 따라 휘는 모서리) — all = 접선으로 이어진 전체 / 아니면 마주 보는 면 구간
+  if (args.value(QStringLiteral("curve")).toBool(false)) {
+    QString plate, why;
+    PlateView::FaceView fv;
+    QPointF vtx;
+    if (!PlateView::edgeVertexAt(scene, at, args.value(QStringLiteral("tol")).toDouble(2.0), plate, fv, vtx, &why))
+      return fail(why);
+    PlateView::PathFillet pf;
+    if (!PlateView::pathFilletOf(scene, plate, fv, vtx, args.value(QStringLiteral("all")).toBool(false), pf, &why))
+      return fail(why);
+    QJsonObject res;
+    res.insert(QStringLiteral("points"), pf.pts.size());
+    res.insert(QStringLiteral("closed"), pf.closed);
+    res.insert(QStringLiteral("length"), pf.length);
+    res.insert(QStringLiteral("top"), pf.top);
+    if (args.value(QStringLiteral("probe")).toBool(false)) {
+      res.insert(QStringLiteral("ok"), true);
+      return res;
+    }
+    QString e;
+    const QString uuid = EdgeFillet::applyPath(m_ctx, scene, fv, pf, args.value(QStringLiteral("r")).toDouble(5.0), &e);
+    if (uuid.isEmpty())
+      return fail(e);
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(uuid).name);
+    return res;
+  }
+  PlateView::EdgeCorner c;
+  QString why;
+  QElapsedTimer timer;                                 // 걸린 시간 (응답 findMs / applyMs)
+  timer.start();
+  bool found = false;
+  {
+    PartPlacement::CacheScope cache(scene);
+    found = args.value(QStringLiteral("front")).toBool(false)
+                ? EdgeFillet::frontCornerAt(scene, at, tol, c, &why, args.value(QStringLiteral("exact")).toBool(false),
+                                            r * 0.25)
+                : PlateView::edgeCornerAt(scene, at, tol, c, &why);
+  }
+  const qint64 findMs = timer.restart();
+  if (!found)
+    return fail(why);
+  QJsonObject corner;
+  corner.insert(QStringLiteral("plate"), scene->symbolRegistry()->symbolInfo(c.plate).name);
+  corner.insert(QStringLiteral("at"), QJsonArray{c.at.x(), c.at.y()});
+  corner.insert(QStringLiteral("s"), c.s);
+  corner.insert(QStringLiteral("z"), c.z);
+  corner.insert(QStringLiteral("quadrant"), QJsonArray{c.ds, c.dz});
+  corner.insert(QStringLiteral("kind"), c.concave ? QStringLiteral("concave") : QStringLiteral("convex"));
+  corner.insert(QStringLiteral("normalDeg"), c.normalDeg);
+  corner.insert(QStringLiteral("w0"), c.w0);
+  corner.insert(QStringLiteral("w1"), c.w1);
+  corner.insert(QStringLiteral("front"), c.front);
+  corner.insert(QStringLiteral("fits"), c.front ? PlateView::frontFilletFits(scene, c, r) : PlateView::filletFits(scene, c, r));
+  QJsonObject result;
+  result.insert(QStringLiteral("corner"), corner);
+  result.insert(QStringLiteral("findMs"), double(findMs));
+  if (args.value(QStringLiteral("probe")).toBool(false)) {
+    result.insert(QStringLiteral("ok"), true);
+    return result;
+  }
+  QString e;
+  timer.restart();
+  const QString uuid = EdgeFillet::apply(m_ctx, scene, c, r, &e);
+  result.insert(QStringLiteral("applyMs"), double(timer.elapsed()));
+  if (uuid.isEmpty())
+    return fail(e);
+  ExtrudeInfo info;
+  if (ExtrudeFeature::resolve(scene, uuid, info)) {
+    result.insert(QStringLiteral("x0"), info.x0);
+    result.insert(QStringLiteral("x1"), info.x1);
+    result.insert(QStringLiteral("cut"), info.cut);
+  }
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(uuid).name);
+  return result;
+}
+
+QJsonObject AiBridgeServer::toolBoolSketch(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QPointF at;
+  if (!readPoint(args.value(QStringLiteral("at")), at))
+    return fail(QStringLiteral("at = 합친 판 안의 점 [x, y] 가 필요합니다."));
+  const QString id = PlateView::plateAt(scene, at, true);
+  if (id.isEmpty())
+    return fail(QStringLiteral("at 에 판(단독 돌출)이 없습니다."));
+  // 메뉴와 같이 A(합친 판) 기준
+  QString a = id;
+  const QString into = scene->symbolRegistry()->symbolInfo(id).props.value(QStringLiteral("BoolInto")).toString();
+  if (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into))
+    a = into;
+  const bool hide = args.value(QStringLiteral("hide")).toBool(true);
+  BoolMenu::setSketch(m_ctx, scene, a, hide);
+
+  // 결과: 숨겨진 스케치 선 수 · 결과 외형선 수
+  int concealed = 0, outline = 0;
+  const QString tag = QStringLiteral("boolout:") + a;
+  const QList<QGraphicsItem *> items = scene->items();
+  for (int i = 0; i < items.size(); ++i) {
+    if (!dynamic_cast<CadItem *>(items.at(i)))
+      continue;
+    if (items.at(i)->data(MECH_CONCEALED_HOLE).toBool())
+      ++concealed;
+    if (items.at(i)->data(MECH_VIEW_ID).toString() == tag)
+      ++outline;
+  }
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("part"), scene->symbolRegistry()->symbolInfo(a).name);
+  result.insert(QStringLiteral("sketchHidden"), ExtrudeFeature::sketchHidden(scene, a));
+  result.insert(QStringLiteral("concealedItems"), concealed);
+  result.insert(QStringLiteral("outlineItems"), outline);
+  return result;
+}
+
+// 그리기 탭 "사각형"과 같은 모양 (설정창 없이): center, sizeX, sizeY, radius,
+//   corners = ["tl","tr","br","bl"] 중 필렛할 모서리 (생략 = radius > 0 이면 전체), lines = true 면 LINE+ARC, 아니면 폴리라인
+QJsonObject AiBridgeServer::toolCreateRectangle(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QPointF c;
+  if (!readPoint(args.value(QStringLiteral("center")), c))
+    return fail(QStringLiteral("center = 사각형 중심 [x, y] 가 필요합니다."));
+  const double w = args.value(QStringLiteral("sizeX")).toDouble(0.0);
+  const double h = args.value(QStringLiteral("sizeY")).toDouble(0.0);
+  if (w <= 0.0 || h <= 0.0)
+    return fail(QStringLiteral("sizeX, sizeY 는 0 보다 커야 합니다."));
+  double r = std::max(0.0, args.value(QStringLiteral("radius")).toDouble(0.0));
+  r = std::min(r, std::min(w, h) * 0.5);
+  // 필렛 모서리
+  bool tl = r > 0.0, tr = r > 0.0, br = r > 0.0, bl = r > 0.0;
+  if (args.value(QStringLiteral("corners")).isArray()) {
+    tl = tr = br = bl = false;
+    const QJsonArray cs = args.value(QStringLiteral("corners")).toArray();
+    for (int i = 0; i < cs.size(); ++i) {
+      const QString k = cs.at(i).toString().toLower();
+      if (k == QLatin1String("tl")) tl = true;
+      else if (k == QLatin1String("tr")) tr = true;
+      else if (k == QLatin1String("br")) br = true;
+      else if (k == QLatin1String("bl")) bl = true;
+    }
+  }
+  Layer *layer = resolveLayer(args, err);
+  if (!layer)
+    return err;
+  const QPen pen = penForLayer(layer);
+
+  std::vector<double> bulges;
+  const std::vector<MyVector> verts = RectangleTool::computeRoundedRect(
+      c, w, h, tl ? r : 0.0, tr ? r : 0.0, br ? r : 0.0, bl ? r : 0.0, bulges);
+  if (!args.value(QStringLiteral("lines")).toBool(false)) {
+    QGraphicsItem *item = m_ctx->entityFactory()->createPolyline(verts, true, pen, bulges);
+    return placeItem(scene, item, layer);
+  }
+  // 라인 방식: 꼭짓점 사이 구간마다 LINE(bulge 0) 또는 ARC(bulge ≠ 0)
+  QUndoStack *undo = m_ctx->undoStack();
+  if (undo)
+    undo->beginMacro(QStringLiteral("사각형"));
+  int count = 0;
+  for (size_t i = 0; i < verts.size(); ++i) {
+    const MyVector &p = verts[i];
+    const MyVector &q = verts[(i + 1) % verts.size()];
+    MyVector ac;
+    double ar = 0.0, a0 = 0.0, sw = 0.0;
+    QGraphicsItem *item = nullptr;
+    if (MyPolyline::bulgeArc(p, q, bulges[i], ac, ar, a0, sw)) {
+      // MyArc = 도 단위 반시계 → 시계 방향 호는 끝점에서 시작
+      double startDeg = qRadiansToDegrees(sw > 0.0 ? a0 : a0 + sw);
+      startDeg = std::fmod(startDeg + 360.0, 360.0);
+      item = m_ctx->entityFactory()->createArc(ac.toPointF(), ar, startDeg, qRadiansToDegrees(std::fabs(sw)), pen);
+    } else if (p.distanceTo(q) > 1e-9) {
+      item = m_ctx->entityFactory()->createLine(QLineF(p.toPointF(), q.toPointF()), pen);
+    }
+    if (item) {
+      placeItem(scene, item, layer);
+      ++count;
+    }
+  }
+  if (undo)
+    undo->endMacro();
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("items"), count);
+  return result;
+}
+
+// 판 높이·두께·깊이 맞춤 (속성 창의 판 표와 같은 처리)
+//   plate = 판 이름. bottom/thickness = 시작 높이·두께 (맞춤 중이면 bottom 무시), alignTo/alignMode/alignDist = 깊이 맞춤,
+//   unalign = true 면 맞춤 해제(지금 높이로 고정). 응답 z0/z1 = 지금 깊이 범위, align = 맞춤 글자
+// 단면도 만들기 (메뉴 3D 기계용 > 단면도 만들기 와 같은 처리, 창 없이)
+//   part = 판(또는 합친 부품) 이름, z = 절단 깊이(정면 기준 Z, + = 앞), dy = 정면 자리에서 세로로 옮길 거리
+//   frontSection = true/false 면 결과 외형을 정면 단면/정면도로 (오른쪽 클릭 메뉴와 같음, 단면도는 안 만듦)
+QJsonObject AiBridgeServer::toolSectionView(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  const QString name = args.value(QStringLiteral("part")).toString().trimmed();
+  QString uuid;
+  const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+  for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && uuid.isEmpty(); ++it)
+    if (it.value().type == QLatin1String("MechExtrude") && it.value().name == name)
+      uuid = it.key();
+  if (uuid.isEmpty())
+    return fail(QStringLiteral("부품 \"%1\" 를 찾지 못했습니다.").arg(name));
+  const QString a = SectionView::groupOf(scene, uuid);
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  if (args.contains(QStringLiteral("frontSection"))) {
+    BoolMenu::setFrontSection(m_ctx, scene, a, args.value(QStringLiteral("frontSection")).toBool());
+    return result;
+  }
+  const double z = args.value(QStringLiteral("z")).toDouble(0.0);
+  QPainterPath cut;
+  double zLo = 0.0, zHi = 0.0;
+  if (!BoolMenu::cutRegion(scene, a, z, cut, &zLo, &zHi))
+    return fail(QStringLiteral("Z = %1 에서는 잘리는 재료가 없습니다 (부품 깊이 %2 ~ %3).").arg(z).arg(zLo).arg(zHi));
+  QUndoStack *undo = m_ctx->undoStack();
+  if (undo)
+    undo->beginMacro(QStringLiteral("단면도 만들기"));
+  QString label;
+  const bool ok = SectionView::add(m_ctx, scene, a, z, args.value(QStringLiteral("dy")).toDouble(-200.0), &label);
+  if (undo)
+    undo->endMacro();
+  if (!ok)
+    return fail(QStringLiteral("단면도를 만들지 못했습니다."));
+  const QRectF b = cut.boundingRect();
+  result.insert(QStringLiteral("label"), label);
+  // 잘린 면적 (고리 넓이 합 — 구멍 고리는 방향이 반대라 빠짐)
+  double area = 0.0;
+  const QList<QPolygonF> polys = cut.simplified().toSubpathPolygons();
+  for (int i = 0; i < polys.size(); ++i) {
+    const QPolygonF &pg = polys.at(i);
+    double sum = 0.0;
+    for (int k = 0; k < pg.size(); ++k)
+      sum += pg.at(k).x() * pg.at((k + 1) % pg.size()).y() - pg.at((k + 1) % pg.size()).x() * pg.at(k).y();
+    area += sum * 0.5;
+  }
+  result.insert(QStringLiteral("cutArea"), std::fabs(area));
+  result.insert(QStringLiteral("cutBox"), QJsonArray{b.left(), b.top(), b.right(), b.bottom()});
+  return result;
+}
+
+QJsonObject AiBridgeServer::toolPlateDepth(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+  QString plate, host;
+  const QString plateName = args.value(QStringLiteral("plate")).toString().trimmed();
+  const QString hostName = args.value(QStringLiteral("alignTo")).toString().trimmed();
+  for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+    if (it.value().type != QLatin1String("MechExtrude"))
+      continue;
+    if (plate.isEmpty() && it.value().name == plateName)
+      plate = it.key();
+    if (host.isEmpty() && !hostName.isEmpty() && it.value().name == hostName)
+      host = it.key();
+  }
+  if (plate.isEmpty())
+    return fail(QStringLiteral("판 \"%1\" 를 찾지 못했습니다.").arg(plateName));
+  QString perr;
+  if (args.contains(QStringLiteral("unalign")) && args.value(QStringLiteral("unalign")).toBool()) {
+    if (!ExtrudeFeature::setDepthAlign(m_ctx, scene, plate, ExtrudeFeature::DepthAlign(), &perr))
+      return fail(perr);
+  } else if (!hostName.isEmpty()) {
+    if (host.isEmpty())
+      return fail(QStringLiteral("기준 판 \"%1\" 를 찾지 못했습니다.").arg(hostName));
+    ExtrudeFeature::DepthAlign a;
+    a.host = host;
+    a.mode = args.value(QStringLiteral("alignMode")).toString(QStringLiteral("center"));
+    a.dist = args.value(QStringLiteral("alignDist")).toDouble(0.0);
+    if (!ExtrudeFeature::setDepthAlign(m_ctx, scene, plate, a, &perr))
+      return fail(perr);
+  }
+  if (args.contains(QStringLiteral("thickness")) || args.contains(QStringLiteral("bottom"))) {
+    ExtrudeInfo cur;
+    if (!ExtrudeFeature::resolve(scene, plate, cur))
+      return fail(QStringLiteral("판의 공간을 찾지 못했습니다."));
+    const double bottom = args.value(QStringLiteral("bottom")).toDouble(cur.x0);
+    const double thick = args.value(QStringLiteral("thickness")).toDouble(cur.x1 - cur.x0);
+    if (!ExtrudeFeature::setPlateHeight(m_ctx, scene, plate, bottom, thick, &perr))
+      return fail(perr);
+  }
+  ExtrudeInfo ei;
+  ExtrudeFeature::resolve(scene, plate, ei);
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("name"), ei.name);
+  result.insert(QStringLiteral("z0"), ei.x0);
+  result.insert(QStringLiteral("z1"), ei.x1);
+  ExtrudeFeature::DepthAlign a;
+  if (ExtrudeFeature::depthAlign(scene, plate, a))
+    result.insert(QStringLiteral("align"), scene->symbolRegistry()->symbolInfo(a.host).name + QStringLiteral(" · ") +
+                                               ExtrudeFeature::alignModeLabel(a.mode, a.dist));
+  return result;
+}
+
+// 원기둥 만들기 (메뉴 3D 기계용 > 원기둥 만들기 / cyl3d 와 같은 처리, 창 없이, 2026-12-03)
+//   at = 기준점, base = start|center|end (기본 start = 가로 왼쪽 끝·세로 아래 끝 중심), diameter, length,
+//   chamfer, fit, view = outline|section, vertical, name. part = 기존 원기둥 이름이면 그 원기둥을 새 값으로 고침(at 무시)
+QJsonObject AiBridgeServer::toolCreateCylinder(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QString existing;
+  const QString partName = args.value(QStringLiteral("part")).toString().trimmed();
+  if (!partName.isEmpty()) {
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && existing.isEmpty(); ++it)
+      if (it.value().name == partName && CylinderPart::isCylinder(scene, it.key()))
+        existing = it.key();
+    if (existing.isEmpty())
+      return fail(QStringLiteral("이름이 '%1' 인 원기둥이 없습니다.").arg(partName));
+  }
+  CylinderParams p = existing.isEmpty() ? CylinderParams() : CylinderPart::paramsOf(scene, existing);
+  p.name = args.value(QStringLiteral("name")).toString(p.name).trimmed();
+  p.d = args.value(QStringLiteral("diameter")).toDouble(p.d);
+  p.l = args.value(QStringLiteral("length")).toDouble(p.l);
+  p.c = args.value(QStringLiteral("chamfer")).toDouble(p.c);
+  if (args.contains(QStringLiteral("fit")))
+    p.fit = args.value(QStringLiteral("fit")).toString().trimmed();
+  if (args.contains(QStringLiteral("view")))
+    p.section = args.value(QStringLiteral("view")).toString() == QLatin1String("section");
+  if (args.contains(QStringLiteral("vertical")))
+    p.vertical = args.value(QStringLiteral("vertical")).toBool();
+  QString error;
+  QString uuid = existing;
+  if (!existing.isEmpty()) {
+    if (!CylinderPart::update(m_ctx, scene, existing, p, &error))
+      return fail(error);
+  } else {
+    QPointF at;
+    if (!readPoint(args.value(QStringLiteral("at")), at))
+      return fail(QStringLiteral("at = 기준점 [x, y] 가 필요합니다."));
+    const QString b = args.value(QStringLiteral("base")).toString(QStringLiteral("start"));
+    const int base = b == QLatin1String("center") ? 1 : (b == QLatin1String("end") ? 2 : 0);
+    uuid = CylinderPart::create(m_ctx, scene, p, at - CylinderPart::baseOffset(p, base), &error);
+    if (uuid.isEmpty())
+      return fail(error);
+  }
+  const QMap<QString, QVariant> pr = scene->symbolRegistry()->symbolInfo(uuid).props;
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(uuid).name);
+  result.insert(QStringLiteral("updated"), !existing.isEmpty());
+  result.insert(QStringLiteral("axisStart"), QJsonArray{pr.value(QStringLiteral("CylAx")).toDouble(), pr.value(QStringLiteral("CylAy")).toDouble()});
+  result.insert(QStringLiteral("diameter"), p.d);
+  result.insert(QStringLiteral("length"), p.l);
+  result.insert(QStringLiteral("chamfer"), p.c);
+  result.insert(QStringLiteral("fits"), pr.value(QStringLiteral("Fits")).toString());
+  result.insert(QStringLiteral("source"), pr.value(QStringLiteral("Source"), QStringLiteral("hatch")).toString());
+  return result;
+}
+
+// 부품 배치 (메뉴 3D 기계용 > 부품 배치 / place3d 와 같은 처리, 창 없이)
+//   part = 원본 축 이름(예: "축-1") 또는 pick = 축 위의 점, to = 놓을 기준점, base = left|center|right(기본 left), flip
+QJsonObject AiBridgeServer::toolPlacePart(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  // 깊이(Z): depthMode = mid|front|back|abs, depth = 값 (회전체 배치, 2026-12-03)
+  PartPlacement::DepthSpec depth;
+  depth.mode = args.value(QStringLiteral("depthMode")).toString(QStringLiteral("mid"));
+  depth.value = args.value(QStringLiteral("depth")).toDouble(0.0);
+  // placement = 기존 배치 이름이면 그 배치의 깊이만 바꿈
+  const QString placementName = args.value(QStringLiteral("placement")).toString().trimmed();
+  if (!placementName.isEmpty()) {
+    const QStringList pls = PartPlacement::placements(scene);
+    QString pid;
+    for (int i = 0; i < pls.size() && pid.isEmpty(); ++i)
+      if (scene->symbolRegistry()->symbolInfo(pls.at(i)).name == placementName)
+        pid = pls.at(i);
+    if (pid.isEmpty())
+      return fail(QStringLiteral("이름이 '%1' 인 배치가 없습니다.").arg(placementName));
+    if (!PartPlacement::setDepth(m_ctx, scene, pid, depth))
+      return fail(QStringLiteral("판형 부품 배치는 깊이를 바꿀 수 없습니다 (원본 깊이 그대로)."));
+    QJsonObject r;
+    r.insert(QStringLiteral("ok"), true);
+    r.insert(QStringLiteral("name"), placementName);
+    r.insert(QStringLiteral("depthMode"), depth.mode);
+    r.insert(QStringLiteral("depth"), depth.value);
+    r.insert(QStringLiteral("axisZ"), PartPlacement::placementZ(scene, pid));
+    r.insert(QStringLiteral("host"), PartPlacement::depthHostName(scene, pid));
+    QJsonArray hs;
+    const QMap<QString, SymbolInfo> &allr = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = allr.constBegin(); it != allr.constEnd(); ++it) {
+      if (it.value().type != QLatin1String("MechExtrude"))
+        continue;
+      const QList<PlateHole> phs = PartPlacement::housingHoles(scene, it.key());
+      for (int i = 0; i < phs.size(); ++i)
+        hs.append(QJsonObject{{QStringLiteral("housing"), it.value().name},
+                              {QStringLiteral("entry"), QJsonArray{phs.at(i).entry.x(), phs.at(i).entry.y(), phs.at(i).entry.z()}},
+                              {QStringLiteral("diameter"), phs.at(i).hole.diameter}});
+    }
+    r.insert(QStringLiteral("housingHoles"), hs);
+    return r;
+  }
+  QString src;
+  const QString partName = args.value(QStringLiteral("part")).toString().trimmed();
+  if (!partName.isEmpty()) {
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && src.isEmpty(); ++it)
+      if ((it.value().type == QLatin1String("MechShaft") || it.value().type == QLatin1String("MechDeepGrooveBearing") ||
+           it.value().type == QLatin1String("MechRevolve") ||
+           (it.value().type == QLatin1String("MechExtrude") && PartPlacement::isPrism(scene, it.key()))) &&
+          it.value().name == partName)
+        src = it.key();
+  } else {
+    QPointF pick;
+    if (readPoint(args.value(QStringLiteral("pick")), pick))
+      src = PartPlacement::partAt(scene, pick);
+  }
+  if (src.isEmpty())
+    return fail(QStringLiteral("배치할 부품을 찾지 못했습니다. part = 축·베어링·단면 회전체 이름(예: \"축-1\") 또는 pick = 부품 위의 점."));
+  QPointF to;
+  if (!readPoint(args.value(QStringLiteral("to")), to))
+    return fail(QStringLiteral("to = 놓을 기준점 [x, y] 가 필요합니다."));
+  const QString base = args.value(QStringLiteral("base")).toString(QStringLiteral("left"));
+  const double L = PartPlacement::partLength(scene, src);
+  if (L <= 0.0) {
+    QPointF lp;
+    double ll = 0.0;
+    QString why;
+    PartPlacement::sourceFrame(scene, src, lp, ll, &why);
+    return fail(why.isEmpty() ? QStringLiteral("부품 길이를 읽지 못했습니다.") : why);
+  }
+  const double off = base == QLatin1String("center") ? L * 0.5 : (base == QLatin1String("right") ? L : 0.0);
+  QPointF origin(to.x() - off, to.y());
+  const bool prism = PartPlacement::isPrism(scene, src);
+  if (prism) {
+    // 판형 부품: 기준점 = 외곽 상자의 left(왼쪽 아래)|right(오른쪽 아래)|center|topleft|topright
+    QList<QPointF> offs;
+    QStringList names;
+    PartPlacement::basePoints(scene, src, offs, names);
+    const QStringList keys{QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("center"),
+                           QStringLiteral("topleft"), QStringLiteral("topright")};
+    origin = to - offs.value(std::max(0, int(keys.indexOf(base))), QPointF(0.0, 0.0));
+  }
+  QString perr;
+  PartPlacement::HoleSpec spec;   // 하우징 구멍 (조립 2단계): holeMode clear|fit|none, holeClear, holeTol
+  spec.mode = args.value(QStringLiteral("holeMode")).toString(spec.mode);
+  spec.clearance = args.value(QStringLiteral("holeClear")).toDouble(spec.clearance);
+  spec.tolerance = args.value(QStringLiteral("holeTol")).toString(spec.tolerance);
+  const int walls = PartPlacement::wallCount(scene, src, origin, args.value(QStringLiteral("flip")).toBool(false), &depth);
+  const QString id = PartPlacement::place(m_ctx, scene, src, origin, args.value(QStringLiteral("flip")).toBool(false), spec, &perr,
+                                          true, depth);
+  if (id.isEmpty())
+    return fail(perr);
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(id).name);
+  result.insert(QStringLiteral("source"), scene->symbolRegistry()->symbolInfo(src).name);
+  result.insert(QStringLiteral("origin"), QJsonArray{origin.x(), origin.y()});
+  result.insert(QStringLiteral("length"), L);
+  result.insert(QStringLiteral("walls"), walls);
+  if (PartPlacement::isRevolvePlacement(scene, id)) {
+    result.insert(QStringLiteral("axisZ"), PartPlacement::placementZ(scene, id));
+    result.insert(QStringLiteral("depthHost"), PartPlacement::depthHostName(scene, id));
+  }
+  // 베어링·커버가 끼워진 축 배치 (그 축을 옮기면 따라감)
+  const QString mount = scene->symbolRegistry()->symbolInfo(id).props.value(QStringLiteral("Mount")).toString();
+  if (!mount.isEmpty())
+    result.insert(QStringLiteral("mount"), scene->symbolRegistry()->symbolInfo(mount).name);
+  // 하우징 구멍 (축선 높이에서 놓인 모든 구멍: 지름·카운터보어·공차)
+  QJsonArray holes;
+  const QStringList hids = PartPlacement::placements(scene);
+  Q_UNUSED(hids);
+  const QMap<QString, SymbolInfo> &all2 = scene->symbolRegistry()->allSymbols();
+  for (QMap<QString, SymbolInfo>::const_iterator it = all2.constBegin(); it != all2.constEnd(); ++it) {
+    if (it.value().type != QLatin1String("MechExtrude"))
+      continue;
+    const QList<PlateHole> phs = PartPlacement::housingHoles(scene, it.key());
+    for (int i = 0; i < phs.size(); ++i) {
+      QJsonObject h;
+      h.insert(QStringLiteral("housing"), it.value().name);
+      h.insert(QStringLiteral("entry"), QJsonArray{phs.at(i).entry.x(), phs.at(i).entry.y()});
+      h.insert(QStringLiteral("dir"), phs.at(i).dir.x());
+      h.insert(QStringLiteral("diameter"), phs.at(i).hole.diameter);
+      h.insert(QStringLiteral("through"), phs.at(i).hole.throughHole);
+      h.insert(QStringLiteral("depth"), phs.at(i).hole.throughHole ? phs.at(i).thickness : phs.at(i).hole.depth);
+      if (phs.at(i).hole.hasCounterbore) {
+        h.insert(QStringLiteral("cbDiameter"), phs.at(i).hole.cbDiameter);
+        h.insert(QStringLiteral("cbDepth"), phs.at(i).hole.cbDepth);
+      }
+      if (!phs.at(i).hole.toleranceClass.isEmpty())
+        h.insert(QStringLiteral("tol"), phs.at(i).hole.toleranceClass);
+      holes.append(h);
+    }
+  }
+  result.insert(QStringLiteral("housingHoles"), holes);
+  return result;
+}
+
+// MOVE (실제 이동 도구를 창 없이): 보이는 최상위 객체 전체를 선택하고
+//   기준점 (0,0) → (dx,dy) 두 번 클릭. 돌출·파내기 기록 따라가기 등 MOVE 의 부수 처리가 그대로 일어난다.
+QJsonObject AiBridgeServer::toolMoveEntities(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QPointF delta;
+  if (!readPoint(args.value(QStringLiteral("delta")), delta))
+    return fail(QStringLiteral("delta = 이동량 [dx, dy] 가 필요합니다."));
+  // 선택: 화면에 보이는 CadItem 중 최상위(블록 안 자식 제외) 전체 — 사용자가 전체를 창 선택하는 것과 같음
+  //   (숨긴 스케치는 선택되지 않음 — 실제 MOVE 와 같은 조건)
+  //   placement = 배치 이름(예 "축-1 배치-1")을 주면 그 배치 선만 선택 (끼워진 베어링·커버 따라가기 시험용)
+  QString onlyTag;
+  const QString placementName = args.value(QStringLiteral("placement")).toString().trimmed();
+  if (!placementName.isEmpty()) {
+    const QStringList pids = PartPlacement::placements(scene);
+    for (int i = 0; i < pids.size() && onlyTag.isEmpty(); ++i)
+      if (scene->symbolRegistry()->symbolInfo(pids.at(i)).name == placementName)
+        onlyTag = PartPlacement::tagOf(pids.at(i));
+    if (onlyTag.isEmpty())
+      return fail(QStringLiteral("배치 \"%1\" 를 찾지 못했습니다.").arg(placementName));
+  }
+  scene->clearSelection();
+  const QList<QGraphicsItem *> items = scene->items();
+  for (int i = 0; i < items.size(); ++i) {
+    CadItem *ci = dynamic_cast<CadItem *>(items.at(i));
+    if (!ci || !items.at(i)->isVisible() || dynamic_cast<CadItem *>(items.at(i)->parentItem()))
+      continue;
+    if (!onlyTag.isEmpty() && items.at(i)->data(MECH_VIEW_ID).toString() != onlyTag)
+      continue;
+    items.at(i)->setSelected(true);
+  }
+  const int reallySelected = scene->selectedItems().size();
+  if (reallySelected == 0)
+    return fail(QStringLiteral("옮길 객체가 없습니다."));
+  {
+    SnapSuspender guard(m_ctx->snapManager());
+    MoveTool *tool = new MoveTool(false);
+    m_ctx->startTool(tool);
+    tool->mousePress(QPointF(0.0, 0.0), Qt::LeftButton);   // 기준점
+    // 사용자처럼 마우스를 몇 번 움직임 (이동 미리보기 경로도 함께 시험)
+    for (int k = 1; k <= 5; ++k)
+      tool->mouseMove(delta * (k / 5.0));
+    tool->mousePress(delta, Qt::LeftButton);               // 목표점 → 이동
+  }
+  scene->clearSelection();
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("moved"), reallySelected);
   return result;
 }
 

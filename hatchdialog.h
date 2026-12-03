@@ -2,6 +2,8 @@
 #define HATCHDIALOG_H
 
 #include <QDialog>
+#include <QList>
+#include <QColor>
 
 class QListWidget;
 class QDoubleSpinBox;
@@ -30,7 +32,9 @@ public:
     void setBoxMode(bool box);
     
     // [신규] 화면 초기화 시 레이어 목록 주입
-    void initLayers(const QStringList& layers, const QString& currentLayer);
+    //   colors: 레이어별 색 (layers 와 같은 순서). 주어지면 콤보 항목 앞에 색 사각형 아이콘을 붙인다.
+    void initLayers(const QStringList& layers, const QString& currentLayer,
+                    const QList<QColor>& colors = QList<QColor>());
 
 private slots:
     void onPatternDoubleClicked(QListWidgetItem* item);

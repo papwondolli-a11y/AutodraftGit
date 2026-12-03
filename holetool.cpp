@@ -275,7 +275,13 @@ void HoleTool::placeItemAndReset(const MyVector &pos) {
             }
         }
         // [3D 기계용] 단면 회전체 측면도에 뚫은 구멍 → 3D·다른 투상도·정면 구멍 단면 갱신
-        ProjectionView::syncHoleLinks(ctx, m_scene);
+        //   구멍을 놓은 자리와 겹치는 부품만 다시 그림 (예전엔 투상도가 있는 모든 부품을 다시 그려 매우 느렸음)
+        {
+            const double rr = std::max(1.0, m_pendingData.diameter);
+            const QRectF area(QPointF(pos.x, pos.y),
+                              QPointF(pos.x + (countX - 1) * m_arraySpacingX, pos.y + (countY - 1) * m_arraySpacingY));
+            ProjectionView::syncHoleLinks(ctx, m_scene, area.normalized().adjusted(-rr, -rr, rr, rr));
+        }
         ctx->undoStack()->endMacro();
     } else {
         for (int j = 0; j < countY; ++j) {

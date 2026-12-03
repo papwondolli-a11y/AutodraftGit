@@ -193,8 +193,10 @@ void ShaftTool::placeAt(const QPointF &origin) {
         hatchLayer = cur ? cur->name() : bodyLayer;
     }
     const QPen hatchPen = AbstractTool::layerPenFor(ctx, hatchLayer);
+    // 해칭 축척: "그리기" 탭 해칭 툴에 설정된 축척을 따른다 (없으면 1.0)
+    const double hatchScale = ToolDefaults("Hatch", m_scene).getDouble("Scale", 1.0);
     for (int i = 0; i < geo.hatchPaths.size(); ++i)
-        finalizeItem(ef->createHatch(geo.hatchPaths.at(i), QStringLiteral("ANSI31"), 0.75, 0.0, hatchPen),
+        finalizeItem(ef->createHatch(geo.hatchPaths.at(i), QStringLiteral("ANSI31"), hatchScale, 0.0, hatchPen),
                      hatchLayer);
     if (!geo.threadLines.isEmpty()) {
         const QPen threadPen = AbstractTool::layerPenFor(ctx, threadLayer);

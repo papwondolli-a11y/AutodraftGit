@@ -256,8 +256,17 @@ std::vector<EdgeSegment> AdvancedBoundaryFinder::extractSegments(const QList<Cad
         }
 
         // 직선형 객체 (선·폴리라인·블록 등)
+        //   폴리라인의 볼록 호(bulge)는 베지어라 그대로 꺾은선으로 바꾸면 R10 이 90° 에 4 조각뿐 —
+        //   3D(판 스케치 공간)에서 둥근 모서리가 넓적한 띠로 보였음 (2026-12-01).
+        //   64 배(2 의 거듭제곱 — 직선 끝점은 정확히 되돌아옴) 키운 좌표에서 꺾은선으로 바꿔 촘촘하게
         const QPainterPath path = tr.map(item->geometryPath());
-        const QList<QPolygonF> polygons = path.toSubpathPolygons();
+        const double kFlat = 64.0;
+        QList<QPolygonF> polygons = path.toSubpathPolygons(QTransform::fromScale(kFlat, kFlat));
+        for (int pIdx = 0; pIdx < polygons.size(); ++pIdx) {
+            QPolygonF& poly = polygons[pIdx];
+            for (int k = 0; k < poly.size(); ++k)
+                poly[k] /= kFlat;
+        }
         for (int pIdx = 0; pIdx < polygons.size(); ++pIdx) {
             const QPolygonF& poly = polygons.at(pIdx);
             for (int k = 0; k + 1 < poly.size(); ++k)

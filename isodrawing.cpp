@@ -26,7 +26,7 @@ try:
     runpy.run_path(SCRIPT, run_name="__main__")
 except SystemExit:
     pass
-TOOL = re.compile(r"_(키홈커터|구멍커터|나사커터|합침|파내기)\d*$")
+TOOL = re.compile(r"_(키홈커터|구멍커터|나사커터|합침|덧붙임|파내기)\d*$")
 for o in bpy.data.objects:
     if o.type == 'MESH':
         for md in o.modifiers:

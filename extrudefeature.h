@@ -39,7 +39,15 @@ struct ExtrudeInfo {
     QString name;
     bool standalone = false; // 단독 돌출 (호스트 없음)
     bool plateBoss = false;  // 판의 측면도·보조 투상도 안에 그린 공간 → 그 면에 붙는 돌기 (host = 판, viewId = 그린 뷰)
+    bool edgeFillet = false; // 모서리 R 조각 (plateBoss 의 하나, FILLET 으로 판 투상도 선)
+    double filletS = 0.0, filletZ = 0.0, filletR = 0.0;   // 모서리 R: 꼭짓점 (s, Z) · 반지름
+    int filletDs = 0, filletDz = 0;                        // 모서리 R: 조각 사분면 방향
+    bool filletPath = false;   // 둘레 R: 판 윗면·아랫면 모서리를 경로(곧은 면 구간 또는 접선으로 이어진 둘레)를 따라 깎음
+    QList<QPointF> filletPathPts;   // 둘레 R 경로 (도면 X, Y — 판 외곽 고리 순서)
+    bool filletPathClosed = false;  // 둘레 R 경로가 한 바퀴인가
+    bool filletFront = false;  // 모서리 R: 정면도(단면 외형)에서 넣은 R — 앞뒤(Z)로 뻗은 모서리, rings = 도면 X, Y
     bool plateFront = false; // 판 정면(판 공간 안)에 그린 공간 → 앞면에서 −Z 로 파내기 (rings = 도면 X, Y)
+    bool sketchConcealed = false; // 투상도 파내기가 바깥면으로 관통 → 스케치 선을 숨기고 그 뷰에 열린 변을 뺀 윤곽을 그림
     bool cut = false;        // 파내기 (메뉴 "파내기", cut3d) — 3D 는 커터로 빼고, 투상도는 파낸 모서리
     bool through = false;    // 파내기: 관통 (판 반대쪽 면까지)
     bool symmetric = false;  // 단독: 시작 Z 를 가운데로 대칭
@@ -64,6 +72,11 @@ class ExtrudeFeature {
 public:
     // 현재 도면 기준으로 단면·범위 계산. 실패하면 false
     static bool resolve(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info);
+    // [점검] 마지막 공간 다시 찾기(repickRegion)가 끝난 판정 이름 (get_records)
+    static QString lastRepickWhy();
+    // resolve 의 실제 계산. resolve 는 하우징 갱신 중(PartPlacement 계산 캐시 범위)이면 결과를 캐시해 다시 씀
+    //   (도면 선에서 판 공간을 다시 찾는 무거운 계산이 한 번의 갱신에 수십 번 불려 느렸음)
+    static bool resolveUncached(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info);
     // 호스트에 붙은 돌출 UUID 들
     static QList<QString> attachedTo(MyGraphicsScene *scene, const QString &hostUuid);
 
@@ -87,6 +100,9 @@ public:
     // 합친 판의 스케치 선 끄기·보기 (A props "SketchHidden"). 끄면 A·B 의 지금 모양을 기록해 두고 그 모양을 씀
     static bool sketchHidden(MyGraphicsScene *scene, const QString &uuid);
     static void setSketchHidden(MyGraphicsScene *scene, QUndoStack *undo, const QString &a, bool hidden);
+    // 파일을 연 직후: 스케치선을 끈 합친 판들의 저장 모양(Region)을 지금 선으로 다시 만듦 (실행 취소 없음).
+    //   예전 저장 모양은 호를 거칠게(R10 = 4 조각) 꺾은선으로 바꾼 것이라 3D 둥근 면이 띠로 보였음. 반환 = 고친 기록 수
+    static int refreshHiddenRegions(MyGraphicsScene *scene);
     // 판의 고리 → 경로 (OddEven)
     static QPainterPath ringsPath(const QList<QPolygonF> &rings);
 
@@ -94,8 +110,10 @@ public:
     //   이동 전: 스케치(바깥 윤곽 선)가 모두 옮겨질 기록들 → 이동 후: 기록(사각·고른 점·모양)을 그만큼 옮기고 투상도 갱신
     //   값 = 이동 전 측면도 중심 (회전체에 붙은 돌출은 측면도가 함께 옮겨진 만큼을 뺀다)
     static QMap<QString, QPointF> sketchesMovedBy(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved);
+    //   moved = 이번에 함께 옮긴 객체들. 부품의 투상도 선이 모두 그 안에 있으면 이미 같은 만큼 옮겨졌으므로
+    //   투상도를 다시 계산하지 않는다 (전체 MOVE 끝의 긴 지연 원인이었음)
     static void followMove(IAppContext *ctx, MyGraphicsScene *scene, const QMap<QString, QPointF> &records,
-                           const QPointF &delta);
+                           const QPointF &delta, const QSet<QGraphicsItem *> *moved = nullptr);
     // 스케치선을 끈 합친 판: 결과 외형선("boolout:<A>" 태그)이 모두 옮겨지면 A·B 기록도 따라가고(records 에 추가),
     //   숨긴 스케치 선도 같이 옮겨야 한다(extra 에 추가 — 다시 켰을 때 판 자리와 맞게)
     // 기록 uuid 의 지금 공간 경계 위에 놓인 사용자 스케치 선들 (숨긴 선 포함)
@@ -118,6 +136,33 @@ public:
     //   그 위에 또 쌓인 판 포함)도 같은 만큼 옮김. 개별 부품으로 쌓인 판은 그대로
     static bool setPlateHeight(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid, double bottom,
                                double thickness, QString *error);
+    // ── 깊이 맞춤 (2026-11-28): 새 판의 깊이(Z) 위치를 기준 판에 맞춘 "관계"로 저장 ──
+    //   props AlignTo(기준 판 UUID) · AlignMode(center | front | back | offset) · AlignDist(offset: 앞면에서 안쪽 거리).
+    //   Z 는 resolve 때마다 기준 판의 지금 Z 범위로 계산 (기준 판 두께·높이를 바꾸면 따라감, Offset·Symmetric 은 안 씀).
+    //   앞면 = +Z 쪽(보는 쪽), 뒷면 = −Z 쪽.
+    struct DepthAlign {
+        QString host;                          // 비면 맞춤 없음
+        QString mode = QStringLiteral("center");
+        double dist = 0.0;
+    };
+    // 판의 깊이 맞춤 (없으면 false)
+    static bool depthAlign(MyGraphicsScene *scene, const QString &uuid, DepthAlign &out);
+    // 기준 판 host 의 지금 Z 범위로, 두께 depth 인 판을 mode 로 맞춘 Z 범위
+    static bool alignedRange(MyGraphicsScene *scene, const QString &host, const QString &mode, double dist,
+                             double depth, double &z0, double &z1);
+    // 깊이 맞춤 바꾸기 (undo, 투상도 갱신). a.host 가 비면 맞춤을 풀고 지금 Z 를 시작 높이·두께로 고정
+    static bool setDepthAlign(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid, const DepthAlign &a,
+                              QString *error);
+    // 이 판에 (직접·간접으로) 깊이를 맞춘 판들 — 이 판이 바뀌면 함께 다시 그림
+    static QStringList alignedDependents(MyGraphicsScene *scene, const QString &uuid);
+    // 맞춤 방식 글자 (가운데 맞춤 · 앞면 맞춤 · 뒷면 맞춤 · 앞면에서 N)
+    static QString alignModeLabel(const QString &mode, double dist);
+    // 합친 부품 묶음 A(판 A + 합친 판 B 들)의 전체 Z 범위 (빼기 판 제외). 깊이 맞춤 기준이 합친 부품이면 이 범위를 씀
+    static bool groupZRange(MyGraphicsScene *scene, const QString &a, double &z0, double &z1);
+    // 점 pos 를 덮는(또는 윤곽 tol 안) 판(단독 돌출) UUID — 여럿이면 가장 작은 판. exclude 는 뺌. 없으면 빈 문자열
+    //   합친 부품(부품 합치기)은 묶음 전체를 한 판으로 보고 묶음 A 를 돌려줌 (위 판·아래 판 어디를 눌러도 같은 결과)
+    static QString plateAt(MyGraphicsScene *scene, const QPointF &pos, double tol, const QString &exclude = QString());
+
     // 판 uuid 위에 쌓인 같은 부품(부품 합치기 묶음)의 판들 (밑면 Z = 아래 판 윗면 Z, 평면 모양이 겹침). 차례로 위로 이어진 판 모두
     static QStringList platesStackedOn(MyGraphicsScene *scene, const QString &uuid);
 
@@ -129,6 +174,10 @@ public:
                                    const QString &viewId, int viewKind, const QRectF &box,
                                    const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
                                    double offset, double depth, bool merge, QString *error, bool cut = false);
+    // 돌기 위 돌기 (2026-12-03): 같은 뷰에서 새 스케치 공간을 품고 있는 기존 돌기들 (파내기 제외) = 받침.
+    //   registerPlateBoss 가 props OnBosses 로 기록하고, resolve 때 받침 바깥 면에서 시작 + 받침 공간에 이 스케치 자리를 다시 합침
+    static QStringList bossBases(MyGraphicsScene *scene, const QString &plate, const QString &viewId,
+                                 const QPainterPath &region);
     // 판 돌기 등록 (plate = 판 UUID, viewId = 공간을 그린 판의 측면도·보조 투상도)
     static QString registerPlateBoss(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,
                                      const QString &viewId, int viewKind, const QRectF &box, const QList<QPointF> &picks,
@@ -140,7 +189,9 @@ public:
                                          const QString &name, double depth, bool through, QString *error);
     // 단독 돌출 등록 (zStart = 시작 Z, symmetric = 가운데 대칭)
     // 새 단독 돌출과 같은 공간을 찾는 기존 단독 돌출 기록을 지움 (지운 판 자리에 다시 그렸을 때 겹침 방지)
-    static void removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region);
+    //   skipBool = 부품 합치기에 쓰인 판(A·B)은 지우지 않음 (돌기·파내기 등록에서 부를 때)
+    static void removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region,
+                                     bool skipBool = false);
     static QString registerStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QRectF &box,
                                       const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
                                       double zStart, double depth, bool symmetric, QString *error);

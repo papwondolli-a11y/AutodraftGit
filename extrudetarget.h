@@ -66,6 +66,10 @@ public:
     static QString recordLabel(MyGraphicsScene *scene, const QString &uuid);
     // 기록 지우기 — 투상도 선·붙은 돌기·파내기까지, 붙어 있던 부품의 투상도는 다시 그림 (undo 매크로 안에서)
     static void removeRecord(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
+    // 스케치 선을 지워 모양을 잃은 판(단독 돌출) 기록 지우기 — 남겨 두면 나중에 같은 자리에 그린(옮긴) 다른 선을
+    //   잡아 지웠던 판이 3D 에 되살아났음 (2026-12-01). area 가 있으면 등록 사각(Box)이 그와 겹치는 판만.
+    //   withUndo = false: 파일을 연 직후 정리 (실행 취소 기록 없음). 반환 = 지운 판 수
+    static int purgeDeadPlates(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area, bool withUndo);
 };
 
 #endif // EXTRUDETARGET_H

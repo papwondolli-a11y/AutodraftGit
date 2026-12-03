@@ -85,7 +85,7 @@ TOOLS = [
         "description": ("도면 객체를 조회한다(읽기 전용). 각 객체에 id, type, layer, props(좌표 등), "
                         "bbox[x,y,w,h]가 있다. 결과는 limit(기본 200, 최대 1000)까지만 돌려주므로 "
                         "layer/type 으로 좁히거나 offset 으로 페이지를 넘긴다. 그린 뒤 결과를 검증할 때 사용."),
-        "inputSchema": {"type": "object", "properties": {
+        "inputSchema": {"type": "object", "properties": {"withPart": {"type": "boolean", "description": "도형마다 속한 기계 부품 이름(part)과 판정(partBy: tag | areaBoundary = 영역 방식 회전체 경계)"}, 
             "layer": {"type": "string", "description": "이 레이어의 객체만"},
             "group": {"type": "string", "description": "이 그룹 이름표(build_plan/set_group)의 객체만"},
             "type": {"type": "string", "description": "객체 종류 (예: Line, Circle, Text)"},
@@ -572,6 +572,28 @@ TOOLS = [
             "required": ["id"]},
     },
     {
+        "name": "get_records",
+        "description": ("부품 기록(판·돌출·모서리 R 등 SymbolInfo) 속성을 읽는다(읽기 전용, 점검용). type(예 MechExtrude)·name(포함) 으로 거름. "
+                        "값이 길면 maxLen(기본 400) 까지. resolve=true 면 풀이 결과(고리별 점 수 ringPoints·x0·x1·boolRole)도."),
+        "inputSchema": {"type": "object", "properties": {
+            "type": {"type": "string"}, "name": {"type": "string"},
+            "maxLen": {"type": "number"}, "resolve": {"type": "boolean"}}},
+    },
+    {
+        "name": "delete_records",
+        "description": ("부품 기록(MechExtrude 판·돌출 등)을 지운다 — 투상도 선·붙은 돌기·모서리 R 기록도 함께, 실행 취소 1단계. "
+                        "uuids = get_records 의 uuid (앞 6자 이상이면 됨). 남은 옛 기록 정리용."),
+        "inputSchema": {"type": "object", "properties": {
+            "uuids": {"type": "array", "items": {"type": "string"}}}, "required": ["uuids"]},
+    },
+    {
+        "name": "erase_entities",
+        "description": ("ERASE 명령과 같은 경로로 객체를 지운다(실행 취소 한 단계, 투상도·돌출·배치 연동 포함). ids = get_entities 의 id 목록. "
+                        "응답 removeMs/syncMs/finishMs = 걸린 시간."),
+        "inputSchema": {"type": "object", "properties": {
+            "ids": {"type": "array", "items": {"type": "number"}}}, "required": ["ids"]},
+    },
+    {
         "name": "edit_entity",
         "description": ("객체 속성을 바꾼다(치수편집 도구의 창 없는 버전). properties 에 get_entities 의 props 이름과 새 값을 준다. 치수 문자·공차: "
                         "Content(문자 덮어쓰기, \"\"이면 자동 측정값), Prefix, Suffix, TolType(0 없음 1 대칭 2 편차 3 한계 4 끼워맞춤), TolUpper, TolLower, TolPrecision, "
@@ -703,7 +725,7 @@ TOOLS = [
                         "segments = 왼쪽부터 구간 [{diameter, length, chamferLeft, chamferRight, fit}] (생략 시 예시 138mm 축). "
                         "키홈은 구간마다 segments[i].keyway = {type:'open'(끝 열림, 첫/마지막 구간만)|'closed'(양끝 반원), "
                         "ref:'center'|'left'|'right'(구간 중앙/왼쪽 면/오른쪽 면 기준, 끝 열림은 열린 쪽), offset(기준면→홈 가까운 끝), "
-                        "length(반원 포함 전체), width·depth(생략 시 KS 평행키 표준), center, section}. "
+                        "length(반원 포함 전체), width·depth(생략 시 KS 평행키 표준), center, positions:['top'|'center'|'bottom'](겹쳐 가능, 기본 ['center']; top/bottom = 윗면/아랫면 단면 노치, 해칭 없음)}. "
                         "나사부는 축 끝에만: thread = {side:'none'|'left'|'right'|'both', length, pitch(0=표준), left:{length,pitch}, right:{...}}. "
                         "옛 형식 leftEnd/rightEnd({type:'keyway'|'thread',...})도 받는다. "
                         "배치하면 3D 기계용 파라미터가 함께 저장되어 view_3d/export_3d_obj 의 mode='mechanical' 로 3D 를 볼 수 있다."),
@@ -804,10 +826,121 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "area": {"type": "object"}, "name": {"type": "string"},
             "offset": {"type": "number"}, "depth": {"type": "number"}, "merge": {"type": "boolean"},
-            "standalone": {"type": "boolean"}, "symmetric": {"type": "boolean"},
+            "standalone": {"type": "boolean"}, "symmetric": {"type": "boolean"}, "alignTo": {"type": "string", "description": "새 판의 깊이를 맞출 기준 판 이름 (관계로 저장, 기준 판이 바뀌면 따라감)"}, "alignMode": {"type": "string", "enum": ["center", "front", "back", "offset"], "description": "가운데|앞면(+Z)|뒷면|앞면에서 alignDist"}, "alignDist": {"type": "number"},
             "cut": {"type": "boolean", "description": "파내기(메뉴 3D 기계용 > 파내기): 판 측면·보조 뷰 = 그 면에서 안쪽, 판 정면 안 닫힌 모양 = 앞면에서 −Z 포켓, 회전체 측면도 = 끝면에서 홈. depth = 깊이"},
             "through": {"type": "boolean", "description": "cut 일 때 관통 (판만)"}},
             "required": ["area", "depth"]},
+    },
+    {
+        "name": "bool_parts",
+        "description": ("3D 기계용 '부품 합치기'(bool3d): 단독 돌출 판 두 개를 합친다. a = 남길 판(A) 안의 점, b = 도구 판(B) 안의 점 "
+                        "(겹친 자리면 가장 앞 판). op = union(기본)|subtract|intersect, name = A 새 이름. "
+                        "두 판의 Z 범위가 같으면 평면 모양 하나(exact=true), 다르면 3D 는 Blender 불리언(exact=false). "
+                        "A·B 의 투상도는 자동으로 다시 그린다. b 가 부품 배치로 놓은 판 부품 안의 점이면 그 배치를 A 에 합친다 "
+                        "(union·subtract 만, 떨어져 있어도 허용 — 떨어진 덩어리 두 개인 한 부품). keepLines = true 면 배치 선을 "
+                        "조립 점선으로 남기고, 아니면 A 외형에 흡수(선 없음). 응답 bIsPlacement. "
+                        "b 가 원기둥·축·단면 회전체 배치(베어링 제외) 안의 점이면: union = 그 자리 하우징 구멍 대신 재료"
+                        "(정면 단면은 축선 깊이에서 잘린 폭으로 해칭, 3D 는 '<A>_합침N'), subtract = 공차 없이 부품 모양 그대로 구멍."),
+        "inputSchema": {"type": "object", "properties": {
+            "a": POINT, "b": POINT,
+            "op": {"type": "string", "enum": ["union", "subtract", "intersect"]},
+            "name": {"type": "string"}, "keepLines": {"type": "boolean"}},
+            "required": ["a", "b"]},
+    },
+    {
+        "name": "section_view",
+        "description": ("3D 기계용 '단면도 만들기'(section3d): 판·합친 부품을 Z = z 평면(정면 기준, + = 앞)에서 자른 정면 단면 C-C. "
+                        "정면 자리에서 dy 만큼 세로로 옮긴 곳에 잘린 면(외형+ANSI31 해칭)과 절단면 뒤 판의 보이는 모서리를 그리고, "
+                        "평면도가 있으면 절단선·화살표·기호도. 응답 label(A, B…), cutArea(잘린 면적), cutBox. "
+                        "frontSection = true/false 를 주면 단면도 대신 합친 부품 결과 외형을 정면 단면(해칭)/정면도로 바꾼다."),
+        "inputSchema": {"type": "object", "properties": {
+            "part": {"type": "string"}, "z": {"type": "number"}, "dy": {"type": "number"},
+            "frontSection": {"type": "boolean"}},
+            "required": ["part"]},
+    },
+    {
+        "name": "plate_depth",
+        "description": ("판(단독 돌출)의 높이·두께·깊이 맞춤 (속성 창 판 표와 같음). plate = 판 이름, bottom/thickness = 시작 높이·두께 "
+                        "(깊이 맞춤 중이면 bottom 무시), alignTo = 기준 판 이름 + alignMode(center|front|back|offset) + alignDist, "
+                        "unalign = 맞춤 해제(지금 높이로 고정). 응답 z0/z1 = 지금 깊이 범위."),
+        "inputSchema": {"type": "object", "properties": {
+            "plate": {"type": "string"}, "bottom": {"type": "number"}, "thickness": {"type": "number"},
+            "alignTo": {"type": "string"}, "alignMode": {"type": "string", "enum": ["center", "front", "back", "offset"]},
+            "alignDist": {"type": "number"}, "unalign": {"type": "boolean"}},
+            "required": ["plate"]},
+    },
+    {
+        "name": "create_cylinder",
+        "description": ("3D 기계용 '원기둥 만들기'(cyl3d): 지름·길이로 원기둥을 그리고 단면 회전체로 등록한다 "
+                        "(부품 배치하면 하우징에 Ø + H7 둥근 구멍, 투상도·3D 그대로). at = 기준점, base = start(가로 왼쪽 끝·세로 아래 끝 중심, 기본)"
+                        "|center|end, diameter, length, chamfer(양 끝 모따기, 0 = 없음), fit(바깥 면 끼워맞춤 예 h7), "
+                        "view = outline(외형선, 기본)|section(해칭), vertical, name. "
+                        "part = 기존 원기둥 이름(예 '원기둥-1')을 주면 그 원기둥을 새 값으로 다시 그린다(같은 자리, 배치·하우징 구멍도 갱신)."),
+        "inputSchema": {"type": "object", "properties": {
+            "at": POINT, "base": {"type": "string", "enum": ["start", "center", "end"]},
+            "diameter": {"type": "number"}, "length": {"type": "number"}, "chamfer": {"type": "number"},
+            "fit": {"type": "string"}, "view": {"type": "string", "enum": ["outline", "section"]},
+            "vertical": {"type": "boolean"}, "name": {"type": "string"}, "part": {"type": "string"}}},
+    },
+    {
+        "name": "place_part",
+        "description": ("3D 기계용 '부품 배치'(place3d, 조립 1~3단계): 원본 축·깊은 홈 볼베어링·단면 회전체(커버)"
+                        "(part = 이름 예 '축-1'·'베어링 6204', 또는 pick = 부품 위의 점)를 "
+                        "to = 놓을 기준점에 배치한다. base = left(왼쪽 끝 중심, 기본)|center|right, flip = 좌우 뒤집기. "
+                        "베어링·커버는 하우징 벽 안에 들어간 부분만 부품 지름 + H7 구멍(축 구멍과 겹치면 계단 = 카운터보어)이 되고, "
+                        "놓인 축 배치와 같은 축선에 겹치면 그 축에 끼워진 것으로 기록(mount)되어 축을 MOVE 하면 따라간다. "
+                        "응답 housingHoles = 하우징 구멍 목록. "
+                        "원본은 부품도로 남고 '조립' 레이어에 배치 선이 그려지며, 3D 에는 원본 대신 배치본이 나온다. "
+                        "하우징을 정면 단면 + 가운데 기준(대칭) 돌출로 만들었으면 깊이는 자동으로 하우징 가운데(Z 0). "
+                        "판형 부품(단독 돌출 판, 합친 부품이면 묶음 전체)도 배치할 수 있다: 기준점 = 정면 외곽 상자의 "
+                        "base = left(왼쪽 아래)|right(오른쪽 아래)|center|topleft|topright, origin = 놓은 상자 왼쪽 아래, "
+                        "깊이(Z)는 원본 그대로, 하우징 구멍은 만들지 않으며, 하우징 절단면을 지나면 배치 선이 해칭된다."),
+        "inputSchema": {"type": "object", "properties": {
+            "depthMode": {"type": "string", "enum": ["mid", "front", "back", "abs"], "description": "회전체 축선 깊이 기준: mid=하우징 깊이 가운데+depth(기본), front=하우징 앞면(+Z)에서 안쪽 depth, back=뒷면에서 안쪽 depth, abs=Z=depth. 판형 부품은 원본 깊이 그대로"},
+            "depth": {"type": "number"},
+            "placement": {"type": "string", "description": "기존 배치 이름(예 '원기둥-1 배치-1')이면 그 배치의 깊이(depthMode·depth)만 바꾼다 (to 불필요)"},
+            "part": {"type": "string"}, "pick": POINT, "to": POINT,
+            "base": {"type": "string", "enum": ["left", "center", "right", "topleft", "topright"]}, "flip": {"type": "boolean"},
+            "holeMode": {"type": "string", "enum": ["clear", "fit", "none"], "description": "하우징 벽 구멍: clear=축 지름+holeClear(기본 1.0), fit=축 지름+공차 holeTol(기본 H7), none"},
+            "holeClear": {"type": "number"}, "holeTol": {"type": "string"}}},
+    },
+    {
+        "name": "move_entities",
+        "description": ("MOVE 명령(실제 이동 도구)을 창 없이: 화면에 보이는 최상위 객체 전체를 "
+                        "delta=[dx,dy] 만큼 옮긴다(도면틀 포함). 돌출·파내기 기록·투상도 따라가기도 MOVE 와 같다."),
+        "inputSchema": {"type": "object", "properties": {
+            "delta": POINT, "placement": {"type": "string", "description": "배치 이름(예 '축-1 배치-1')을 주면 그 배치 선만 옮김 (끼워진 베어링·커버는 따라감)"}},
+            "required": ["delta"]},
+    },
+    {
+        "name": "bool_sketch",
+        "description": ("합친 판(bool_parts)의 스케치선 끄기/켜기 — 선택 모드 오른쪽 클릭 메뉴와 같음. at = 합친 판 안의 점, "
+                        "hide = true(끄기: 스케치 선을 숨기고 결과 외형선만 그림, 기본) / false(켜기)."),
+        "inputSchema": {"type": "object", "properties": {
+            "at": POINT, "hide": {"type": "boolean"}}, "required": ["at"]},
+    },
+    {
+        "name": "edge_fillet",
+        "description": ("판 모서리 R (그리기 탭 FILLET 으로 판 투상도 선 두 개를 고른 것과 같음): 판의 측면도·평면도·보조 투상도에서 꼭짓점으로 보이는 모서리(뷰 방향으로 뻗은 모서리)에 "
+                        "반지름 r 의 R 을 넣는다. at = 그 뷰의 꼭짓점 근처 점, tol = 꼭짓점 찾기 범위(mm, 기본 2). "
+                        "안쪽 모서리는 R 조각을 붙이고(합침), 바깥 모서리는 깎는다(파내기) — 투상도·3D·Blender 에 반영. "
+                        "probe = true 면 찾은 모서리(kind, w0~w1 길이 범위, fits)만 돌려주고 기록하지 않는다."),
+        "inputSchema": {"type": "object", "properties": {
+            "at": POINT, "r": {"type": "number"}, "tol": {"type": "number"}, "probe": {"type": "boolean"},
+            "front": {"type": "boolean", "description": "true = 판 정면 외형·단면 A-A 꼭짓점(앞뒤로 뻗은 모서리)"},
+            "curve": {"type": "boolean", "description": "true = 둘레 R: 보조 투상도·측면도에서 판 외곽 곡면 윤곽 끝 꼭짓점 → 윗면/아랫면 모서리를 경로를 따라 깎음"},
+            "all": {"type": "boolean", "description": "curve 일 때 true = 접선으로 이어진 모서리 전체(둥근 판이면 한 바퀴), false = 마주 보는 곧은 면 구간만"}},
+            "required": ["at"]},
+    },
+    {
+        "name": "create_rectangle",
+        "description": ("그리기 탭 '사각형'과 같은 모양: center 중심, sizeX×sizeY, radius 모서리 R, "
+                        "corners = 필렛할 모서리 ['tl','tr','br','bl'] (생략 = 전체), lines = true 면 LINE+ARC 로, 아니면 닫힌 폴리라인(bulge 호)."),
+        "inputSchema": {"type": "object", "properties": {
+            "center": POINT, "sizeX": {"type": "number"}, "sizeY": {"type": "number"},
+            "radius": {"type": "number"}, "corners": {"type": "array", "items": {"type": "string"}},
+            "lines": {"type": "boolean"}, "layer": LAYER},
+            "required": ["center", "sizeX", "sizeY"]},
     },
     {
         "name": "depth_move",

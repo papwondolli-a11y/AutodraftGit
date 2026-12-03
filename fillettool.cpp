@@ -4,6 +4,7 @@
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
+#include "edgefillet.h"
 #include "entityfactory.h"
 #include "gripitem.h"
 #include "myarc.h"
@@ -62,8 +63,11 @@ void FilletTool::updatePrompt() {
 
     QString radiusStr = QString::number(m_radius);
     if (m_currentState == State_WaitingForFirst) {
+        // 모두(A): 판 투상도의 곡면 윤곽 꼭짓점에서 둘레 R 을 접선으로 이어진 모서리 전체로 (끄면 마주 보는 면 구간만)
         dock->showInteractivePrompt(
-            tr(" 첫번째 객체를 선택 하세요 (Radius=%1) [Radius]:").arg(radiusStr), {"R"});
+            tr(" 첫번째 객체를 선택 하세요 (Radius=%1, 둘레 R=%2) [Radius] [모두(A)]:")
+                .arg(radiusStr, EdgeFillet::curveAll() ? tr("모두") : tr("면 구간")),
+            {"R", QStringLiteral("모두(A)")});
     } else {
         dock->showInteractivePrompt(tr(" 두번째 객체를 선택 하세요 (Shift: 원본 유지) :"), {});
     }
@@ -185,6 +189,11 @@ void FilletTool::keyPress(QKeyEvent *event) {
 
 bool FilletTool::processCommand(const QString &command) {
     QString cmd = command.toUpper().trimmed();
+    if (cmd == "A" || cmd.contains(QStringLiteral("(A)")) || cmd == QStringLiteral("모두")) {
+        EdgeFillet::setCurveAll(!EdgeFillet::curveAll());
+        updatePrompt();
+        return true;
+    }
     if (cmd == "R" || cmd == "RADIUS") {
         m_appContext->commandDock()->showInteractivePrompt(
             tr("R값을 입력 하세요 <%1>:").arg(m_radius), {});
@@ -209,6 +218,18 @@ void FilletTool::clearOverlay() {
 void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
                            const QPointF &p2, bool trimLines) {
     if (!item1 || !item2 || item1 == item2) return;
+    // 판(돌출)의 측면도·평면도·보조 투상도 선 두 개 → 선을 자르지 않고 그 모서리에 R 기록
+    //   (투상도 선은 다시 그릴 때마다 새로 만들어지므로 직접 자르면 R 이 사라짐 — 기록으로 넣으면 3D·Blender 까지 반영)
+    {
+        QString msg;
+        bool ok = false;
+        if (EdgeFillet::fromViewLines(getContext(), m_scene, item1, item2, m_radius, msg, ok)) {
+            IAppContext *ctx = getContext();
+            if (ctx && ctx->commandDock() && !msg.isEmpty())
+                ctx->commandDock()->logMessage(msg, ok ? CommandDock::Info : CommandDock::Warning);
+            return;
+        }
+    }
     executeFillet(item1, item2, p1, p2, trimLines);
 }
 

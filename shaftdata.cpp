@@ -65,7 +65,9 @@ QJsonObject ShaftKeyway::toJson() const {
     o.insert(QStringLiteral("up"),   upper);
     o.insert(QStringLiteral("cen"),  center);
     o.insert(QStringLiteral("low"),  lower);
-    o.insert(QStringLiteral("sec"),  showSection);
+    o.insert(QStringLiteral("pT"),   posTop);
+    o.insert(QStringLiteral("pC"),   posCenter);
+    o.insert(QStringLiteral("pB"),   posBottom);
     o.insert(QStringLiteral("dep"),  sectionDepth);
     return o;
 }
@@ -83,8 +85,17 @@ ShaftKeyway ShaftKeyway::fromJson(const QJsonObject &o, const ShaftKeyway &def) 
     k.upper        = o.value(QStringLiteral("up")).toDouble(k.upper);
     k.center       = o.value(QStringLiteral("cen")).toDouble(k.center);
     k.lower        = o.value(QStringLiteral("low")).toDouble(k.lower);
-    k.showSection  = o.value(QStringLiteral("sec")).toBool(k.showSection);
     k.sectionDepth = o.value(QStringLiteral("dep")).toDouble(k.sectionDepth);
+    if (o.contains(QStringLiteral("pT")) || o.contains(QStringLiteral("pC")) || o.contains(QStringLiteral("pB"))) {
+        k.posTop    = o.value(QStringLiteral("pT")).toBool(false);
+        k.posCenter = o.value(QStringLiteral("pC")).toBool(false);
+        k.posBottom = o.value(QStringLiteral("pB")).toBool(false);
+    } else if (o.value(QStringLiteral("sec")).toBool(false)) {
+        // 옛 형식 "단면으로 표시" = 위쪽 단면 → 상단
+        k.posTop = true;
+        k.posCenter = false;
+        k.posBottom = false;
+    }
     return k;
 }
 
@@ -130,10 +141,14 @@ void ShaftParams::applyLegacyEnd(int side, const QJsonObject &o) {
     k.upper        = o.value(QStringLiteral("kwUp")).toDouble(k.upper);
     k.center       = o.value(QStringLiteral("kwCen")).toDouble(k.center);
     k.lower        = o.value(QStringLiteral("kwLow")).toDouble(k.lower);
-    k.showSection  = o.value(QStringLiteral("kwSec")).toBool(false);
+    const bool legacySection = o.value(QStringLiteral("kwSec")).toBool(false);
     k.sectionDepth = o.value(QStringLiteral("kwDep")).toDouble(k.sectionDepth);
+    // 옛 "단면으로 표시" 는 상단 노치로 바꾼다
+    k.posTop    = legacySection;
+    k.posCenter = !legacySection;
+    k.posBottom = false;
     const ShaftKeywayRef endRef = (side == 0) ? ShaftKeywayRef::Left : ShaftKeywayRef::Right;
-    if (!k.showSection) {
+    if (!legacySection) {
         k.type = ShaftKeywayType::Open;
         k.ref  = endRef;
     } else {

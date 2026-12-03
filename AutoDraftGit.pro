@@ -271,6 +271,8 @@ SOURCES += \
     revolveprofile.cpp \
     revolvebodydialog.cpp \
     revolvebodytool.cpp \
+    cylinderpart.cpp \
+    cylindertool.cpp \
     isodrawing.cpp \
     isodrawtool.cpp \
     shaftpick.cpp \
@@ -282,6 +284,8 @@ SOURCES += \
     extrudetool.cpp \
     booltool.cpp \
     extrudetarget.cpp \
+    extrudealigndialog.cpp \
+    sectionviewtool.cpp \
     depthmovetool.cpp \
     mech3dviewtool.cpp \
     holefeature.cpp \
@@ -308,6 +312,12 @@ SOURCES += \
     bearingpickerdialog.cpp \
     bearinglayer.cpp \
     polygontool.cpp \
+    rectangletool.cpp \
+    rectangledialog.cpp \
+    partplacement.cpp \
+    placeparttool.cpp \
+    edgefillet.cpp \
+    placementholedialog.cpp \
     stairplantool.cpp \
     stairplandialog.cpp \
     rubbletool.cpp \
@@ -607,6 +617,8 @@ HEADERS += \
     revolveprofile.h \
     revolvebodydialog.h \
     revolvebodytool.h \
+    cylinderpart.h \
+    cylindertool.h \
     isodrawing.h \
     isodrawtool.h \
     shaftpick.h \
@@ -618,6 +630,8 @@ HEADERS += \
     extrudetool.h \
     booltool.h \
     extrudetarget.h \
+    extrudealigndialog.h \
+    sectionviewtool.h \
     depthmovetool.h \
     mech3dviewtool.h \
     holefeature.h \
@@ -644,6 +658,12 @@ HEADERS += \
     bearingpickerdialog.h \
     bearinglayer.h \
     polygontool.h \
+    rectangletool.h \
+    rectangledialog.h \
+    partplacement.h \
+    placeparttool.h \
+    edgefillet.h \
+    placementholedialog.h \
     stairplantool.h \
     stairplandialog.h \
     rubbletool.h \

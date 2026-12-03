@@ -5,6 +5,32 @@
 namespace {
 
 const double kEps = 1e-9;
+const double kKeywayHatchMargin = 2.5;   // 상단/하단 키홈 부분 단면 해칭: 홈보다 이만큼 크게 (mm)
+const double kBreakWaveAmp     = 0.5;   // 부분 단면 경계 파단선(물결)의 진폭 (mm)
+const double kBreakWaveHalf    = 2.0;   // 물결 반 파장의 대략 길이 (mm)
+
+// 꺾은선(corners)을 따라가는 물결 모양 파단선 점열.
+//   변마다 반 파장 개수를 정수로 맞춰 sin 이 변의 양 끝에서 0 → 꼭짓점에서 끊김 없이 이어진다.
+QList<QPointF> wavyPolyline(const QList<QPointF> &corners) {
+    QList<QPointF> out;
+    if (corners.isEmpty()) return out;
+    out.append(corners.first());
+    for (int i = 0; i + 1 < corners.size(); ++i) {
+        const QPointF a = corners.at(i);
+        const QPointF b = corners.at(i + 1);
+        const double len = QLineF(a, b).length();
+        if (len < kEps) continue;
+        const QPointF nrm(-(b.y() - a.y()) / len, (b.x() - a.x()) / len);  // 변의 법선
+        const int halves = qMax(1, qRound(len / kBreakWaveHalf));
+        const int steps  = halves * 6;
+        for (int j = 1; j <= steps; ++j) {
+            const double t = double(j) / steps;
+            const double off = kBreakWaveAmp * qSin(M_PI * halves * t);
+            out.append(a + (b - a) * t + nrm * off);
+        }
+    }
+    return out;
+}
 
 // 연속 중복점과 일직선상의 중간점을 제거한다 (열린 점열 기준).
 QList<QPointF> simplify(const QList<QPointF> &pts) {
@@ -138,9 +164,11 @@ QStringList ShaftBuilder::validateKeyway(const ShaftKeyway &k, int index, int se
     const double r = diameter * 0.5;
     const double w = k.width();
     if (k.upper <= 0.0 || k.lower <= 0.0 || k.length <= 0.0) {
-        problems << QObject::tr("길이·상단·하단은 0보다 커야 합니다.");
+        problems << QObject::tr("길이·홈 폭은 0보다 커야 합니다.");
         return problems;
     }
+    if (!k.posTop && !k.posCenter && !k.posBottom)
+        problems << QObject::tr("상단·중앙·하단 중 하나 이상을 골라야 합니다.");
     if (k.type == ShaftKeywayType::Open) {
         if (k.ref == ShaftKeywayRef::Center)
             problems << QObject::tr("끝 열림은 열린 쪽(왼쪽 면/오른쪽 면)을 기준으로 골라야 합니다.");
@@ -167,7 +195,7 @@ QStringList ShaftBuilder::validateKeyway(const ShaftKeyway &k, int index, int se
     }
     if (k.center + k.upper >= r || k.center - k.lower <= -r)
         problems << QObject::tr("홈이 축 지름 밖으로 나갑니다.");
-    if (k.showSection && (k.sectionDepth <= kEps || k.sectionDepth >= r * 0.8))
+    if ((k.posTop || k.posBottom) && (k.sectionDepth <= kEps || k.sectionDepth >= r * 0.8))
         problems << QObject::tr("홈 깊이는 0보다 크고 반지름의 80%%(%1) 미만이어야 합니다.").arg(r * 0.8);
     return problems;
 }
@@ -236,12 +264,15 @@ void ShaftBuilder::buildEnds(const ShaftParams &params, const QPointF &origin, S
     }
 
     // 키홈 (구간마다)
+    const ShaftParams effCh = withThreadChamfers(params);   // 나사 끝 자동 모따기 포함 (해칭 범위 제한용)
     double segX = origin.x();
     for (int idx = 0; idx < params.segments.size(); ++idx) {
         const ShaftSegment &s = params.segments.at(idx);
-        const double xl = segX;                                 // 구간 왼쪽 x
-        const double xr = segX + s.length;                      // 구간 오른쪽 x
-        segX = xr;
+        const ShaftSegment &es = effCh.segments.at(idx);
+        // 해칭이 넘지 않을 구간 범위: 모따기가 끝나 원통이 시작되는 곳 ~ 원통이 끝나는 곳
+        const double cylL = segX + es.chamferLeft;
+        const double cylR = segX + s.length - es.chamferRight;
+        segX += s.length;
         double a0 = 0.0, b0 = 0.0;
         bool openL = false, openR = false;
         if (!keywaySpan(params, idx, a0, b0, openL, openR)) continue;
@@ -276,7 +307,8 @@ void ShaftBuilder::buildEnds(const ShaftParams &params, const QPointF &origin, S
                 shape.bulges = {0.0, -1.0, 0.0, -1.0};
                 shape.closed = true;
             }
-            if (!k.showSection) g.keyways.append(shape);
+            // 중앙: 정면(보는 사람 쪽)에 놓인 홈 → 홈 외곽
+            if (k.posCenter) g.keyways.append(shape);
 
             // 키홈 길이 치수 (도형 위쪽)
             if (params.lengthDims) {
@@ -284,36 +316,47 @@ void ShaftBuilder::buildEnds(const ShaftParams &params, const QPointF &origin, S
                 g.lengthDims.append(makeHorizontalDim(QPointF(sa, y0 + r), QPointF(sb, y0 + r), lineY));
             }
 
-            // 단면 표시: 위쪽 절반을 길이 방향 단면으로 보인다 (사선 해칭 + 파단선, 홈은 직사각형 노치)
-            if (k.showSection) {
-                const double yt  = y0 + r;                          // 축 윗면
-                const double yf  = yt - k.sectionDepth;             // 홈 바닥
-                const bool wallL = !openL;                          // 축 끝면으로 열린 쪽은 벽이 없다
-                const bool wallR = !openR;
+            // 상단/하단: 윗면·아랫면에 놓인 홈 → 표면에서 홈 깊이만큼 파인 단면 노치 (해칭 없음)
+            //   홈 바닥선 + 양쪽 벽(축 끝면으로 열린 쪽은 벽 없음)
+            const bool wallL = !openL;
+            const bool wallR = !openR;
+            for (int side = 0; side < 2; ++side) {
+                const bool on = (side == 0) ? k.posTop : k.posBottom;
+                if (!on) continue;
+                const double sgn = (side == 0) ? 1.0 : -1.0;        // 윗면 +, 아랫면 -
+                const double ys  = y0 + sgn * r;                    // 축 표면
+                const double yf  = ys - sgn * k.sectionDepth;       // 홈 바닥
                 g.edgeLines.append(QLineF(sa, yf, sb, yf));
-                if (wallL) g.edgeLines.append(QLineF(sa, yf, sa, yt));
-                if (wallR) g.edgeLines.append(QLineF(sb, yf, sb, yt));
+                if (wallL) g.edgeLines.append(QLineF(sa, yf, sa, ys));
+                if (wallR) g.edgeLines.append(QLineF(sb, yf, sb, ys));
 
-                // 파단선(물결): 구간 전체 폭, 중심선 근처 (왼쪽→오른쪽)
+                // 부분 단면 해칭: 홈보다 kKeywayHatchMargin 만큼 큰 범위(좌·우·깊이 방향), 홈 노치는 뺀다.
+                //   좌우는 원통 구간(모따기 제외) 안으로, 깊이는 반지름 90% 안으로 제한한다.
+                const double hx0 = wallL ? qMax(cylL, sa - kKeywayHatchMargin) : sa;
+                const double hx1 = wallR ? qMin(cylR, sb + kKeywayHatchMargin) : sb;
+                const double hd  = qMin(k.sectionDepth + kKeywayHatchMargin, r * 0.9 - kBreakWaveAmp);
+                const double yb  = ys - sgn * hd;                   // 해칭 안쪽 경계
+
+                // 재료 안쪽 경계 = 물결 파단선 (오른쪽 → 안쪽 → 왼쪽). 축 끝면으로 열린 쪽은 끝면이 경계라 빼낸다.
+                QList<QPointF> corners;
+                if (wallR) corners << QPointF(hx1, ys);
+                corners << QPointF(hx1, yb) << QPointF(hx0, yb);
+                if (wallL) corners << QPointF(hx0, ys);
+                const QList<QPointF> wave = wavyPolyline(corners);
                 ShaftKeywayShape brk;
-                const int N = 24;
-                for (int i = 0; i <= N; ++i) {
-                    const double t = double(i) / N;
-                    const double x = xl + (xr - xl) * t;
-                    const double y = y0 + 0.05 * r + 0.12 * r * qSin(2.0 * M_PI * t);
-                    brk.pts.push_back(MyVector(x, y));
+                for (int i = 0; i < wave.size(); ++i) {
+                    brk.pts.push_back(MyVector(wave.at(i)));
                     brk.bulges.push_back(0.0);
                 }
                 g.breakLines.append(brk);
 
-                // 해칭 영역: 윗면(홈 노치 제외) ~ 파단선
+                // 해칭 영역: 윗면(홈 노치 제외) → 파단선을 따라 되돌아옴
                 QPainterPath hp;
-                if (wallL) { hp.moveTo(xl, yt); hp.lineTo(sa, yt); hp.lineTo(sa, yf); }
-                else         hp.moveTo(xl, yf);
+                if (wallL) { hp.moveTo(hx0, ys); hp.lineTo(sa, ys); hp.lineTo(sa, yf); }
+                else         hp.moveTo(sa, yf);
                 hp.lineTo(sb, yf);
-                if (wallR) { hp.lineTo(sb, yt); hp.lineTo(xr, yt); }
-                else         hp.lineTo(xr, yf);
-                for (int i = N; i >= 0; --i) hp.lineTo(brk.pts[i].x, brk.pts[i].y);
+                if (wallR) hp.lineTo(sb, ys);
+                for (int i = 0; i < wave.size(); ++i) hp.lineTo(wave.at(i));
                 hp.closeSubpath();
                 g.hatchPaths.append(hp);
             }

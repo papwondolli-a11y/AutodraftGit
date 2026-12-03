@@ -2,6 +2,7 @@
 #define EXTRUDETOOL_H
 
 #include "abstracttool.h"
+#include "extrudefeature.h"
 #include "extrudetarget.h"
 
 #include <QDialog>
@@ -20,6 +21,7 @@ class QLineEdit;
 //      닫힌 객체(원·전체 타원·닫힌 폴리라인) 하나만 고르면 내부 공간 클릭 없이 그 모양 그대로
 //      단면 회전체의 좌·우측면도에 그린 공간 (투상 원도 경계)
 //   ② 설정창: 대상 · 방향 · 이름 · 시작 · 깊이 · [합치기] (ExtrudeDialog — 도면에 대상 강조·방향 화살표 미리보기)
+//   ③ (새 판이고 도면에 다른 판이 있으면) 깊이를 맞출 기준 판 클릭 → 깊이 맞춤 창(가운데·앞면·뒷면·거리), 엔터 = 건너뛰기
 //   → ExtrudeFeature 등록 → 3D·다른 투상도 갱신
 // ─────────────────────────────────────────────────────────────────────────────
 class QComboBox;
@@ -43,6 +45,7 @@ signals:
 private slots:
     void onTargetChanged(int index);
     void onValueChanged();
+    void onSymmetricToggled(bool on);   // 가운데 기준(대칭): 시작 높이 칸 이름·값 바꿈
 
 private:
     QString defaultName(const ExtrudeTarget &t) const;
@@ -63,6 +66,8 @@ private:
     QDoubleSpinBox *m_depth = nullptr;
     QCheckBox *m_merge = nullptr;
     QCheckBox *m_through = nullptr;
+    // 새 판(대상 없음)만: 가운데 기준(대칭) — 켜면 시작 높이 = 두께의 가운데 Z (조립: 하우징 깊이 가운데 = Z 0 = 축선)
+    QCheckBox *m_symmetric = nullptr;
 };
 
 class ExtrudeTool : public AbstractTool {
@@ -84,7 +89,7 @@ private slots:
     void updatePreview();    // 설정창의 대상·값이 바뀜 → 도면 미리보기 다시
 
 private:
-    enum State { SelectObjects, AreaPick };
+    enum State { SelectObjects, AreaPick, AlignPick };
 
     void showPrompt();
     // ① 경계 객체 선택 끝 (엔터·오른쪽 클릭): 닫힌 객체 하나면 바로 돌출, 아니면 내부 공간 고르기로
@@ -102,6 +107,10 @@ private:
     bool askOldRecords(const ExtrudeTarget &t, QWidget *parent, QStringList &remove);
     void clearPreview();
     void cancelTool();
+    // 설정창 값(m_pend*)으로 실제 등록 — align.host 가 있으면 새 판의 깊이를 그 판에 맞춤
+    void commitExtrude(const ExtrudeFeature::DepthAlign &align);
+    // AlignPick: 클릭한 기준 판으로 깊이 맞춤 창 → 확인이면 등록
+    void pickAlignHost(const QPointF &pos);
 
     State m_state = SelectObjects;
     QList<CadItem *> m_selected;              // 고른 경계 객체
@@ -111,6 +120,12 @@ private:
     QList<QPointF> m_picks;
     QPainterPath m_region;
     ExtrudeDialog *m_dialog = nullptr;        // 설정창이 열려 있는 동안만
+    // 설정창을 닫은 뒤 등록 전까지 (깊이 맞춤 기준 판 고르는 동안) 들고 있는 값
+    ExtrudeTarget m_pendTarget;
+    ExtrudeValues m_pendValues;
+    QString m_pendName;
+    bool m_pendMerge = false;
+    QStringList m_pendOld;                    // 지울 옛 기록
     QList<QGraphicsItem *> m_preview;         // 임시 미리보기 도형
 };
 

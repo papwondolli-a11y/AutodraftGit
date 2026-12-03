@@ -29,7 +29,9 @@ struct ShaftParams;
 // ─────────────────────────────────────────────────────────────────────────────
 class MechModel3D {
 public:
-    static Model3D build(MyGraphicsScene *scene);
+    // forView = 3D 보기 창 화면용: 판끼리 빼기(부품 합치기 빼기)가 있는 합친 부품은 Z 구간마다 잘라 미리 계산한 모양으로
+    //   (보기 창은 불리언을 못 함 — 커터를 그리지 않아 빼기가 안 보이던 문제). 내보내기·Blender 는 false (커터 그대로)
+    static Model3D build(MyGraphicsScene *scene, bool forView = false);
     // 세우기 설정 (도면마다 저장, 기본 꺼짐) — Model3D::standUp
     static bool standUp(MyGraphicsScene *scene);
     static void setStandUp(MyGraphicsScene *scene, bool on);

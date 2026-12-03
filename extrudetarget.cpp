@@ -409,7 +409,9 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
         ExtrudeInfo info;
         info.cut = v.cut;
         info.through = v.through;
-        if (!PlateView::bossSection(scene, t.host, t.viewId, region, v.depth, false, info))
+        // 미리보기도 받침 돌기 위에서 (돌기 위 돌기, 2026-12-03)
+        if (!PlateView::bossSection(scene, t.host, t.viewId, region, v.depth, false, info,
+                                    ExtrudeFeature::bossBases(scene, t.host, t.viewId, region)))
             return out;
         a0 = info.a0;
         ang = info.angleDeg;
@@ -535,4 +537,55 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
     if (!host.isEmpty() && reg->hasSymbol(host))
         ProjectionView::regeneratePart(ctx, scene, host);
     ProjectionView::applyConcealedHoles(scene);
+}
+
+int ExtrudeTargets::purgeDeadPlates(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area, bool withUndo)
+{
+    if (!ctx || !scene)
+        return 0;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QRectF a = area.isNull() ? QRectF() : area.adjusted(-1.0, -1.0, 1.0, 1.0);
+    QStringList dead;
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("Standalone")).toBool() ||
+            p.value(QStringLiteral("PlateBoss")).toBool() || p.value(QStringLiteral("PlateFront")).toBool() ||
+            p.value(QStringLiteral("EdgeFillet")).toBool())
+            continue;
+        if (!a.isNull()) {
+            const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
+            if (b.size() != 4 ||
+                !QRectF(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble()).intersects(a))
+                continue;
+        }
+        ExtrudeInfo ei;
+        if (!ExtrudeFeature::resolveUncached(scene, it.key(), ei))
+            dead << it.key();
+    }
+    for (int i = 0; i < dead.size(); ++i) {
+        if (!reg->hasSymbol(dead.at(i)))
+            continue;
+        if (withUndo) {
+            removeRecord(ctx, scene, dead.at(i));
+            continue;
+        }
+        // 실행 취소 없이: 투상도 선·붙은 돌기·파내기·모서리 R 기록과 함께
+        const SymbolInfo si = reg->symbolInfo(dead.at(i));
+        const QSet<QString> views = viewIdSet(si);
+        if (!views.isEmpty()) {
+            const QList<QGraphicsItem *> items = scene->items();
+            for (int k = 0; k < items.size(); ++k)
+                if (views.contains(items.at(k)->data(MECH_VIEW_ID).toString())) {
+                    scene->removeItem(items.at(k));
+                    delete items.at(k);
+                }
+        }
+        QStringList gone = ExtrudeFeature::attachedTo(scene, dead.at(i));
+        gone << dead.at(i);
+        for (int k = 0; k < gone.size(); ++k)
+            if (reg->hasSymbol(gone.at(k)))
+                reg->unregisterSymbol(gone.at(k));
+    }
+    return dead.size();
 }

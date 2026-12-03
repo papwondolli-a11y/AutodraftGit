@@ -27,7 +27,10 @@
 #include "planarchdata.h"
 #include "mechpartdata.h"
 #include "projectionview.h"
+#include "partplacement.h"
+#include "edgefillet.h"
 #include "scenesymbolregistry.h"
+#include "extrudetarget.h"
 #include <QBuffer>
 #include <QDataStream>
 #include <QFile>
@@ -562,6 +565,14 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
         TwoLineTool::loadDocDefaults(scene);
         // 숨긴 투상도(3D 기계용 > 투상도 숨기기) 안의 구멍은 화면에서 숨김 (보이기 상태는 파일에 없어 다시 계산)
         ProjectionView::applyConcealedHoles(scene);
+        // 안보이기 한 배치 부품(3D 기계용 > 배치된 부품 안보이기)의 선은 화면에서 숨김
+        PartPlacement::applyHidden(scene);
+        // 옛 정면 모서리 R 기록(절대 좌표) → 판 기준 상대 좌표 (판을 MOVE 해도 R 이 따라가게)
+        EdgeFillet::migrate(scene);
+        // 스케치선을 끈 합친 판의 저장 모양을 지금 선으로 (옛 저장 모양은 호가 거칠어 3D 둥근 면이 띠로 보였음)
+        ExtrudeFeature::refreshHiddenRegions(scene);
+        // 스케치를 지워 모양을 잃은 판 기록 정리 (예전엔 남아 있다가 같은 자리에 그린 선으로 되살아났음)
+        ExtrudeTargets::purgeDeadPlates(m_ctx, scene, QRectF(), false);
 
         db.close();
     }

@@ -5,6 +5,7 @@
 #include "projectionview.h"
 
 #include <QList>
+#include <QPainterPath>
 #include <QPointF>
 #include <QString>
 
@@ -46,6 +47,13 @@ private:
     bool m_hidden = false;   // 숨은선 그리기 (기본 끔)
     bool m_plate = false;    // 고른 부품이 판(단독 돌출) — 면 선택(F) 가능
     bool m_revFace = false;  // 회전체에 받침대 등 돌출이 붙어 있음 — 면 선택(F): 측면도의 돌출 변 → 회전체 보조 투상도
+
+    // 놓기 미리보기 캐시: 마우스로 바뀌는 건 투상도 위치(param)뿐이라 모양은 한 번만 계산하고 평행이동만 한다
+    //   (예전엔 마우스를 움직일 때마다 buildPart 로 판 공간 찾기·숨은선 판정을 다시 해서 큰 도면에서 끊겼음, 2026-11-28)
+    QPainterPath m_previewPath;   // param = m_previewParam 일 때의 미리보기
+    double m_previewParam = 0.0;
+    QString m_previewKey;         // 부품·종류·숨은선 — 바뀌면 다시 계산
+    QPainterPath previewAt(double param);
 };
 
 class ProjectionRegenTool : public AbstractTool {

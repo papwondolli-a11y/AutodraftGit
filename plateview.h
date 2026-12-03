@@ -49,6 +49,8 @@ public:
     static QList<FaceView> views(MyGraphicsScene *scene, const QString &uuid);
     // 판의 모든 구멍
     static QList<PlateHole> holes(MyGraphicsScene *scene, const QString &uuid);
+    // holes 의 실제 계산 (holes 는 하우징 갱신 중이면 결과를 캐시해 다시 씀)
+    static QList<PlateHole> computeHoles(MyGraphicsScene *scene, const QString &uuid);
     // 투상도 선 (kind = Left/Right/Top/Front). viewId = 그리는 뷰 (그 뷰에 놓은 구멍은 다시 그리지 않음)
     //   bosses = 이 판에 붙은 돌기 (돌기 모서리 + 판 선이 돌기에 가려지면 숨은선)
     static ProjDrawing build(const ExtrudeInfo &ei, int kind, const QPointF &a0, double param, bool showHidden,
@@ -57,8 +59,16 @@ public:
     // 점이 든 판의 측면도·보조 투상도 (돌기를 그릴 뷰 찾기)
     static bool viewAt(MyGraphicsScene *scene, const QPointF &pos, QString &plateUuid, FaceView &view);
     // 판 돌기 단면: 뷰 안 공간(도면) → info.rings (s, Z)·a0·angleDeg·x0~x1 (판 표면 가장 깊은 곳 ~ 가장 앞 + depth)
+    //   bases = 이 돌기·파내기를 올린 돌기들 (OnBosses, 2026-12-03) — 그 바깥 면도 받침 면 (돌기 위 돌기)
     static bool bossSection(MyGraphicsScene *scene, const QString &plateUuid, const QString &viewId,
-                            const QPainterPath &region, double depth, bool merge, ExtrudeInfo &info);
+                            const QPainterPath &region, double depth, bool merge, ExtrudeInfo &info,
+                            const QStringList &bases = QStringList());
+    // 판 덩어리(판 + 부품 합치기로 붙은 판 B)의 바깥 끝: Z 범위, 그리고 a0·법선각(도) 뷰의 가로 s 범위
+    static bool outerExtents(MyGraphicsScene *scene, const QString &plateUuid, const QPointF &a0, double normalDeg,
+                             double &zLo, double &zHi, double &sLo, double &sHi);
+    // 투상도 파내기 단면 (s, Z) 의 변 p→q 가 판 덩어리 바깥 끝 위에 놓였나 (그쪽으로 관통 = 열린 변)
+    static bool onOuterExtent(const QPointF &p, const QPointF &q, double zLo, double zHi, double sLo, double sHi,
+                              double tol);
     // 판에 붙은 돌기·파내기들 (해석된 것만, cut = 파내기, plateFront = 정면 파내기)
     static QList<ExtrudeInfo> bosses(MyGraphicsScene *scene, const QString &plateUuid);
     // 점이 판 공간 안인가 (투상도 만들기에서 부품 고르기)
@@ -71,6 +81,71 @@ public:
     //   maxDist > 0 이면 그보다 멀면 실패
     static bool faceAt(MyGraphicsScene *scene, const QString &uuid, const QPointF &pos, double &normalDeg,
                        QLineF *edge = nullptr, double maxDist = 0.0);
+
+    // ── 모서리 R (3D 기계용 > 모서리 R) ──────────────────────────────────────
+    //   판 뷰(측면도·평면도·보조 투상도)에서 꼭짓점으로 보이는 모서리 = 뷰 법선 n 방향으로 뻗은 모서리.
+    //   뷰 좌표 (s, Z) 꼭짓점 둘레 사분면 중 홀로 다른 사분면 (ds, dz): 안쪽 = 빈 곳(R 조각 붙임), 바깥 = 재료(R 조각 깎음).
+    struct EdgeCorner {
+        QString plate;           // 판 A UUID
+        QString viewId;          // 클릭한 뷰
+        int viewKind = 0;
+        double normalDeg = 0.0;  // 뷰 법선 n 각도 (도)
+        QPointF viewCenter;      // 뷰 기준점 (도면)
+        QPointF n, u;            // 뷰 법선·가로 방향
+        QPointF at;              // 꼭짓점 (도면)
+        double s = 0.0, z = 0.0; // 꼭짓점 뷰 좌표
+        int ds = 0, dz = 0;      // 홀로 다른 사분면 방향 (±1)
+        bool concave = false;    // 안쪽 모서리 (살 붙이기)
+        double w0 = 0.0, w1 = 0.0;   // 모서리가 뻗은 법선 방향 범위 (판 기준 a0 에서)
+        bool front = false;          // 정면도(단면 외형) 모서리: 앞뒤(Z)로 뻗음. s, z = 도면 X, Y / w0~w1 = Z 범위
+    };
+    // (정면도) 판 A 의 정면 외형·단면 꼭짓점 vertex(도면 X, Y)의 모서리 — 앞뒤(Z)로 뻗은 모서리.
+    //   preferZ 가 있으면(단면 깊이) 그 Z 를 지나는 구간, 없으면 가장 긴 구간
+    //   probe = 꼭짓점에서 사분면 재료를 보는 거리 (이미 작은 R 이 있는 모서리는 R 의 1/4 쯤 떨어져 봄)
+    static bool frontCornerOf(MyGraphicsScene *scene, const QString &plate, const QPointF &vertex, EdgeCorner &out,
+                              const double *preferZ = nullptr, QString *why = nullptr, double probe = 0.02);
+    // pos 가까이(tol, 도면 단위)의 판 뷰 꼭짓점 → 모서리. 못 찾으면 false, why = 이유
+    static bool edgeCornerAt(MyGraphicsScene *scene, const QPointF &pos, double tol, EdgeCorner &out,
+                             QString *why = nullptr);
+    // (가벼움) pos 가까이의 판 투상도 선 꼭짓점과 그 뷰. 마우스 이동마다 불러도 됨
+    static bool edgeVertexAt(MyGraphicsScene *scene, const QPointF &pos, double tol, QString &plate, FaceView &view,
+                             QPointF &vertex, QString *why = nullptr);
+    // (무거움) 그 꼭짓점의 모서리 판정 (판·돌기 입체를 모아 사분면·길이 계산)
+    static bool edgeCornerOf(MyGraphicsScene *scene, const QString &plate, const FaceView &view,
+                             const QPointF &vertex, EdgeCorner &out, QString *why = nullptr, double probe = 0.02);
+    // 뷰 UUID → 그 뷰를 가진 판과 뷰
+    static bool viewById(MyGraphicsScene *scene, const QString &viewId, QString &plate, FaceView &view);
+    // 바깥 R(깎기) 구간을 양 끝으로 늘림: 이어진 끝 구간에 R 조각 자리 재료가 남아 있으면 그곳까지
+    static void extendCut(MyGraphicsScene *scene, EdgeCorner &c, double r);
+    // 모서리 자리(뷰 좌표 s)에 판 고리의 곧은 변이 보는 방향(w)과 나란히 놓여 있고(1 mm 이상, 모서리 구간과 겹침)
+    //   그 변의 한쪽 끝이라도 꺾인 꼭짓점이면 true = 곡면 윤곽의 끝이 아닌 진짜 곧은 모서리.
+    //   두께보다 큰 R (예: 두께 10 받침대 평면 모서리 R10, 위쪽에 테두리 R3 이 있어 모서리 길이 7.3) 을
+    //   곧은 모서리 R 로 넣을 수 있게 길이 조건(길이 ≥ R) 대신 쓴다 (2026-12-02)
+    static bool straightRingEdge(MyGraphicsScene *scene, const EdgeCorner &c);
+    // 정면 R 용 (front 모서리): 면 길이 확인 / 깎기 구간 늘리기
+    static bool frontFilletFits(MyGraphicsScene *scene, const EdgeCorner &c, double r);
+    static void frontExtendCut(MyGraphicsScene *scene, EdgeCorner &c, double r);
+    // 반지름 r 이 모서리 두 면 안에 드나 (면이 r 보다 짧으면 false)
+    static bool filletFits(MyGraphicsScene *scene, const EdgeCorner &c, double r);
+    // R 조각 단면 (뷰 좌표 s, Z): 꼭짓점 쪽 R×R 사각 − R 원. over = 두 직선 변을 반대쪽으로 내미는 길이
+    static QPolygonF filletRing(double s, double z, int ds, int dz, double r, double over);
+    // ── 둘레 R (곡면을 따라 휘는 모서리, 2026-12-01) ─────────────────────────
+    //   보조 투상도·측면도에서 꼭짓점이 판 외곽 곡면(R) 윤곽의 끝이면 그 면(윗면/아랫면) 모서리를 경로를 따라 깎는다.
+    //   all = false: 그 뷰가 마주 보는 곧은 면 구간만 / true: 접선으로 이어진 모서리 전체 (둥근 판이면 한 바퀴)
+    struct PathFillet {
+        QString plate;           // 판 A
+        QString slab;            // 경로가 놓인 판 (A 또는 합친 판 B)
+        bool top = true;         // 윗면(Z 큰 쪽) 모서리
+        QList<QPointF> pts;      // 경로 (도면 X, Y)
+        bool closed = false;
+        double length = 0.0;
+        double thickness = 0.0;  // 판 두께 (R 상한)
+    };
+    static bool pathFilletOf(MyGraphicsScene *scene, const QString &plate, const FaceView &view, const QPointF &vertex,
+                             bool all, PathFillet &out, QString *why = nullptr);
+    // 모서리 R 기록(EdgeFillet) → 돌기·파내기 단면 (resolve 가 부름)
+    static bool filletSection(MyGraphicsScene *scene, const QString &plateUuid, const QMap<QString, QVariant> &pr,
+                              ExtrudeInfo &info);
 };
 
 #endif // PLATEVIEW_H

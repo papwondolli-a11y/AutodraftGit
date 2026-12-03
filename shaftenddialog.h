@@ -15,7 +15,8 @@ class QRadioButton;
 // ─────────────────────────────────────────────────────────────────────────
 // ShaftKeywayDialog — 축 한 구간의 키홈 크기·위치 입력
 //   형태(끝 열림/막힘) · 위치 기준(구간 중앙/왼쪽 면/오른쪽 면)+거리 · 길이
-//   상단/중앙/하단 · [KS 평행키 표준값] · 홈 깊이 · 단면 표시
+//   [KS 평행키 표준값] · 홈 폭 · 홈 깊이 · 표시 위치 (☐상단 ☐중앙 ☐하단, 겹쳐 고르기)
+//   상단/하단 = 윗면/아랫면 단면 노치(해칭 없음), 중앙 = 정면 홈 외곽
 //   끝 열림은 첫 구간(왼쪽)·마지막 구간(오른쪽)에서만 고를 수 있다.
 // ─────────────────────────────────────────────────────────────────────────
 class ShaftKeywayDialog : public QDialog {
@@ -51,11 +52,12 @@ private:
     QComboBox      *m_ref      = nullptr;
     QDoubleSpinBox *m_offset   = nullptr;
     QDoubleSpinBox *m_length   = nullptr;
-    QDoubleSpinBox *m_upper    = nullptr;
-    QDoubleSpinBox *m_center   = nullptr;
-    QDoubleSpinBox *m_lower    = nullptr;
-    QDoubleSpinBox *m_depth    = nullptr;
-    QCheckBox      *m_section  = nullptr;
+    QDoubleSpinBox *m_width    = nullptr; // 홈 폭 (상단/하단 반폭 = 폭/2)
+    QDoubleSpinBox *m_depth    = nullptr; // 홈 깊이
+    QCheckBox      *m_posTop    = nullptr; // 상단: 윗면 단면 노치
+    QCheckBox      *m_posCenter = nullptr; // 중앙: 정면 홈 외곽
+    QCheckBox      *m_posBottom = nullptr; // 하단: 아랫면 단면 노치
+    double          m_center   = 0.0;     // 불러온 키홈의 중앙 이동량 (대화상자에서는 고치지 않고 유지)
     QLabel         *m_info     = nullptr;
     QDialogButtonBox *m_buttons = nullptr;
 };

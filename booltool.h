@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QList>
 #include <QPainterPath>
+#include <QPointF>
 #include <QString>
 
 class QGraphicsItem;
@@ -16,6 +17,9 @@ class QRadioButton;
 // ─────────────────────────────────────────────────────────────────────────────
 // 부품 합치기 (메뉴 "3D 기계용 > 부품 합치기", 명령 bool3d)
 //   ① 남길 판 A 클릭 → ② 도구 판 B 클릭 → 설정창(합치기 A∪B / 빼기 A−B / 겹침 A∩B, 이름)
+//   B 로 판 부품 배치(부품 배치로 놓은 판)도 고를 수 있다 (2026-12-03): 배치 기록 BoolInto = A,
+//     계산은 PartPlacement::prismMembers (합친 판 B 처럼). 설정창 [배치 선] = 하우징 외형에 흡수(기본) / 조립 선으로 남김.
+//     A 와 닿지 않으면 경고하고 허용 (떨어진 덩어리 두 개인 한 부품)
 //   도면에 A 주황 · B 파란 점선 · 결과 회색 채움 미리보기. 스케치 선은 그대로 (선을 고치면 결과도 따라감)
 //   계산은 ExtrudeFeature::setBool / resolve (Z 범위가 같으면 평면 모양 하나, 다르면 Blender 불리언)
 // 부품 합치기 풀기 (bool3dclear): 합친 판(A 또는 B)을 클릭하면 원래 두 판으로
@@ -27,6 +31,9 @@ public:
     int op() const;                // ExtrudeFeature::BoolOp
     QString partName() const;
     void setNote(const QString &text);
+    // B 가 배치(판 부품 배치)일 때 (2026-12-03): 겹침 남기기는 막고 [배치 선] 선택을 보임
+    void setPlacementMode(bool on);
+    bool keepPlacementLines() const;   // true = 조립 선으로 남김, false = 하우징 외형에 흡수(기본)
 
 signals:
     void previewChanged();
@@ -40,6 +47,10 @@ private:
     QRadioButton *m_intersect = nullptr;
     QLineEdit *m_name = nullptr;
     QLabel *m_note = nullptr;
+    QWidget *m_linesRow = nullptr;     // [배치 선] 줄 (배치일 때만)
+    QLabel *m_linesLabel = nullptr;
+    QRadioButton *m_absorb = nullptr;  // 하우징 외형에 흡수
+    QRadioButton *m_keep = nullptr;    // 조립 선으로 남김
 };
 
 class BoolTool : public AbstractTool {
@@ -64,6 +75,7 @@ private:
 
     QString m_a;
     QString m_b;
+    bool m_bPlacement = false;     // B 가 판 부품 배치 (2026-12-03)
     BoolDialog *m_dialog = nullptr;
     QList<QGraphicsItem *> m_preview;
 };
@@ -76,9 +88,27 @@ public:
     static int unbool(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
     // 스케치선 끄기(hide) / 보기 — 끄면 결과 외형선만 그려 두고 스케치 선은 숨김 (undo 매크로 포함)
     static void setSketch(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, bool hide);
+    // 합친 판 A 가 "단면"인가: A 와 합쳐진 판 B 들의 Z 범위가 모두 스케치 면(Z = 0)을 사이에 둠 (가운데 기준 대칭 돌출 등)
+    static bool isSection(MyGraphicsScene *scene, const QString &a);
+    // 스케치선 끈 합친 판의 결과 외형을 지금 모양으로 다시 그림 (부품 배치 구멍이 바뀌었을 때 등, undo 가능)
+    static void refreshOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
+    // 부품 합치기 직후: 단면이면 스케치선을 자동으로 끄고 단면 외형을 그린다 (사용자 요청 2026-11-28). 껐으면 true
+    static bool autoSectionOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
     // 스케치선을 끈 합친 부품 A 를 통째로 지움: 숨긴 스케치 선 + A·B 기록(투상도·붙은 돌기·파내기 포함). undo 매크로 안에서
     //   결과 외형선을 모두 지웠을 때 (ProjectionView::syncAfterErase) — 기록이 남으면 저장 모양으로 3D 에 계속 나옴
     static void deletePart(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
+    // 결과 외형을 정면 단면(Z = 0 에서 자른 해칭)으로 / 정면도(기본)로 — props FrontSection (undo 매크로 포함)
+    static void setFrontSection(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, bool on);
+    // [정면 단면으로 보기]의 절단 깊이 = 합친 부품 Z 범위(평면도 깊이)의 가운데. 3D 는 이 깊이 앞쪽을 잘라 보여 줌
+    static bool frontSectionDepth(MyGraphicsScene *scene, const QString &a, double &zMid);
+    // 단면도 (단면도 만들기 C-C): 합친 부품(또는 판) A 를 Z = z 평면에서 자른 재료 (정면 좌표, 구멍 자리 뺌)
+    //   zLo/zHi = 부품 전체 Z 범위. 재료가 없으면 false
+    static bool cutRegion(MyGraphicsScene *scene, const QString &a, double z, QPainterPath &region, double *zLo = nullptr,
+                          double *zHi = nullptr);
+    // 단면도 그리기: 잘린 면 = 외형 + 해칭, 절단면 뒤(−Z 쪽) 판의 보이는 모서리 = 실선.
+    //   정면 자리에서 offset 만큼 옮겨 그리고 선마다 뷰 태그 tag. undo 매크로 안에서
+    static bool drawCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double z, const QPointF &offset,
+                        const QString &tag);
 
 private:
     // 결과 외형선 (뷰 태그 "boolout:<A>") 그리기 / 지우기 — undo 매크로 안에서

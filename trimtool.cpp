@@ -66,6 +66,107 @@ QPainterPath ellipsePath(const MyEllipse *e, double a0, double a1) {
     }
     return path;
 }
+
+// ── [폴리라인 트림] bulge(호) 구간을 그대로 살리는 도우미 ──────────────────
+//   폴리라인 위치 t(0~1) = (구간 번호 + 구간 안 비율) / 구간 수.
+//   호 구간의 비율은 각도 비율(MyPolyline::segmentPoint 와 같음).
+//   닫힌 폴리라인은 t2 가 1 을 넘어도 됨(이음매를 지나 처음 구간으로 이어짐).
+
+// 호의 일부(비율 frac)만 남길 때의 bulge: θ' = θ·frac, b' = tan(θ'/4) = tan(atan(b)·frac)
+double subBulge(double b, double frac) {
+    if (std::fabs(b) < 1e-12)
+        return 0.0;
+    return std::tan(std::atan(b) * frac);
+}
+
+// 점 pt 의 폴리라인 위치 t (가장 가까운 구간 기준)
+double polylineParam(const MyPolyline *pl, const MyVector &pt) {
+    const size_t n = pl->segmentCount();
+    if (n == 0)
+        return 0.0;
+    double best = 1e300, bestT = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double d = 0.0;
+        const double f = pl->segmentProject(i, pt, d);
+        if (d < best - 1e-9) {
+            best = d;
+            bestT = (double(i) + f) / double(n);
+        }
+    }
+    return bestT;
+}
+
+// t1 ~ t2 구간을 새 폴리라인 꼭짓점·bulge 로 뽑는다 (bulges[k] = k → k+1 구간)
+void extractPolyline(const MyPolyline *pl, double t1, double t2,
+                     std::vector<MyVector> &verts, std::vector<double> &bulges) {
+    verts.clear();
+    bulges.clear();
+    const size_t n = pl->segmentCount();
+    if (n == 0 || t2 <= t1)
+        return;
+    const double p1 = t1 * double(n);
+    const double p2 = t2 * double(n);
+    const double eps = 1e-9;
+
+    long i = long(std::floor(p1 + eps));
+    double f1 = p1 - double(i);
+    if (f1 < 0.0) f1 = 0.0;
+    // 열린 폴리라인 끝을 넘지 않게
+    if (!pl->isClosed && i >= long(n)) {
+        i = long(n) - 1;
+        f1 = 1.0;
+    }
+    verts.push_back(pl->segmentPoint(size_t(i), f1));
+
+    // 구간을 하나씩 걸어가며 꼭짓점을 쌓는다 (안전장치: 최대 2바퀴)
+    for (long guard = 0; guard < long(2 * n + 2); ++guard) {
+        const size_t seg = size_t(i % long(n));
+        const double b = pl->segmentBulge(seg);
+        const double segEnd = double(i + 1);
+        if (p2 <= segEnd + eps) {
+            // 이 구간 안에서 끝남
+            const double f2 = std::min(1.0, p2 - double(i));
+            if (f2 - f1 > eps) {
+                bulges.push_back(subBulge(b, f2 - f1));
+                verts.push_back(pl->segmentPoint(seg, f2));
+            }
+            break;
+        }
+        // 구간 끝까지 쓰고 다음 구간으로
+        if (1.0 - f1 > eps) {
+            bulges.push_back(subBulge(b, 1.0 - f1));
+            verts.push_back(pl->segmentPoint(seg, 1.0));
+        }
+        ++i;
+        f1 = 0.0;
+        if (!pl->isClosed && i >= long(n))
+            break;
+    }
+    bulges.push_back(0.0);   // 마지막 꼭짓점 (열린 폴리라인이라 다음 구간 없음)
+}
+
+// 꼭짓점·bulge → 미리보기 경로 (호는 짧은 직선으로 근사)
+QPainterPath polylinePiecePath(const std::vector<MyVector> &verts, const std::vector<double> &bulges) {
+    QPainterPath path;
+    if (verts.empty())
+        return path;
+    path.moveTo(verts[0].toPointF());
+    for (size_t k = 0; k + 1 < verts.size(); ++k) {
+        MyVector c;
+        double r = 0.0, a0 = 0.0, sw = 0.0;
+        const double b = (k < bulges.size()) ? bulges[k] : 0.0;
+        if (MyPolyline::bulgeArc(verts[k], verts[k + 1], b, c, r, a0, sw)) {
+            const int steps = std::max(4, int(std::ceil(std::fabs(sw) * 180.0 / 3.14159265358979 / 5.0)));
+            for (int s = 1; s <= steps; ++s) {
+                const double a = a0 + sw * double(s) / double(steps);
+                path.lineTo(QPointF(c.x + r * std::cos(a), c.y + r * std::sin(a)));
+            }
+        } else {
+            path.lineTo(verts[k + 1].toPointF());
+        }
+    }
+    return path;
+}
 } // namespace
 
 TrimTool::TrimTool(QObject *parent)
@@ -406,6 +507,21 @@ void TrimTool::updateHoverPreview(const QPointF &pos) {
     double t1 = params[idx];
     double t2 = params[idx + 1];
 
+    // [닫힌 폴리라인] 위치 0/1 은 실제 끊긴 곳이 아닌 이음매 → 첫·끝 구간은 이어진 한 조각
+    //   교점이 하나뿐이면 잘라낼 조각이 없다 (AutoCAD 와 같음)
+    if (entity->type() == EntityType::Polyline &&
+        static_cast<const MyPolyline *>(entity)->isClosed) {
+        if (params.size() < 4) {
+            clearHoverPreview();
+            return;
+        }
+        const int last = int(params.size()) - 2;
+        if (idx == 0 || idx == last) {
+            t1 = params[last];
+            t2 = 1.0 + params[1];
+        }
+    }
+
     if (entity->type() == EntityType::Line) {
         const MyLine *line = static_cast<const MyLine *>(entity);
         MyVector p1 = line->start + (line->end - line->start) * t1;
@@ -422,33 +538,12 @@ void TrimTool::updateHoverPreview(const QPointF &pos) {
     } else if (entity->type() == EntityType::Ellipse) {
         path = ellipsePath(static_cast<const MyEllipse *>(entity), eStart + eSpan * t1, eStart + eSpan * t2);
     } else if (entity->type() == EntityType::Polyline) {
+        // bulge(호) 구간을 살린 잘릴 조각 미리보기
         const MyPolyline *pline = static_cast<const MyPolyline *>(entity);
-        size_t n =
-            pline->isClosed ? pline->vertices.size() : pline->vertices.size() - 1;
-        double p1 = t1 * n;
-        double p2 = t2 * n;
-
-        int idx1 = std::floor(p1 + 0.0001);
-        if (idx1 >= static_cast<int>(n))
-            idx1 = static_cast<int>(n) - 1;
-        double localT1 = p1 - idx1;
-        MyVector v1 = pline->vertices[idx1];
-        MyVector v2 = pline->vertices[(idx1 + 1) % pline->vertices.size()];
-        MyVector startPt = v1 + (v2 - v1) * localT1;
-        path.moveTo(startPt.toPointF());
-
-        for (int i = idx1 + 1; i <= std::floor(p2 - 0.0001); ++i) {
-            path.lineTo(pline->vertices[i % pline->vertices.size()].toPointF());
-        }
-
-        int idx2 = std::floor(p2 - 0.0001);
-        if (idx2 >= static_cast<int>(n))
-            idx2 = static_cast<int>(n) - 1;
-        double localT2 = p2 - idx2;
-        MyVector v3 = pline->vertices[idx2];
-        MyVector v4 = pline->vertices[(idx2 + 1) % pline->vertices.size()];
-        MyVector endPt = v3 + (v4 - v3) * localT2;
-        path.lineTo(endPt.toPointF());
+        std::vector<MyVector> pv;
+        std::vector<double> pb;
+        extractPolyline(pline, t1, t2, pv, pb);
+        path = polylinePiecePath(pv, pb);
     } else if (entity->type() == EntityType::Spline) {
         const MySpline *spline = static_cast<const MySpline *>(entity);
         std::vector<MyVector> pts = MyMath::approximateSpline(*spline);
@@ -671,6 +766,15 @@ bool TrimTool::executeTrim(CadItem *targetItem,
     if (clickIdx == -1)
         return false;
 
+    // [닫힌 폴리라인] 위치 0/1 은 이음매일 뿐 → 첫 구간과 끝 구간은 한 조각.
+    //   교점이 하나뿐이면 자를 수 없고, 이음매 쪽 조각을 누르면 첫·끝 구간을 함께 지운다.
+    const bool closedPolyline = targetEntity->type() == EntityType::Polyline &&
+                                static_cast<const MyPolyline *>(targetEntity)->isClosed;
+    const int lastIdx = static_cast<int>(params.size()) - 2;
+    if (closedPolyline && params.size() < 4)
+        return false;
+    const bool removeSeamPiece = closedPolyline && (clickIdx == 0 || clickIdx == lastIdx);
+
     // =========================================================================
     // [핵심 해결 로직] 객체 파편화(Fragmentation) 방지를 위한 인접 구간 병합
     // =========================================================================
@@ -680,6 +784,8 @@ bool TrimTool::executeTrim(CadItem *targetItem,
     for (size_t i = 0; i < params.size() - 1; ++i) {
         if (static_cast<int>(i) == clickIdx)
             continue;
+        if (removeSeamPiece && (static_cast<int>(i) == 0 || static_cast<int>(i) == lastIdx))
+            continue;   // 이음매를 가로지르는 조각의 나머지 절반
         validSpans.push_back({params[i], params[i + 1]});
     }
 
@@ -701,6 +807,12 @@ bool TrimTool::executeTrim(CadItem *targetItem,
     // [타원] 전체 타원은 0 과 1 이 같은 점(첫 교점) — 마지막 구간과 첫 구간이 이어지면 한 호로 (1 을 넘어 이어 붙임)
     if (targetEntity->type() == EntityType::Ellipse &&
         static_cast<const MyEllipse *>(targetEntity)->isFull() && mergedSpans.size() > 1 &&
+        mergedSpans.front().first < 0.001 && mergedSpans.back().second > 0.999) {
+        mergedSpans.back().second = 1.0 + mergedSpans.front().second;
+        mergedSpans.erase(mergedSpans.begin());
+    }
+    // [닫힌 폴리라인] 남은 조각이 이음매(0 = 1)를 지나면 한 폴리라인으로 (1 을 넘어 이어 붙임)
+    if (closedPolyline && mergedSpans.size() > 1 &&
         mergedSpans.front().first < 0.001 && mergedSpans.back().second > 0.999) {
         mergedSpans.back().second = 1.0 + mergedSpans.front().second;
         mergedSpans.erase(mergedSpans.begin());
@@ -749,39 +861,14 @@ bool TrimTool::executeTrim(CadItem *targetItem,
             const MyEllipse piece(e->center, e->majorAxis, e->ratio, eStart + eSpan * t1, eStart + eSpan * t2);
             newItem = factory->createEllipse(piece, curPen);
         } else if (targetEntity->type() == EntityType::Polyline) {
+            // 남는 조각을 bulge(호)까지 그대로 살려 열린 폴리라인으로 만든다
+            //   (예전에는 꼭짓점만 이어 R 호가 모따기 직선으로 바뀌었음)
             const MyPolyline *pline = static_cast<const MyPolyline *>(targetEntity);
-            size_t n =
-                pline->isClosed ? pline->vertices.size() : pline->vertices.size() - 1;
-            double p1 = t1 * n;
-            double p2 = t2 * n;
-
             std::vector<MyVector> newVertices;
-            int idx1 = std::floor(p1 + 0.0001);
-            if (idx1 >= static_cast<int>(n))
-                idx1 = static_cast<int>(n) - 1;
-            double localT1 = p1 - idx1;
-            MyVector v1 = pline->vertices[idx1];
-            MyVector v2 = pline->vertices[(idx1 + 1) % pline->vertices.size()];
-            newVertices.push_back(v1 + (v2 - v1) * localT1);
-
-            for (int k = idx1 + 1; k <= std::floor(p2 - 0.0001); ++k) {
-                newVertices.push_back(pline->vertices[k % pline->vertices.size()]);
-            }
-
-            int idx2 = std::floor(p2 - 0.0001);
-            if (idx2 >= static_cast<int>(n))
-                idx2 = static_cast<int>(n) - 1;
-            double localT2 = p2 - idx2;
-            MyVector v3 = pline->vertices[idx2];
-            MyVector v4 = pline->vertices[(idx2 + 1) % pline->vertices.size()];
-            MyVector vend = v3 + (v4 - v3) * localT2;
-
-            if (newVertices.empty() || newVertices.back().distanceTo(vend) > 0.001) {
-                newVertices.push_back(vend);
-            }
-
+            std::vector<double> newBulges;
+            extractPolyline(pline, t1, t2, newVertices, newBulges);
             if (newVertices.size() >= 2) {
-                newItem = factory->createPolyline(newVertices, false, curPen);
+                newItem = factory->createPolyline(newVertices, false, curPen, newBulges);
             }
         } else if (targetEntity->type() == EntityType::Spline) {
             const MySpline *spline = static_cast<const MySpline *>(targetEntity);
@@ -901,27 +988,9 @@ double TrimTool::getParam(const MyEntity *entity, const MyVector &pt) {
             return 0.0;
         return offset / std::abs(spanAngle);
     } else if (entity->type() == EntityType::Polyline) {
-        const MyPolyline *pline = static_cast<const MyPolyline *>(entity);
-        size_t count =
-            pline->isClosed ? pline->vertices.size() : pline->vertices.size() - 1;
-        if (count == 0)
-            return 0.0;
-
-        for (size_t i = 0; i < count; ++i) {
-            MyVector v1 = pline->vertices[i];
-            MyVector v2 = pline->vertices[(i + 1) % pline->vertices.size()];
-            MyLine seg(v1, v2);
-            MyVector nearest = MyMath::getNearestPointOnSegment(pt, seg);
-            if (nearest.distanceTo(pt) < 1.0) {
-                MyVector ab = seg.end - seg.start;
-                MyVector ap = nearest - seg.start;
-                double lenSq = MyMath::dotProduct(ab, ab);
-                double localT =
-                    (lenSq < 0.001) ? 0.0 : MyMath::dotProduct(ap, ab) / lenSq;
-                return (double(i) + std::max(0.0, std::min(1.0, localT))) /
-                       double(count);
-            }
-        }
+        // 가장 가까운 구간(호 구간은 각도 비율)으로 위치 계산
+        //   (예전에는 직선 기준 + 거리 1.0 안의 첫 구간이라 호 위 점·클릭 점이 틀어졌음)
+        return polylineParam(static_cast<const MyPolyline *>(entity), pt);
     } else if (entity->type() == EntityType::Spline) {
         const MySpline *spline = static_cast<const MySpline *>(entity);
         std::vector<MyVector> pts = MyMath::approximateSpline(*spline);

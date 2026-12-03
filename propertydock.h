@@ -61,6 +61,18 @@ public slots:
     void onDeleteSymbol();
     // [3D 기계용] 판 시작 높이·두께 스핀박스 편집 완료 (엔터·포커스 아웃)
     void onPlateHeightFinished();
+    // [3D 기계용] 판 깊이 맞춤 방식 바꿈 (없음·가운데·앞면·뒷면·앞면에서 거리) / 거리 편집 완료
+    void onPlateAlignChanged(int index);
+    void onPlateAlignDistFinished();
+    // [3D 기계용] 회전체(원기둥 포함) 속성 편집 (2026-12-03)
+    void onRevolveCylFinished();                 // 원기둥 지름·길이·모따기 편집 완료
+    void onRevolveCylComboChanged(int index);    // 원기둥 표시(외형선/단면) · 끼워맞춤 콤보
+    void onRevolveCylFitEdited(const QString &text);
+    void onRevolveFitEdited(const QString &text); // 일반 회전체 원통면 끼워맞춤 (콤보 property "fitKey")
+    void onRevolveMirrorToggled(bool on);
+    // [3D 기계용] 회전체 배치 깊이 (2026-12-03)
+    void onPlacementDepthModeChanged(int index);
+    void onPlacementDepthFinished();
 
 private:
     // [3D 기계용] 선 하나를 골랐고 그 선이 판(단독 돌출)의 경계 스케치나 투상도 선이면
@@ -71,10 +83,22 @@ private:
     // 편집 값을 판 기록에 적용 — 투상도를 다시 만들면 선택·표가 바뀌어 스핀박스가 지워질 수 있으므로
     //   시그널 처리 중이 아니라 이벤트 루프로 돌아온 뒤(QTimer 0) 실행
     void applyPlateHeight();
+    // 깊이 맞춤 편집 값을 기록에 적용 (applyPlateHeight 와 같은 이유로 이벤트 루프로 돌아온 뒤)
+    void applyPlateAlign();
     void updateDisplay();
     void showSymbolProperties(const SymbolInfo &info);
     // [3D 기계용] 축: 마지막으로 클릭한 지점의 구간 + 구간 표
     void showShaftProperties(const SymbolInfo &info, const QString &uuid);
+    // [3D 기계용] 회전체 (2026-12-03): 원기둥이면 지름·길이·모따기·끼워맞춤·표시 편집,
+    //   일반 단면 회전체면 길이·최대 지름(읽기) + 원통면마다 끼워맞춤 · 미러 편집. 배치 수
+    void showRevolveProperties(const SymbolInfo &info, const QString &uuid);
+    // 편집 값 적용 — 다시 그리면 선택·표가 바뀌므로 이벤트 루프로 돌아온 뒤(QTimer 0)
+    void applyRevolveCylinder();
+    void applyRevolveFits();
+    void applyRevolveMirror();
+    // [3D 기계용] 배치 선 하나를 골랐을 때 배치 표 (원본·자리·깊이 기준·값·축 Z·뒤집기·하우징 구멍)
+    void showPlacementProperties(const QString &placementUuid);
+    void applyPlacementDepth();
     static QString formatSymbolType(const QString &type);
     void rebuildSymbol(MyGraphicsScene *scene, const QString &groupId,
                        const SymbolInfo &oldInfo, const SymbolInfo &newInfo);
@@ -129,6 +153,29 @@ private:
     int m_plateTopRow = -1;                     // 윗면 높이(읽기 전용) 줄
     double m_pendingBottom = 0.0;               // 편집 완료 시 값 (적용은 이벤트 루프로 돌아온 뒤)
     double m_pendingThick = 0.0;
+    // 깊이 맞춤 (기준 판이 있을 때만 콤보·거리 칸)
+    QPointer<QComboBox> m_plateAlign;           // 없음 · 가운데 · 앞면 · 뒷면 · 앞면에서 거리
+    QPointer<QDoubleSpinBox> m_plateAlignDist;  // 앞면에서 거리
+    QString m_plateAlignHost;                   // 기준 판 UUID
+    int m_pendingAlignIndex = 0;
+    double m_pendingAlignDist = 0.0;
+
+    // [3D 기계용] 회전체 표 (2026-12-03)
+    QString m_revUuid;                          // 표에 띄운 회전체
+    QPointer<MyGraphicsScene> m_revScene;
+    QPointer<QDoubleSpinBox> m_revD, m_revL, m_revC;   // 원기둥 지름·길이·모따기
+    QPointer<QComboBox> m_revFit;               // 원기둥 바깥 면 끼워맞춤
+    QPointer<QComboBox> m_revView;              // 원기둥 표시: 0 외형선 / 1 단면
+    QList<QPointer<QComboBox>> m_revFitBoxes;   // 일반 회전체 원통면 끼워맞춤 (property "fitKey")
+    bool m_revPendingMirror = false;
+    bool m_revApplyQueued = false;              // 적용 예약 중 (같은 편집이 여러 번 오지 않게)
+
+    // [3D 기계용] 배치 표 (2026-12-03)
+    QString m_plcUuid;
+    QPointer<MyGraphicsScene> m_plcScene;
+    QPointer<QComboBox> m_plcMode;              // 가운데 · 앞면 · 뒷면 · 절대
+    QPointer<QDoubleSpinBox> m_plcVal;
+    bool m_plcApplyQueued = false;
 };
 
 #endif // PROPERTYDOCK_H

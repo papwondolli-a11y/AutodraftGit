@@ -2,6 +2,11 @@
 #include "extrudefeature.h"
 #include "mechpartdata.h"
 #include "shaftpick.h"
+#include "cylinderpart.h"
+#include "mechmodel3d.h"
+#include "partplacement.h"
+#include "projectionview.h"
+#include "revolveprofile.h"
 #include "cadcommands.h"
 #include "boxtextutil.h"
 #include "textitem.h"
@@ -174,6 +179,16 @@ void PropertyDock::updateDisplay() {
 
     // ── [3D 기계용] 축 하나만 선택 → 클릭한 지점 구간 + 구간 표 ─────────────────
     if (m_selectedItems.size() == 1) {
+        // 회전체 배치 선 → 배치 표 (깊이 Z 편집, 2026-12-03)
+        {
+            const QString pid = PartPlacement::placementOfItem(first);
+            MyGraphicsScene *ps = dynamic_cast<MyGraphicsScene *>(first->scene());
+            if (!pid.isEmpty() && ps && PartPlacement::isRevolvePlacement(ps, pid)) {
+                showPlacementProperties(pid);
+                m_isUpdating = false;
+                return;
+            }
+        }
         const QString partId = first->data(MECH_DATA_PART_ID).toString();
         MyGraphicsScene *scene = dynamic_cast<MyGraphicsScene *>(first->scene());
         if (!partId.isEmpty() && scene && scene->symbolRegistry()->hasSymbol(partId) &&
@@ -181,6 +196,22 @@ void PropertyDock::updateDisplay() {
             showShaftProperties(scene->symbolRegistry()->symbolInfo(partId), partId);
             m_isUpdating = false;
             return;
+        }
+        // [3D 기계용] 회전체 (원기둥 포함) — 태그된 선·해칭 하나를 고르면 회전체 속성 표 (2026-12-03)
+        if (!partId.isEmpty() && scene && scene->symbolRegistry()->hasSymbol(partId) &&
+            scene->symbolRegistry()->symbolInfo(partId).type == QLatin1String("MechRevolve")) {
+            showRevolveProperties(scene->symbolRegistry()->symbolInfo(partId), partId);
+            m_isUpdating = false;
+            return;
+        }
+        // 영역 방식 회전체: 경계 선에는 부품 표시가 없으므로 모양으로 찾음 (그 공간 경계 위의 선이면 그 회전체)
+        if (partId.isEmpty() && scene) {
+            const QString areaPart = RevolveProfile::areaPartOfItem(scene, first);
+            if (!areaPart.isEmpty()) {
+                showRevolveProperties(scene->symbolRegistry()->symbolInfo(areaPart), areaPart);
+                m_isUpdating = false;
+                return;
+            }
         }
     }
 
@@ -2267,6 +2298,9 @@ void PropertyDock::showPlateSection()
     m_plateBottom = nullptr;
     m_plateThick = nullptr;
     m_plateTopRow = -1;
+    m_plateAlign = nullptr;
+    m_plateAlignDist = nullptr;
+    m_plateAlignHost.clear();
     if (m_selectedItems.size() != 1 || m_extTable2->rowCount() > 0)
         return;                                         // 여러 개 선택 · 구멍 3번째 표 사용 중
     MyGraphicsScene *scene = dynamic_cast<MyGraphicsScene *>(m_selectedItems.first()->scene());
@@ -2285,8 +2319,11 @@ void PropertyDock::showPlateSection()
                                                    QStringLiteral("Views")).toString().toUtf8())
                            .array()
                            .size();
+    // 깊이 맞춤 (기준 판에 대한 관계) — 있으면 방식 콤보 + 거리 칸, 없으면 안내 한 줄
+    ExtrudeFeature::DepthAlign align;
+    const bool aligned = ExtrudeFeature::depthAlign(scene, uuid, align);
     m_extTable2->clearSpans();
-    m_extTable2->setRowCount(6);
+    m_extTable2->setRowCount(aligned ? 8 : 7);
     m_extTable2->setVisible(true);
 
     // 0: 머리 줄 (판 이름)
@@ -2319,17 +2356,59 @@ void PropertyDock::showPlateSection()
     m_plateBottom = boxes[0];
     m_plateThick = boxes[1];
 
-    // 3: 윗면 높이 (읽기 전용) · 4·5: 정보
-    m_plateTopRow = 3;
+    // 3: 깊이 맞춤 (+ 4: 앞면에서 거리)
+    int row = 3;
+    {
+        const QString hostName = aligned ? scene->symbolRegistry()->symbolInfo(align.host).name : QString();
+        QTableWidgetItem *lab = new QTableWidgetItem(aligned ? tr("깊이 맞춤 ('%1')").arg(hostName) : tr("깊이 맞춤"));
+        lab->setFlags(lab->flags() & ~Qt::ItemIsEditable);
+        m_extTable2->setItem(row, 0, lab);
+        if (aligned) {
+            m_plateAlignHost = align.host;
+            QComboBox *cb = new QComboBox(m_extTable2);
+            cb->addItems({tr("없음 (지금 높이로 고정)"), tr("가운데 맞춤"), tr("앞면 맞춤"), tr("뒷면 맞춤"), tr("앞면에서 거리")});
+            const int idx = align.mode == QLatin1String("front") ? 2
+                            : align.mode == QLatin1String("back") ? 3
+                            : align.mode == QLatin1String("offset") ? 4 : 1;
+            cb->setCurrentIndex(idx);
+            connect(cb, &QComboBox::currentIndexChanged, this, &PropertyDock::onPlateAlignChanged);
+            m_extTable2->setCellWidget(row, 1, cb);
+            m_plateAlign = cb;
+            ++row;
+            QTableWidgetItem *dl = new QTableWidgetItem(tr("앞면에서 거리 (mm)"));
+            dl->setFlags(dl->flags() & ~Qt::ItemIsEditable);
+            m_extTable2->setItem(row, 0, dl);
+            QDoubleSpinBox *ds = new QDoubleSpinBox(m_extTable2);
+            ds->setDecimals(2);
+            ds->setRange(-10000.0, 10000.0);
+            ds->setKeyboardTracking(false);
+            ds->setValue(align.dist);
+            ds->setEnabled(idx == 4);
+            connect(ds, &QDoubleSpinBox::editingFinished, this, &PropertyDock::onPlateAlignDistFinished);
+            m_extTable2->setCellWidget(row, 1, ds);
+            m_plateAlignDist = ds;
+            // 맞춤 중에는 시작 높이를 맞춤이 정함 → 직접 입력 막음
+            m_plateBottom->setEnabled(false);
+            m_plateBottom->setToolTip(tr("깊이 맞춤 중 — 맞춤을 '없음'으로 바꾸면 직접 입력할 수 있습니다."));
+        } else {
+            QTableWidgetItem *val = new QTableWidgetItem(tr("없음 (돌출 때 기준 판 클릭으로 지정)"));
+            val->setFlags(val->flags() & ~Qt::ItemIsEditable);
+            m_extTable2->setItem(row, 1, val);
+        }
+        ++row;
+    }
+
+    // 윗면 높이 (읽기 전용) · 정보
+    m_plateTopRow = row;
     const QString infoLabels[3] = {tr("윗면 높이 (mm)"), tr("붙은 돌기·파내기"), tr("투상도")};
     const QString infoValues[3] = {QString(), tr("%1개").arg(nAttached), tr("%1개").arg(nViews)};
     for (int k = 0; k < 3; ++k) {
         QTableWidgetItem *lab = new QTableWidgetItem(infoLabels[k]);
         lab->setFlags(lab->flags() & ~Qt::ItemIsEditable);
-        m_extTable2->setItem(3 + k, 0, lab);
+        m_extTable2->setItem(row + k, 0, lab);
         QTableWidgetItem *val = new QTableWidgetItem(infoValues[k]);
         val->setFlags(val->flags() & ~Qt::ItemIsEditable);
-        m_extTable2->setItem(3 + k, 1, val);
+        m_extTable2->setItem(row + k, 1, val);
     }
     m_isUpdating = false;
     refreshPlateValues();
@@ -2392,6 +2471,83 @@ void PropertyDock::applyPlateHeight()
                 .arg(bottom + thick, 0, 'f', 2)
                 .arg(thick, 0, 'f', 2),
             CommandDock::Info);
+}
+
+void PropertyDock::onPlateAlignChanged(int index)
+{
+    if (m_isUpdating || m_plateUuid.isEmpty() || !m_plateScene)
+        return;
+    m_pendingAlignIndex = index;
+    m_pendingAlignDist = m_plateAlignDist ? m_plateAlignDist->value() : 0.0;
+    QTimer::singleShot(0, this, &PropertyDock::applyPlateAlign);
+}
+
+void PropertyDock::onPlateAlignDistFinished()
+{
+    if (m_isUpdating || m_plateUuid.isEmpty() || !m_plateScene || !m_plateAlign || !m_plateAlignDist)
+        return;
+    if (m_plateAlign->currentIndex() != 4)
+        return;
+    m_pendingAlignIndex = 4;
+    m_pendingAlignDist = m_plateAlignDist->value();
+    QTimer::singleShot(0, this, &PropertyDock::applyPlateAlign);
+}
+
+void PropertyDock::applyPlateAlign()
+{
+    if (m_plateUuid.isEmpty() || !m_plateScene)
+        return;
+    ExtrudeFeature::DepthAlign cur;
+    const bool aligned = ExtrudeFeature::depthAlign(m_plateScene, m_plateUuid, cur);
+    if (!aligned)
+        return;
+    static const char *const modes[5] = {"", "center", "front", "back", "offset"};
+    ExtrudeFeature::DepthAlign a;
+    if (m_pendingAlignIndex > 0 && m_pendingAlignIndex < 5) {
+        a.host = cur.host;
+        a.mode = QString::fromLatin1(modes[m_pendingAlignIndex]);
+        a.dist = m_pendingAlignDist;
+        // 엔터 뒤 포커스 아웃으로 한 번 더 불려도 같으면 아무것도 안 함
+        if (a.mode == cur.mode && std::fabs(a.dist - cur.dist) < 1e-9)
+            return;
+    }
+    const QString uuid = m_plateUuid;
+    MyGraphicsScene *scene = m_plateScene;
+    QString err;
+    if (!ExtrudeFeature::setDepthAlign(m_appContext, scene, uuid, a, &err)) {
+        QMessageBox::warning(this, tr("깊이 맞춤"), err);
+        return;
+    }
+    ExtrudeInfo ei;
+    if (m_appContext && m_appContext->commandDock() && ExtrudeFeature::resolve(scene, uuid, ei))
+        m_appContext->commandDock()->logMessage(
+            a.host.isEmpty()
+                ? tr("판 '%1' 깊이 맞춤 해제 — 높이 %2 ~ %3 로 고정.").arg(ei.name).arg(ei.x0, 0, 'f', 2).arg(ei.x1, 0, 'f', 2)
+                : tr("판 '%1' 깊이: %2 → %3 ~ %4. 3D 는 부품 3D 보기 [새로고침].")
+                      .arg(ei.name, ExtrudeFeature::alignModeLabel(a.mode, a.dist))
+                      .arg(ei.x0, 0, 'f', 2)
+                      .arg(ei.x1, 0, 'f', 2),
+            CommandDock::Info);
+    // 표는 그 자리에서 고침 (투상도를 다시 만들어 고른 선이 지워졌을 수 있어 표를 새로 짓지 않음)
+    if (m_plateUuid != uuid)
+        return;
+    const bool old = m_isUpdating;
+    m_isUpdating = true;
+    if (a.host.isEmpty()) {
+        // 해제: 시작 높이 직접 입력 가능, 맞춤 칸은 잠금
+        if (m_plateBottom) {
+            m_plateBottom->setEnabled(true);
+            m_plateBottom->setToolTip(QString());
+        }
+        if (m_plateAlign)
+            m_plateAlign->setEnabled(false);
+        if (m_plateAlignDist)
+            m_plateAlignDist->setEnabled(false);
+    } else if (m_plateAlignDist) {
+        m_plateAlignDist->setEnabled(a.mode == QLatin1String("offset"));
+    }
+    m_isUpdating = old;
+    refreshPlateValues();
 }
 
 void PropertyDock::showShaftProperties(const SymbolInfo &info, const QString &uuid)
@@ -2457,5 +2613,417 @@ void PropertyDock::showShaftProperties(const SymbolInfo &info, const QString &uu
             value->setForeground(QColor(12, 68, 124));
         }
         m_topTable->setItem(i, 1, value);
+    }
+}
+
+// ── [3D 기계용] 회전체 (원기둥 포함, 2026-12-03) ───────────────────────────────
+namespace {
+// 표 한 줄: 이름 칸 (편집 불가)
+QTableWidgetItem *revLabel(const QString &text, bool header = false)
+{
+    QTableWidgetItem *it = new QTableWidgetItem(text);
+    it->setFlags(it->flags() & ~Qt::ItemIsEditable);
+    if (header) {
+        QFont f = it->font();
+        f.setBold(true);
+        it->setFont(f);
+        it->setTextAlignment(Qt::AlignCenter);
+    }
+    return it;
+}
+// 끼워맞춤 후보 (축 = 소문자, 구멍 = 대문자)
+QStringList fitChoices(bool hole)
+{
+    if (hole)
+        return {QString(), QStringLiteral("H6"), QStringLiteral("H7"), QStringLiteral("H8"), QStringLiteral("G7"),
+                QStringLiteral("JS7"), QStringLiteral("K7"), QStringLiteral("M7"), QStringLiteral("N7"), QStringLiteral("P7")};
+    return {QString(), QStringLiteral("h6"), QStringLiteral("h7"), QStringLiteral("g6"), QStringLiteral("f7"),
+            QStringLiteral("js6"), QStringLiteral("k6"), QStringLiteral("m6"), QStringLiteral("n6"), QStringLiteral("p6")};
+}
+} // namespace
+
+void PropertyDock::showRevolveProperties(const SymbolInfo &info, const QString &uuid)
+{
+    m_bottomTable->setVisible(false);
+    m_extTable->setVisible(false);
+    m_extTable2->setVisible(false);
+    if (m_deleteSymbolBtn)
+        m_deleteSymbolBtn->setVisible(false);
+    MyGraphicsScene *scene = dynamic_cast<MyGraphicsScene *>(m_selectedItems.first()->scene());
+    if (!scene)
+        return;
+    m_revUuid = uuid;
+    m_revScene = scene;
+    m_revFitBoxes.clear();
+    const bool cyl = CylinderPart::isCylinder(scene, uuid);
+    // 배치 수
+    int nPlaced = 0;
+    const QStringList pls = PartPlacement::placements(scene);
+    for (int i = 0; i < pls.size(); ++i)
+        if (scene->symbolRegistry()->symbolInfo(pls.at(i)).props.value(QStringLiteral("Source")).toString() == uuid)
+            ++nPlaced;
+
+    m_topTable->clearSpans();
+    if (cyl) {
+        const CylinderParams p = CylinderPart::paramsOf(scene, uuid);
+        m_topTable->setRowCount(9);
+        m_topTable->setItem(0, 0, revLabel(tr("원기둥 '%1'").arg(info.name), true));
+        m_topTable->setSpan(0, 0, 1, 2);
+        m_topTable->setItem(1, 0, revLabel(tr("유형")));
+        m_topTable->setItem(1, 1, revLabel(tr("원기둥 (단면 회전체)")));
+        const QString labels[3] = {tr("지름 Ø (mm)"), tr("길이 L (mm)"), tr("양 끝 모따기 C")};
+        const double vals[3] = {p.d, p.l, p.c};
+        QDoubleSpinBox *boxes[3];
+        for (int k = 0; k < 3; ++k) {
+            m_topTable->setItem(2 + k, 0, revLabel(labels[k]));
+            QDoubleSpinBox *sb = new QDoubleSpinBox(m_topTable);
+            sb->setDecimals(2);
+            sb->setRange(k == 2 ? 0.0 : 0.01, 100000.0);
+            sb->setValue(vals[k]);
+            sb->setKeyboardTracking(false);
+            connect(sb, &QDoubleSpinBox::editingFinished, this, &PropertyDock::onRevolveCylFinished);
+            m_topTable->setCellWidget(2 + k, 1, sb);
+            boxes[k] = sb;
+        }
+        m_revD = boxes[0];
+        m_revL = boxes[1];
+        m_revC = boxes[2];
+        m_topTable->setItem(5, 0, revLabel(tr("끼워맞춤 (바깥 Ø%1)").arg(p.d)));
+        QComboBox *fit = new QComboBox(m_topTable);
+        fit->setEditable(true);
+        fit->addItems(fitChoices(false));
+        fit->setCurrentText(p.fit);
+        connect(fit, &QComboBox::currentTextChanged, this, &PropertyDock::onRevolveCylFitEdited);
+        m_topTable->setCellWidget(5, 1, fit);
+        m_revFit = fit;
+        m_topTable->setItem(6, 0, revLabel(tr("표시")));
+        QComboBox *view = new QComboBox(m_topTable);
+        view->addItems({tr("외형선"), tr("단면(해칭)")});
+        view->setCurrentIndex(p.section ? 1 : 0);
+        connect(view, &QComboBox::currentIndexChanged, this, &PropertyDock::onRevolveCylComboChanged);
+        m_topTable->setCellWidget(6, 1, view);
+        m_revView = view;
+        m_topTable->setItem(7, 0, revLabel(tr("방향")));
+        m_topTable->setItem(7, 1, revLabel(p.vertical ? tr("세로") : tr("가로")));
+        m_topTable->setItem(8, 0, revLabel(tr("배치")));
+        m_topTable->setItem(8, 1, revLabel(nPlaced > 0 ? tr("%1개 (하우징 구멍 Ø%2 H7)").arg(nPlaced).arg(p.d) : tr("없음")));
+        return;
+    }
+    // 일반 단면 회전체: 모양은 도면 선이 정함 → 길이·최대 지름은 읽기, 원통면 끼워맞춤 · 미러만 편집
+    QList<RevolveLoop> loops;
+    QPointF a0;
+    double ang = 0.0;
+    QString nm;
+    double x0 = 0.0, x1 = 0.0, rMax = 0.0;
+    QList<RevolveCylinder> cyls;
+    if (MechModel3D::revolveSection(scene, uuid, loops, a0, ang, nm)) {
+        bool first = true;
+        for (int i = 0; i < loops.size(); ++i)
+            for (int k = 0; k < loops.at(i).pts.size(); ++k) {
+                const QPointF q = loops.at(i).pts.at(k);
+                x0 = first ? q.x() : std::min(x0, q.x());
+                x1 = first ? q.x() : std::max(x1, q.x());
+                rMax = std::max(rMax, std::fabs(q.y()));
+                first = false;
+            }
+        cyls = RevolveProfile::mergedByKey(RevolveProfile::cylinders(loops));
+    }
+    const QMap<QString, QString> fits = RevolveProfile::fitsFromJson(info.props.value(QStringLiteral("Fits")).toString());
+    const bool area = info.props.value(QStringLiteral("Source")).toString() == QLatin1String("area");
+    m_topTable->setRowCount(6 + cyls.size() + 2);
+    int row = 0;
+    m_topTable->setItem(row, 0, revLabel(tr("단면 회전체 '%1'").arg(info.name), true));
+    m_topTable->setSpan(row, 0, 1, 2);
+    ++row;
+    m_topTable->setItem(row, 0, revLabel(tr("유형")));
+    m_topTable->setItem(row, 1, revLabel(area ? tr("단면 회전체 (영역 방식)") : tr("단면 회전체 (해칭 방식)")));
+    ++row;
+    m_topTable->setItem(row, 0, revLabel(tr("길이 (축 방향)")));
+    m_topTable->setItem(row, 1, revLabel(QString::number(x1 - x0, 'f', 2)));
+    ++row;
+    m_topTable->setItem(row, 0, revLabel(tr("최대 지름")));
+    m_topTable->setItem(row, 1, revLabel(QStringLiteral("Ø") + QString::number(rMax * 2.0, 'f', 2)));
+    ++row;
+    m_topTable->setItem(row, 0, revLabel(tr("원통면 · 끼워맞춤"), true));
+    m_topTable->setSpan(row, 0, 1, 2);
+    ++row;
+    for (int i = 0; i < cyls.size(); ++i) {
+        const RevolveCylinder &c = cyls.at(i);
+        m_topTable->setItem(row, 0, revLabel((c.hole ? tr("구멍 Ø%1 (길이 %2)") : tr("바깥 Ø%1 (길이 %2)"))
+                                                 .arg(c.diameter, 0, 'g', 6)
+                                                 .arg(c.x1 - c.x0, 0, 'g', 6)));
+        QComboBox *cb = new QComboBox(m_topTable);
+        cb->setEditable(true);
+        cb->addItems(fitChoices(c.hole));
+        cb->setCurrentText(fits.value(c.key()));
+        cb->setProperty("fitKey", c.key());
+        connect(cb, &QComboBox::currentTextChanged, this, &PropertyDock::onRevolveFitEdited);
+        m_topTable->setCellWidget(row, 1, cb);
+        m_revFitBoxes << cb;
+        ++row;
+    }
+    m_topTable->setItem(row, 0, revLabel(tr("반대쪽 대칭(미러)")));
+    QCheckBox *mir = new QCheckBox(m_topTable);
+    mir->setChecked(info.props.value(QStringLiteral("Mirror")).toBool());
+    connect(mir, &QCheckBox::toggled, this, &PropertyDock::onRevolveMirrorToggled);
+    m_topTable->setCellWidget(row, 1, mir);
+    ++row;
+    m_topTable->setItem(row, 0, revLabel(tr("배치")));
+    m_topTable->setItem(row, 1, revLabel(nPlaced > 0 ? tr("%1개").arg(nPlaced) : tr("없음")));
+    ++row;
+    m_topTable->setRowCount(row);
+}
+
+void PropertyDock::onRevolveCylFinished()
+{
+    if (m_isUpdating || m_revApplyQueued)
+        return;
+    m_revApplyQueued = true;
+    QTimer::singleShot(0, this, &PropertyDock::applyRevolveCylinder);
+}
+
+void PropertyDock::onRevolveCylComboChanged(int index)
+{
+    Q_UNUSED(index);
+    onRevolveCylFinished();
+}
+
+void PropertyDock::onRevolveCylFitEdited(const QString &text)
+{
+    Q_UNUSED(text);
+    onRevolveCylFinished();
+}
+
+void PropertyDock::applyRevolveCylinder()
+{
+    m_revApplyQueued = false;
+    if (!m_revScene || m_revUuid.isEmpty() || !m_revD || !m_revL || !m_revC || !CylinderPart::isCylinder(m_revScene, m_revUuid))
+        return;
+    CylinderParams p = CylinderPart::paramsOf(m_revScene, m_revUuid);
+    CylinderParams n = p;
+    n.d = m_revD->value();
+    n.l = m_revL->value();
+    n.c = m_revC->value();
+    if (m_revFit)
+        n.fit = m_revFit->currentText().trimmed();
+    if (m_revView)
+        n.section = m_revView->currentIndex() == 1;
+    if (std::fabs(n.d - p.d) < 1e-9 && std::fabs(n.l - p.l) < 1e-9 && std::fabs(n.c - p.c) < 1e-9 && n.fit == p.fit &&
+        n.section == p.section)
+        return;                                         // 바뀐 것 없음
+    QString err;
+    if (!CylinderPart::update(m_appContext, m_revScene, m_revUuid, n, &err)) {
+        QMessageBox::warning(this, tr("원기둥"), err);
+        m_isUpdating = true;                            // 칸을 원래 값으로
+        if (m_revD) m_revD->setValue(p.d);
+        if (m_revL) m_revL->setValue(p.l);
+        if (m_revC) m_revC->setValue(p.c);
+        m_isUpdating = false;
+    }
+}
+
+void PropertyDock::onRevolveFitEdited(const QString &text)
+{
+    Q_UNUSED(text);
+    if (m_isUpdating || m_revApplyQueued)
+        return;
+    m_revApplyQueued = true;
+    QTimer::singleShot(0, this, &PropertyDock::applyRevolveFits);
+}
+
+void PropertyDock::applyRevolveFits()
+{
+    m_revApplyQueued = false;
+    if (!m_revScene || m_revUuid.isEmpty() || !m_revScene->symbolRegistry()->hasSymbol(m_revUuid))
+        return;
+    SceneSymbolRegistry *reg = m_revScene->symbolRegistry();
+    const SymbolInfo oldInfo = reg->symbolInfo(m_revUuid);
+    QMap<QString, QString> fits = RevolveProfile::fitsFromJson(oldInfo.props.value(QStringLiteral("Fits")).toString());
+    for (int i = 0; i < m_revFitBoxes.size(); ++i) {
+        QComboBox *cb = m_revFitBoxes.at(i);
+        if (!cb)
+            continue;
+        const QString key = cb->property("fitKey").toString();
+        const QString v = cb->currentText().trimmed();
+        if (v.isEmpty())
+            fits.remove(key);
+        else
+            fits.insert(key, v);
+    }
+    const QString js = RevolveProfile::fitsToJson(fits);
+    if (js == oldInfo.props.value(QStringLiteral("Fits")).toString())
+        return;
+    SymbolInfo info = oldInfo;
+    info.props[QStringLiteral("Fits")] = js;
+    if (m_appContext && m_appContext->undoStack())
+        m_appContext->undoStack()->push(new UpdateRegistryCommand(reg, m_revUuid, oldInfo, info));
+    else
+        reg->registerSymbol(m_revUuid, info);
+}
+
+void PropertyDock::onRevolveMirrorToggled(bool on)
+{
+    if (m_isUpdating)
+        return;
+    m_revPendingMirror = on;
+    QTimer::singleShot(0, this, &PropertyDock::applyRevolveMirror);
+}
+
+void PropertyDock::applyRevolveMirror()
+{
+    if (!m_revScene || m_revUuid.isEmpty() || !m_revScene->symbolRegistry()->hasSymbol(m_revUuid))
+        return;
+    QUndoStack *undo = m_appContext ? m_appContext->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(tr("회전체 미러"));
+    ProjectionView::setMirror(m_appContext, m_revScene, m_revUuid, m_revPendingMirror);
+    if (undo)
+        undo->endMacro();
+}
+
+// ── [3D 기계용] 회전체 배치 (깊이 Z, 2026-12-03) ───────────────────────────────
+void PropertyDock::showPlacementProperties(const QString &placementUuid)
+{
+    m_bottomTable->setVisible(false);
+    m_extTable->setVisible(false);
+    m_extTable2->setVisible(false);
+    if (m_deleteSymbolBtn)
+        m_deleteSymbolBtn->setVisible(false);
+    MyGraphicsScene *scene = dynamic_cast<MyGraphicsScene *>(m_selectedItems.first()->scene());
+    if (!scene)
+        return;
+    m_plcUuid = placementUuid;
+    m_plcScene = scene;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const SymbolInfo info = reg->symbolInfo(placementUuid);
+    const QString src = info.props.value(QStringLiteral("Source")).toString();
+    const PartPlacement::DepthSpec d = PartPlacement::depthOf(scene, placementUuid);
+    const QString mount = info.props.value(QStringLiteral("Mount")).toString();
+    const bool mounted = !mount.isEmpty() && reg->hasSymbol(mount);
+    // 이 배치가 만든 하우징 구멍 (축선 깊이 = 이 배치의 Z)
+    const double z = PartPlacement::placementZ(scene, placementUuid);
+    const double oy = info.props.value(QStringLiteral("oy")).toDouble();
+    QStringList holeTexts;
+    const QMap<QString, SymbolInfo> &all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude"))
+            continue;
+        const QList<PlateHole> phs = PartPlacement::housingHoles(scene, it.key());
+        for (int i = 0; i < phs.size(); ++i)
+            if (std::fabs(phs.at(i).entry.y() - oy) < 1e-3 && std::fabs(phs.at(i).entry.z() - z) < 1e-3) {
+                QString t = QStringLiteral("Ø") + QString::number(phs.at(i).hole.diameter, 'g', 6);
+                if (!phs.at(i).hole.toleranceClass.isEmpty())
+                    t += QLatin1Char(' ') + phs.at(i).hole.toleranceClass;
+                holeTexts << t + QStringLiteral(" · ") + it.value().name;
+            }
+    }
+    m_topTable->clearSpans();
+    m_topTable->setRowCount(9);
+    int row = 0;
+    QTableWidgetItem *head = new QTableWidgetItem(tr("배치 '%1'").arg(info.name));
+    head->setFlags(head->flags() & ~Qt::ItemIsEditable);
+    QFont hf = head->font();
+    hf.setBold(true);
+    head->setFont(hf);
+    head->setTextAlignment(Qt::AlignCenter);
+    m_topTable->setItem(row, 0, head);
+    m_topTable->setSpan(row, 0, 1, 2);
+    ++row;
+    const QString labels[2] = {tr("원본"), tr("놓은 자리 X, Y")};
+    const QString values[2] = {reg->symbolInfo(src).name,
+                               QStringLiteral("%1, %2")
+                                   .arg(info.props.value(QStringLiteral("ox")).toDouble(), 0, 'f', 2)
+                                   .arg(oy, 0, 'f', 2)};
+    for (int k = 0; k < 2; ++k) {
+        QTableWidgetItem *l = new QTableWidgetItem(labels[k]);
+        l->setFlags(l->flags() & ~Qt::ItemIsEditable);
+        m_topTable->setItem(row, 0, l);
+        QTableWidgetItem *v = new QTableWidgetItem(values[k]);
+        v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+        m_topTable->setItem(row, 1, v);
+        ++row;
+    }
+    // 깊이 기준 (콤보) · 값 (스핀) — 축에 끼운 베어링·커버는 축을 따르므로 막음
+    QTableWidgetItem *ml = new QTableWidgetItem(tr("깊이 기준"));
+    ml->setFlags(ml->flags() & ~Qt::ItemIsEditable);
+    m_topTable->setItem(row, 0, ml);
+    QComboBox *cb = new QComboBox(m_topTable);
+    cb->addItems({tr("하우징 가운데"), tr("하우징 앞면"), tr("하우징 뒷면"), tr("절대 Z")});
+    cb->setCurrentIndex(d.mode == QLatin1String("front") ? 1 : d.mode == QLatin1String("back") ? 2
+                                                           : d.mode == QLatin1String("abs")    ? 3
+                                                                                               : 0);
+    cb->setEnabled(!mounted);
+    connect(cb, &QComboBox::currentIndexChanged, this, &PropertyDock::onPlacementDepthModeChanged);
+    m_topTable->setCellWidget(row, 1, cb);
+    m_plcMode = cb;
+    ++row;
+    QTableWidgetItem *vl = new QTableWidgetItem(tr("깊이 값 (mm)"));
+    vl->setFlags(vl->flags() & ~Qt::ItemIsEditable);
+    m_topTable->setItem(row, 0, vl);
+    QDoubleSpinBox *sb = new QDoubleSpinBox(m_topTable);
+    sb->setDecimals(2);
+    sb->setRange(-100000.0, 100000.0);
+    sb->setValue(d.value);
+    sb->setKeyboardTracking(false);
+    sb->setEnabled(!mounted);
+    connect(sb, &QDoubleSpinBox::editingFinished, this, &PropertyDock::onPlacementDepthFinished);
+    m_topTable->setCellWidget(row, 1, sb);
+    m_plcVal = sb;
+    ++row;
+    const QString host = PartPlacement::depthHostName(scene, placementUuid);
+    const QString infoLabels[4] = {tr("→ 축선 Z"), tr("기준 하우징"), tr("뒤집기"), tr("하우징 구멍")};
+    const QString infoValues[4] = {
+        QString::number(z, 'f', 2) + (mounted ? tr(" (축 '%1' 을 따름)").arg(reg->symbolInfo(mount).name) : QString()),
+        host.isEmpty() ? tr("없음 (값 = Z)") : host,
+        info.props.value(QStringLiteral("Flip")).toBool() ? tr("예") : tr("아니오"),
+        holeTexts.isEmpty() ? tr("없음") : holeTexts.join(QStringLiteral(", "))};
+    for (int k = 0; k < 4; ++k) {
+        QTableWidgetItem *l = new QTableWidgetItem(infoLabels[k]);
+        l->setFlags(l->flags() & ~Qt::ItemIsEditable);
+        m_topTable->setItem(row, 0, l);
+        QTableWidgetItem *v = new QTableWidgetItem(infoValues[k]);
+        v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+        v->setToolTip(infoValues[k]);
+        m_topTable->setItem(row, 1, v);
+        ++row;
+    }
+    m_topTable->setRowCount(row);
+}
+
+void PropertyDock::onPlacementDepthModeChanged(int index)
+{
+    Q_UNUSED(index);
+    onPlacementDepthFinished();
+}
+
+void PropertyDock::onPlacementDepthFinished()
+{
+    if (m_isUpdating || m_plcApplyQueued)
+        return;
+    m_plcApplyQueued = true;
+    QTimer::singleShot(0, this, &PropertyDock::applyPlacementDepth);
+}
+
+void PropertyDock::applyPlacementDepth()
+{
+    m_plcApplyQueued = false;
+    if (!m_plcScene || m_plcUuid.isEmpty() || !m_plcMode || !m_plcVal)
+        return;
+    PartPlacement::DepthSpec d;
+    const int idx = m_plcMode->currentIndex();
+    d.mode = idx == 1 ? QStringLiteral("front") : idx == 2 ? QStringLiteral("back") : idx == 3 ? QStringLiteral("abs")
+                                                                                               : QStringLiteral("mid");
+    d.value = m_plcVal->value();
+    const PartPlacement::DepthSpec old = PartPlacement::depthOf(m_plcScene, m_plcUuid);
+    if (old.mode == d.mode && std::fabs(old.value - d.value) < 1e-9)
+        return;
+    const QString uuid = m_plcUuid;
+    QPointer<MyGraphicsScene> scene = m_plcScene;
+    PartPlacement::setDepth(m_appContext, scene, uuid, d);
+    // 표를 새 값으로 (축선 Z · 하우징 구멍)
+    if (scene && !m_selectedItems.isEmpty() && PartPlacement::placementOfItem(m_selectedItems.first()) == uuid) {
+        m_isUpdating = true;
+        showPlacementProperties(uuid);
+        m_isUpdating = false;
     }
 }

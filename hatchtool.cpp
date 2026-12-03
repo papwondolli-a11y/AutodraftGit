@@ -57,9 +57,11 @@ void HatchTool::activate(MyGraphicsScene *scene) {
 
     if (ctx && ctx->layerManager()) {
         QStringList layerNames;
+        QList<QColor> layerColors;   // 콤보 색 아이콘용 (이름과 같은 순서)
         QList<Layer> layers = ctx->layerManager()->getAllLayers();
         for (int i = 0; i < layers.size(); ++i) {
             layerNames << layers[i].name();
+            layerColors << layers[i].color();
         }
         
         // 사용자가 마지막으로 선택한 해치 레이어가 있다면 그것을 우선, 없으면 현재 레이어
@@ -69,7 +71,7 @@ void HatchTool::activate(MyGraphicsScene *scene) {
                 defaultLayer = curr->name();
             }
         }
-        dialog.initLayers(layerNames, defaultLayer);
+        dialog.initLayers(layerNames, defaultLayer, layerColors);
     }
 
     if (dialog.exec() == QDialog::Accepted) {

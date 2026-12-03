@@ -99,16 +99,42 @@ for m in bpy.data.materials:
 #   (나사산이 무거우면 부품의 "나사커터" 수정자 표시를 끄면 원래 원통으로 돌아간다)
 # 돌출 합치기: "<부품>_합침N" → <부품> 에 더하기(UNION). 파내기 "<부품>_파내기N" → 빼기. 도구 객체는 숨김
 import re
-_TOOL_RE = re.compile(r"^(.*)_(키홈커터\d*|구멍커터\d*|나사커터\d*|합침\d*|파내기\d*)$")
+_TOOL_RE = re.compile(r"^(.*)_(키홈커터\d*|구멍커터\d*|나사커터\d*|합침\d*|덧붙임\d*|파내기\d*)$")
 def _cut_suffix(name):
     m = _TOOL_RE.match(name)
     return ("_" + m.group(2)) if m else None
-for c in [o for o in meshes if _cut_suffix(o.name)]:
+# 수정자 순서: 합치기(UNION) 먼저, 빼기(DIFFERENCE) 나중 — 합친 덩어리 전체에서 파내야 함
+#   (예전엔 OBJ 순서대로라 "판-1_파내기1" 이 "판-1_합침1" 보다 먼저 붙어, 판만 파이고 합친 블록은 안 파였음)
+# 덧붙임(모서리 R 살 붙이기 "<부품>_덧붙임N")은 빼기가 끝난 뒤 맨 나중에 더한다 — 세로 R 커터가 R 조각을 다시 깎지 않게
+def _tool_order(o):
+    suf = _cut_suffix(o.name)
+    return (0 if suf.startswith("_합침") else (2 if suf.startswith("_덧붙임") else 1), o.name)
+# 덧붙임 조각들은 부품마다 컬렉션 하나로 묶어 수정자 한 개로 더한다 — 조각마다 따로 더하면 Manifold 가
+#   앞선 빼기 결과(다각형 면)에서 흔들려 몸체 일부가 사라졌음 (하우징 6 cm³ 빠짐, 2026-12-01)
+_add_cols = {}
+for c in sorted([o for o in meshes if _cut_suffix(o.name)], key=_tool_order):
     suf = _cut_suffix(c.name)
     target = bpy.data.objects.get(c.name[:-len(suf)])
-    if target is not None:
+    if target is not None and suf.startswith("_덧붙임"):
+        col = _add_cols.get(target.name)
+        if col is None:
+            col = bpy.data.collections.new(target.name + "_덧붙임")
+            bpy.context.scene.collection.children.link(col)
+            _add_cols[target.name] = col
+            mod = target.modifiers.new("덧붙임", 'BOOLEAN')
+            mod.operation = 'UNION'
+            mod.operand_type = 'COLLECTION'
+            mod.collection = col
+            for _solver in ('MANIFOLD', 'EXACT'):
+                try:
+                    mod.solver = _solver
+                    break
+                except Exception:
+                    pass
+        col.objects.link(c)
+    elif target is not None:
         mod = target.modifiers.new(suf.strip("_"), 'BOOLEAN')
-        mod.operation = 'UNION' if suf.startswith("_합침") else 'DIFFERENCE'
+        mod.operation = 'UNION' if (suf.startswith("_합침") or suf.startswith("_덧붙임")) else 'DIFFERENCE'
         mod.object = c
         # Manifold 해법: 닫힌 입력 → 닫힌 결과 (곡면이 거의 겹치는 합치기에서 EXACT 는 틈이 남음)
         for _solver in ('MANIFOLD', 'EXACT'):
@@ -120,7 +146,7 @@ for c in [o for o in meshes if _cut_suffix(o.name)]:
     c.hide_set(True)
     c.hide_render = True
 # 합치기 도구(받침대 등 "_합침N")는 숨겨도 본체의 일부 → 범위(바닥판·카메라)에는 넣는다
-_union_parts = [o for o in meshes if (_cut_suffix(o.name) or "").startswith("_합침")]
+_union_parts = [o for o in meshes if (_cut_suffix(o.name) or "").startswith(("_합침", "_덧붙임"))]
 meshes = [o for o in meshes if not _cut_suffix(o.name)]
 
 # 범위

@@ -7,6 +7,7 @@
 #include "mechmodel3d.h"
 #include "mygraphicsscene.h"
 #include "isodrawtool.h"
+#include "partplacement.h"
 
 #include <QDir>
 #include <QMdiArea>
@@ -190,7 +191,12 @@ void Model3DWindow::showDrawing(DrawSubWindow *drawing, bool resetCamera)
         const int idx = m_precision->findData(MechModel3D::radialSteps());
         if (idx >= 0)
             m_precision->setCurrentIndex(idx);
-        m_fullModel = MechModel3D::build(m_drawing->scene());
+        {
+            // 두 모델(내보내기용·화면용)을 만드는 동안 도면은 그대로 → 판 모양·판 구멍·하우징 계산을 한 번만
+            PartPlacement::CacheScope cache(m_drawing->scene());
+            m_fullModel = MechModel3D::build(m_drawing->scene());
+            m_viewFull = MechModel3D::build(m_drawing->scene(), true);
+        }
         {
             const QSignalBlocker blockStand(m_standUp);
             m_standUp->setChecked(m_fullModel.standUp);
@@ -265,13 +271,15 @@ void Model3DWindow::rebuildPartList()
 void Model3DWindow::applyPartFilter(bool resetCamera)
 {
     m_model = MechModel3D::filtered(m_fullModel, m_hidden);
-    m_view->setModel(m_model, resetCamera);
+    // 화면에는 빼기를 미리 계산한 모양 (보기 창은 불리언을 못 함), 내보내기는 m_model
+    m_view->setModel(MechModel3D::filtered(m_viewFull, m_hidden), resetCamera);
     const int total = m_partList->count();
     QString text = MechModel3D::summaryText(m_model);
     if (total > 0)
         text = tr("부품 %1/%2 표시 · ").arg(total - m_hidden.size()).arg(total) + text;
     text += m_fullModel.standUp ? tr(" · 화면 위 = Y") : tr(" · 화면 위 = Z");
     m_status->setText(text);
+    m_status->setToolTip(text);                         // 상태줄이 길어 끝이 잘리면 풍선 도움말로 전체 글
 }
 
 void Model3DWindow::onPartItemChanged(QListWidgetItem *item)

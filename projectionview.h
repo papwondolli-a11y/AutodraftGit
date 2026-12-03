@@ -39,6 +39,7 @@ struct ProjEllipse {
     double t0 = 0.0;
     double t1 = 6.283185307179586;
     bool full = true;
+    QString extrudeId;   // 판 투상도의 모서리 R 호: 그 R 기록 UUID (호를 지우면 R 기록도 지움 — MECH_EXTRUDE_ID)
 
     QPointF pointAt(double t) const;
     QPainterPath path() const;   // 미리보기용
@@ -174,6 +175,8 @@ public:
                              const QPointF &a0, double angleDeg);
     // 구멍R·구멍P 로 구멍을 만든 뒤 호출: 투상도가 있는 회전체마다 다시 그림 (같은 undo 매크로 안)
     static int syncHoleLinks(IAppContext *ctx, MyGraphicsScene *scene);
+    // 구멍을 area 안에 놓은 뒤: 그 자리(판 공간·투상도 범위)와 겹치는 부품만 다시 그림 (구멍 R·P 도구, 속도)
+    static int syncHoleLinks(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area);
     // 부품에 Front(구멍선) 뷰가 없으면 기록 추가
     static void ensureFrontView(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid);
 
@@ -225,6 +228,9 @@ public:
     static void applyConcealedHoles(MyGraphicsScene *scene);
     // undo 매크로 처음과 끝에 넣는 "숨김 다시 적용" 명령 (redo·undo 어느 쪽이든 기록이 바뀐 뒤 적용되도록 양 끝에)
     static void pushApplyConcealed(QUndoStack *undo, MyGraphicsScene *scene);
+    // 실행 취소 때만 숨김을 다시 계산 (처음 할 때·다시 실행 때는 아무것도 안 함) — 매크로 맨 앞에 넣어
+    //   실행 취소의 마지막 단계에서 기록이 모두 되돌려진 뒤 숨김을 맞춘다. 처음 할 때 무거운 계산을 한 번 아낌
+    static void pushApplyConcealedOnUndo(QUndoStack *undo, MyGraphicsScene *scene);
 };
 
 #endif // PROJECTIONVIEW_H

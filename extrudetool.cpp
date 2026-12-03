@@ -14,6 +14,9 @@
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
 #include "snapmanager.h"
+#include "tooldefaults.h"
+#include "extrudealigndialog.h"
+#include <QGraphicsView>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -28,6 +31,7 @@
 #include <QPushButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <cmath>
 
 // ── 설정창 ──
 ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> &targets, bool cut, QWidget *parent)
@@ -57,6 +61,11 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     m_merge = new QCheckBox(this);
     m_merge->setChecked(true);
     m_through = new QCheckBox(tr("관통 (반대쪽 면까지)"), this);
+    // 가운데 기준(대칭): 새 판에만. 마지막 설정을 도면마다 기억 (조립용 하우징을 연달아 만들 때)
+    m_symmetric = new QCheckBox(tr("가운데 기준 (대칭 — 시작 높이를 두께의 가운데로)"), this);
+    m_symmetric->setToolTip(tr("단면 정면도 기초 조립: 하우징을 가운데 기준으로 돌출하면 깊이 가운데가 Z 0 = 축선이 되어\n"
+                               "같은 정면도에 놓은 축·베어링이 3D 에서 바로 맞습니다."));
+    m_symmetric->setChecked(!cut && scene && ToolDefaults("Extrude", scene).getBool("Symmetric", false));
     form->addRow(tr("대상"), m_target);
     form->addRow(tr("방향"), m_direction);
     form->addRow(m_warning);
@@ -68,6 +77,7 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     lay->addLayout(form);
     lay->addWidget(m_merge);
     lay->addWidget(m_through);
+    lay->addWidget(m_symmetric);
     QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -78,6 +88,25 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     connect(m_depth, &QDoubleSpinBox::valueChanged, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, m_depth, &QWidget::setDisabled);
+    connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onSymmetricToggled);
+    connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
+    if (m_symmetric->isChecked())
+        onSymmetricToggled(true);                       // 기억한 설정으로 열 때도 칸 이름·값 맞춤
+}
+
+void ExtrudeDialog::onSymmetricToggled(bool on)
+{
+    const ExtrudeTarget t = target();
+    if (t.type != ExtrudeTarget::None || m_cut)
+        return;
+    // 켜면: 시작 높이 → 가운데 높이. 아래 판 윗면 자동값(쌓기)은 대칭과 맞지 않아 0(축선)으로
+    if (on && std::fabs(m_offset->value() - t.startZ) < 1e-9)
+        m_offset->setValue(0.0);
+    else if (!on && std::fabs(m_offset->value()) < 1e-9)
+        m_offset->setValue(t.startZ);
+    m_offsetLabel->setText(on ? tr("가운데 높이 (mm, 보통 0 = 축선)") : tr("시작 높이 (mm, 보는 쪽 +)"));
+    m_startNote->setVisible(!on && !t.startNote.isEmpty());
+    adjustSize();
 }
 
 ExtrudeTarget ExtrudeDialog::target() const
@@ -95,7 +124,7 @@ QString ExtrudeDialog::defaultName(const ExtrudeTarget &t) const
     return t.type == ExtrudeTarget::PlateFace ? tr("돌기") : tr("받침대");
 }
 
-// 대상에 맞춰 입력 칸 전환: 회전체 = 시작 거리 + 합치기, 판의 면 = 깊이 + 합치기, 없음 = 시작 Z + 대칭
+// 대상에 맞춰 입력 칸 전환: 회전체 = 시작 거리 + 합치기, 판의 면 = 깊이 + 합치기, 없음 = 시작 Z + 가운데 기준(대칭)
 void ExtrudeDialog::onTargetChanged(int)
 {
     const ExtrudeTarget t = target();
@@ -121,6 +150,11 @@ void ExtrudeDialog::onTargetChanged(int)
     m_merge->setText(tr("'%1'에 합치기 (한 덩어리)").arg(t.hostName));
     m_merge->setVisible(!none && !m_cut);
     m_through->setVisible(m_cut && !side);
+    m_symmetric->setVisible(none && !m_cut);            // 가운데 기준은 새 판에만
+    if (none && !m_cut && m_symmetric->isChecked()) {
+        m_offsetLabel->setText(tr("가운데 높이 (mm, 보통 0 = 축선)"));
+        m_startNote->setVisible(false);
+    }
     if (side && m_through->isChecked())
         m_through->setChecked(false);                   // 회전체 홈에는 관통이 없음 (깊이 칸도 다시 켜짐)
     adjustSize();
@@ -135,7 +169,8 @@ ExtrudeValues ExtrudeDialog::values() const
     ExtrudeValues v;
     v.offset = (t.type == ExtrudeTarget::None || t.type == ExtrudeTarget::RevolveSide) ? m_offset->value() : 0.0;
     v.depth = m_depth->value();
-    v.symmetric = false;    // 가운데 대칭 체크박스는 없앰 (시작 높이 = 밑면). 옛 대칭 기록은 resolve 가 그대로 읽음
+    // 가운데 기준(대칭): 새 판에만 (2026-11-25 에 뺐다가 조립 하우징용으로 되살림, 2026-11-28)
+    v.symmetric = t.type == ExtrudeTarget::None && !m_cut && m_symmetric->isChecked();
     v.through = m_cut && t.type != ExtrudeTarget::RevolveSide && m_through->isChecked();
     v.cut = m_cut;
     return v;
@@ -205,6 +240,8 @@ void ExtrudeTool::showPrompt()
         dock->showInteractivePrompt(m_cut ? tr(" 파낼 공간: 경계가 될 객체를 선택하세요 (클릭·윈도우·크로싱, 끝: 엔터) : ")
                                           : tr(" 돌출할 공간: 경계가 될 객체를 선택하세요 (클릭·윈도우·크로싱, 끝: 엔터) : "),
                                     {});
+    else if (m_state == AlignPick)
+        dock->showInteractivePrompt(tr(" 깊이를 맞출 기준 판을 클릭하세요 [건너뛰기(엔터)] : "), {});
     else
         dock->showInteractivePrompt(m_cut ? tr(" 파낼 내부 공간을 지정하세요 (여러 곳 가능, 끝: 엔터) : ")
                                           : tr(" 돌출할 내부 공간을 지정하세요 (여러 곳 가능, 끝: 엔터) : "),
@@ -371,6 +408,10 @@ bool ExtrudeTool::processCommand(const QString &command)
         finishSelection();
         return true;
     }
+    if (m_state == AlignPick) {
+        commitExtrude(ExtrudeFeature::DepthAlign());   // 엔터 = 깊이 맞춤 없이
+        return true;
+    }
     if (m_picks.isEmpty())
         cancelTool();
     else
@@ -391,7 +432,9 @@ void ExtrudeTool::keyPress(QKeyEvent *event)
         return;
     }
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) {
-        if (m_state == SelectObjects)
+        if (m_state == AlignPick)
+            commitExtrude(ExtrudeFeature::DepthAlign());
+        else if (m_state == SelectObjects)
             finishSelection();
         else if (m_picks.isEmpty())
             cancelTool();
@@ -419,7 +462,9 @@ void ExtrudeTool::mousePress(QPointF pos, Qt::MouseButton button)
         return;
     IAppContext *ctx = getContext();
     if (button == Qt::RightButton) {
-        if (m_state == SelectObjects)
+        if (m_state == AlignPick)
+            commitExtrude(ExtrudeFeature::DepthAlign());   // 오른쪽 클릭 = 건너뛰기
+        else if (m_state == SelectObjects)
             finishSelection();                          // 오른쪽 클릭 = 엔터
         else if (!m_picks.isEmpty())
             finishArea();
@@ -430,6 +475,10 @@ void ExtrudeTool::mousePress(QPointF pos, Qt::MouseButton button)
     if (button != Qt::LeftButton)
         return;
 
+    if (m_state == AlignPick) {
+        pickAlignHost(pos);
+        return;
+    }
     if (m_state == SelectObjects) {
         if (m_boxDragging) {
             // 사각 두번째 점: 왼쪽→오른쪽 = 윈도우, 오른쪽→왼쪽 = 크로싱
@@ -508,22 +557,99 @@ void ExtrudeTool::finishArea()
         return;
     }
     const ExtrudeValues v = dlg.values();
+    if (t.type == ExtrudeTarget::None && !m_cut)
+        ToolDefaults("Extrude", m_scene).put("Symmetric", v.symmetric);   // 가운데 기준 설정 기억 (도면마다)
+    m_pendTarget = t;
+    m_pendValues = v;
+    m_pendName = dlg.partName();
+    m_pendMerge = dlg.merge();
+    m_pendOld = oldRecords;
+    // 새 판이고 도면에 다른 판이 있으면: 깊이를 맞출 기준 판 고르기 (엔터 = 건너뛰기)
+    if (t.type == ExtrudeTarget::None && !m_cut) {
+        bool anyPlate = false;
+        const QMap<QString, SymbolInfo> &all = m_scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && !anyPlate; ++it)
+            anyPlate = it.value().type == QLatin1String("MechExtrude") &&
+                       it.value().props.value(QStringLiteral("Standalone")).toBool() &&
+                       !it.value().props.value(QStringLiteral("Cut")).toBool() &&
+                       !oldRecords.contains(it.key());
+        if (anyPlate) {
+            m_state = AlignPick;
+            m_scene->setGhostPath(m_region, true);      // 만들 판 자리는 계속 보여 줌
+            showPrompt();
+            return;
+        }
+    }
+    commitExtrude(ExtrudeFeature::DepthAlign());
+}
+
+void ExtrudeTool::pickAlignHost(const QPointF &pos)
+{
+    IAppContext *ctx = getContext();
+    // 클릭 허용 거리 = 화면 8 픽셀
+    double scale = 1.0;
+    if (!m_scene->views().isEmpty())
+        scale = std::max(1e-9, std::fabs(m_scene->views().first()->transform().m11()));
+    QString host = ExtrudeFeature::plateAt(m_scene, pos, 8.0 / scale);
+    if (host.isEmpty() || m_pendOld.contains(host)) {
+        if (ctx && ctx->commandDock())
+            ctx->commandDock()->logMessage(tr("이 점에 판이 없습니다. 판 안이나 판 선을 클릭하세요 (건너뛰기: 엔터)."),
+                                           CommandDock::Warning);
+        return;
+    }
+    ExtrudeInfo hi;
+    if (!ExtrudeFeature::resolve(m_scene, host, hi))
+        return;
+    // 마지막 맞춤 방식 기억 (도면마다)
+    ToolDefaults td("ExtrudeAlign", m_scene);
+    // 합친 부품이면 묶음 전체 깊이 범위 (alignedRange 와 같은 기준)
+    double h0 = hi.x0, h1 = hi.x1;
+    ExtrudeFeature::groupZRange(m_scene, host, h0, h1);
+    ExtrudeAlignDialog dlg(hi.name, h0, h1, m_pendValues.depth, td.getString("Mode", QStringLiteral("center")),
+                           td.getDouble("Dist", 0.0), QApplication::activeWindow());
+    if (dlg.exec() != QDialog::Accepted) {
+        showPrompt();                                   // 취소 = 다른 판을 고르거나 엔터로 건너뛰기
+        return;
+    }
+    td.put("Mode", dlg.mode());
+    td.put("Dist", dlg.dist());
+    ExtrudeFeature::DepthAlign a;
+    a.host = host;
+    a.mode = dlg.mode();
+    a.dist = dlg.dist();
+    commitExtrude(a);
+}
+
+void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
+{
+    IAppContext *ctx = getContext();
+    QWidget *parent = QApplication::activeWindow();
+    const QString title = m_cut ? tr("파내기") : tr("돌출");
+    const ExtrudeTarget t = m_pendTarget;
+    const ExtrudeValues v = m_pendValues;
+    const QString partName = m_pendName;
+    const QStringList oldRecords = m_pendOld;
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
     if (undo)
         undo->beginMacro(title);
     QString err, uuid;
     if (t.type == ExtrudeTarget::PlateFace)
         uuid = ExtrudeFeature::registerPlateBoss(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks, m_region,
-                                                 dlg.partName(), v.depth, dlg.merge(), &err, m_cut, v.through);
+                                                 partName, v.depth, m_pendMerge, &err, m_cut, v.through);
     else if (t.type == ExtrudeTarget::PlateFront)
-        uuid = ExtrudeFeature::registerPlateFrontCut(m_scene, undo, t.host, m_box, m_picks, m_region, dlg.partName(),
+        uuid = ExtrudeFeature::registerPlateFrontCut(m_scene, undo, t.host, m_box, m_picks, m_region, partName,
                                                      v.depth, v.through, &err);
     else if (t.type == ExtrudeTarget::RevolveSide)
         uuid = ExtrudeFeature::registerExtrude(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks, m_region,
-                                               dlg.partName(), v.offset, v.depth, dlg.merge(), &err, m_cut);
+                                               partName, v.offset, v.depth, m_pendMerge, &err, m_cut);
     else
-        uuid = ExtrudeFeature::registerStandalone(m_scene, undo, m_box, m_picks, m_region, dlg.partName(), v.offset,
+        uuid = ExtrudeFeature::registerStandalone(m_scene, undo, m_box, m_picks, m_region, partName, v.offset,
                                                   v.depth, v.symmetric, &err);
+    // 깊이 맞춤 (새 판): 기준 판에 대한 관계로 저장 — 같은 실행 취소 단계
+    QString alignErr;
+    if (!uuid.isEmpty() && !align.host.isEmpty() &&
+        !ExtrudeFeature::setDepthAlign(ctx, m_scene, uuid, align, &alignErr) && ctx && ctx->commandDock())
+        ctx->commandDock()->logMessage(alignErr, CommandDock::Warning);
     // 새 돌출이 만들어진 뒤에만 옛 기록을 지움
     for (int i = 0; !uuid.isEmpty() && i < oldRecords.size(); ++i)
         ExtrudeTargets::removeRecord(ctx, m_scene, oldRecords.at(i));
@@ -538,15 +664,20 @@ void ExtrudeTool::finishArea()
         QMessageBox::warning(parent, title, err);
     } else if (ctx && ctx->commandDock()) {
         QString msg;
-        if (t.type == ExtrudeTarget::None)
+        if (t.type == ExtrudeTarget::None) {
             msg = tr("'%1' 단독 돌출 (두께 %2) — 3D 는 부품 3D 보기. 공간 안에 구멍R·구멍P 를 놓으면 구멍이 됩니다.")
-                      .arg(dlg.partName())
+                      .arg(partName)
                       .arg(v.depth);
+            if (!align.host.isEmpty() && alignErr.isEmpty())
+                msg += tr(" 깊이: '%1' 에 %2.")
+                           .arg(m_scene->symbolRegistry()->symbolInfo(align.host).name,
+                                ExtrudeFeature::alignModeLabel(align.mode, align.dist));
+        }
         else if (m_cut)
             msg = tr("'%1' 파내기 → '%2' — 투상도 갱신. 3D 는 부품 3D 보기 [새로고침] (Blender 에서 빼기).")
-                      .arg(dlg.partName(), t.label());
+                      .arg(partName, t.label());
         else
-            msg = tr("'%1' 돌출 → '%2' — 투상도 갱신. 3D 는 부품 3D 보기 [새로고침].").arg(dlg.partName(), t.label());
+            msg = tr("'%1' 돌출 → '%2' — 투상도 갱신. 3D 는 부품 3D 보기 [새로고침].").arg(partName, t.label());
         ctx->commandDock()->logMessage(msg, CommandDock::Info);
     }
     cancelTool();
