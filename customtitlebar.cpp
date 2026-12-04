@@ -1,4 +1,5 @@
 #include "customtitlebar.h"
+#include "appversion.h" // 제목/버전 문자열을 version.txt 에서 읽음
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QToolBar>
@@ -53,7 +54,8 @@ CustomTitleBar::CustomTitleBar(QWidget *parent) : QWidget(parent) {
 
     // 3. 중간 여백 및 제목
     layout->addStretch();
-    QLabel *mainTitleLabel = new QLabel(tr("AutoDraft v1.2(26,10,22)"), this);
+    // 제목 문자열은 version.txt 에서 읽는다 (파일만 고치면 다시 빌드 없이 바뀜)
+    QLabel *mainTitleLabel = new QLabel(AppVersion::titleText(), this);
     mainTitleLabel->setObjectName("MainTitleLabel"); // ThemeManager에서 폰트 설정용
     mainTitleLabel->setAlignment(Qt::AlignCenter);
     layout->addWidget(mainTitleLabel);

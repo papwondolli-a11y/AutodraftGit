@@ -34,6 +34,7 @@ set(SOURCES
     boxtextsetupdialog.cpp
     cadutils.cpp
     clickablecombobox.cpp
+    appversion.cpp
     commandfactory.cpp
     customtitlebar.cpp
     datumitem.cpp
@@ -361,6 +362,7 @@ set(HEADERS
     boxtextsetupdialog.h
     cadutils.h
     clickablecombobox.h
+    appversion.h
     commandfactory.h
     customtitlebar.h
     datumitem.h

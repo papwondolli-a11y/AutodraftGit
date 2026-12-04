@@ -115,6 +115,7 @@ deploy.bat <폴더>       → 지정한 폴더 (make_release.bat 이 사용)
 4. 리소스 복사
    - `blocks\`, `frames\` → 전체 복사
    - `tools\*.exe` → 변환기 실행 파일만 (예: `dwg2dxf.exe`, `dxf2dwg.exe`)
+   - `version.txt` → 제목 표시줄·홈 화면에 나오는 제목/버전 문자열 (있을 때만, 항상 최신으로 덮어씀)
    - `Data\` → **없는 파일만 추가, 기존 파일은 덮어쓰지 않음** (사용자가 만든 프리셋 보호)
 
 **AutoDraft 가 실행 중일 때**

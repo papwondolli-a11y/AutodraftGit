@@ -1,4 +1,5 @@
 #include "dashboardwidget.h"
+#include "appversion.h" // 제목/버전 문자열을 version.txt 에서 읽음
 #include "filecard.h"
 #include "filemanager.h"
 #include "iappcontext.h"
@@ -123,7 +124,8 @@ void DashboardWidget::setupUi() {
     toolbar->setFixedHeight(60);
     QHBoxLayout *toolLayout = new QHBoxLayout(toolbar);
 
-    QLabel *dashLabel = new QLabel(tr("AutoDraft v1.2(26.10.22) Home"), this);
+    // 제목 문자열(version.txt) 뒤에 " Home" 을 붙인다
+    QLabel *dashLabel = new QLabel(tr("%1 Home").arg(AppVersion::titleText()), this);
     dashLabel->setObjectName("DashTitleLabel");
 
     // 도면 검색창

@@ -40,6 +40,11 @@ robocopy "%ROOT%\frames" "%OUT%\frames" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto copy_failed
 robocopy "%ROOT%\tools" "%OUT%\tools" *.exe /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto copy_failed
+rem Title/version text shown in the title bar and home screen (always overwrite with the latest).
+if exist "%ROOT%\version.txt" (
+    copy /y "%ROOT%\version.txt" "%OUT%\version.txt" >nul
+    if errorlevel 1 goto copy_failed
+)
 rem Data holds user-made presets: only add files that are missing, never overwrite.
 robocopy "%ROOT%\Data" "%OUT%\Data" /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto copy_failed
