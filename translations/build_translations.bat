@@ -10,11 +10,19 @@ REM  The .qm is embedded into the executable via translations.qrc (:/i18n/).
 REM  Run this whenever UI strings change, then rebuild the app.
 REM ============================================================================
 setlocal
-set QTBIN=C:\Qt\6.11.0\mingw_64\bin
-set ROOT=%~dp0..
+set "ROOT=%~dp0.."
+
+REM Find Qt the same way as build.bat (AUTODRAFT_QT_BASE or C:\Qt, newest 6.x).
+call "%ROOT%\scripts\env.bat"
+if errorlevel 1 (
+    echo Qt was not found. Run setup.bat first.
+    endlocal
+    exit /b 1
+)
+set "QTBIN=%AD_QT_DIR%\bin"
 
 echo [1/2] lupdate...
-"%QTBIN%\lupdate.exe" "%ROOT%\AutoDraft.pro" -ts "%~dp0autodraft_en.ts" -locations relative -no-obsolete
+"%QTBIN%\lupdate.exe" "%ROOT%\AutoDraftGit.pro" -ts "%~dp0autodraft_en.ts" -locations relative -no-obsolete
 if errorlevel 1 goto :err
 
 echo [2/2] lrelease...
