@@ -2,6 +2,7 @@
 #include "placementholedialog.h"
 #include "tooldefaults.h"
 #include "commanddock.h"
+#include "cylinderpart.h"
 #include "iappcontext.h"
 #include "inputparser.h"
 #include "mygraphicsscene.h"
@@ -29,6 +30,7 @@ void PlacePartTool::activate(MyGraphicsScene *scene)
     m_segDiameters.clear();
     m_flip = false;
     m_isPrism = false;
+    m_isCylinder = false;
     m_baseOffsets.clear();
     m_baseNames.clear();
     m_depthAsk = 0;
@@ -57,8 +59,8 @@ void PlacePartTool::deactivate()
 
 QString PlacePartTool::baseName() const
 {
-    if (m_isPrism)
-        return m_baseNames.value(m_base, tr("왼쪽 아래"));
+    if (usesBoxBase())
+        return m_baseNames.value(m_base, m_isPrism ? tr("왼쪽 아래") : tr("가운데"));
     if (m_base < 0 || m_base >= m_segCenters.size())
         return tr("가운데");
     if (m_segCenters.size() == 1 && m_segDiameters.value(0) <= 0.0)
@@ -117,8 +119,11 @@ void PlacePartTool::showPrompt()
     ctx->commandDock()->showInteractivePrompt(
         (m_isPrism ? tr(" %1 놓을 위치 (기준점 %2%3, 면에 붙인 뒤 숫자 = 띄울 거리) [기준점(B)/뒤집기(F)] : ")
                          .arg(m_partName, baseName(), m_flip ? tr(", 뒤집음") : QString())
-                   : tr(" %1 놓을 위치 (기준점 %2%3, 깊이 %4, 턱에 붙인 뒤 숫자 = 띄울 거리) [기준점(B)/뒤집기(F)/깊이(Z)] : ")
-                         .arg(m_partName, baseName(), m_flip ? tr(", 뒤집음") : QString(), depthText())),
+         : m_isCylinder
+             ? tr(" %1 놓을 위치 (기준점 %2%3, 깊이 %4, 판 면·턱에 붙인 뒤 숫자 = 띄울 거리) [기준점(B)/뒤집기(F)/깊이(Z)] : ")
+                   .arg(m_partName, baseName(), m_flip ? tr(", 뒤집음") : QString(), depthText())
+             : tr(" %1 놓을 위치 (기준점 %2%3, 깊이 %4, 턱에 붙인 뒤 숫자 = 띄울 거리) [기준점(B)/뒤집기(F)/깊이(Z)] : ")
+                   .arg(m_partName, baseName(), m_flip ? tr(", 뒤집음") : QString(), depthText())),
         m_isPrism ? QStringList{QStringLiteral("기준점(B)"), QStringLiteral("뒤집기(F)")}
                   : QStringList{QStringLiteral("기준점(B)"), QStringLiteral("뒤집기(F)"), QStringLiteral("깊이(Z)")});
 }
@@ -151,7 +156,8 @@ QPointF PlacePartTool::prismOffset() const
 QPointF PlacePartTool::originFor(const QPointF &basePos) const
 {
     // 판형 부품: 기준점 → 상자 왼쪽 아래 (상자는 뒤집어도 같으므로 기준점 위치도 같음)
-    if (m_isPrism)
+    //   원기둥도 같은 식 (기준점 후보가 원점 = 왼쪽 끝 중심에서 잰 값, 원기둥은 좌우 대칭이라 뒤집어도 같음)
+    if (usesBoxBase())
         return basePos - prismOffset();
     // 기준점(고른 구간의 중앙, 축선 위) → 왼쪽 끝 중심: 축 방향으로 baseOffset 만큼 왼쪽
     return QPointF(basePos.x() - baseOffset(), basePos.y());
@@ -159,7 +165,7 @@ QPointF PlacePartTool::originFor(const QPointF &basePos) const
 
 QPointF PlacePartTool::baseFor(const QPointF &origin) const
 {
-    if (m_isPrism)
+    if (usesBoxBase())
         return origin + prismOffset();
     return QPointF(origin.x() + baseOffset(), origin.y());
 }
@@ -172,6 +178,17 @@ QPointF PlacePartTool::prismSnap(const QPointF &basePos)
     m_lastOrigin = o;
     if (!m_scene)
         return basePos;
+    boxSnap(o, true, true);                             // 판형: 원점 = 상자 왼쪽 아래
+    m_lastOrigin = o;
+    return baseFor(o);
+}
+
+void PlacePartTool::boxSnap(QPointF &o, bool allowX, bool allowY)
+{
+    m_xSnap = false;
+    m_ySnap = false;
+    if (!m_scene)
+        return;
     // 맞춤 거리 = 화면 12 픽셀
     double scale = 1.0;
     if (!m_scene->views().isEmpty())
@@ -180,7 +197,7 @@ QPointF PlacePartTool::prismSnap(const QPointF &basePos)
     const double w = m_length, h = m_height;
     // ① 왼쪽·오른쪽 변 ↔ 세로 변 (세로 변이 상자 높이 범위와 겹칠 때만)
     double best = tol;
-    for (int i = 0; i < m_vEdges.size(); ++i) {
+    for (int i = 0; allowX && i < m_vEdges.size(); ++i) {
         const QLineF &e = m_vEdges.at(i);
         const double lo = std::min(e.y1(), e.y2()), hi = std::max(e.y1(), e.y2());
         if (std::min(hi, o.y() + h) - std::max(lo, o.y()) < -tol)
@@ -201,7 +218,7 @@ QPointF PlacePartTool::prismSnap(const QPointF &basePos)
     }
     // ② 아래·위 변 ↔ 가로 변 (가로 변이 상자 폭 범위와 겹칠 때만)
     best = tol;
-    for (int i = 0; i < m_hEdges.size(); ++i) {
+    for (int i = 0; allowY && i < m_hEdges.size(); ++i) {
         const QLineF &e = m_hEdges.at(i);
         const double lo = std::min(e.x1(), e.x2()), hi = std::max(e.x1(), e.x2());
         if (std::min(hi, o.x() + w) - std::max(lo, o.x()) < -tol)
@@ -224,8 +241,6 @@ QPointF PlacePartTool::prismSnap(const QPointF &basePos)
         o.setX(m_xLeft ? m_xFace : m_xFace - w);
     if (m_ySnap)
         o.setY(m_yBottom ? m_yFace : m_yFace - h);
-    m_lastOrigin = o;
-    return baseFor(o);
 }
 
 void PlacePartTool::reloadSnapTargets()
@@ -236,10 +251,10 @@ void PlacePartTool::reloadSnapTargets()
     m_hEdges.clear();
     if (!m_scene)
         return;
-    if (m_isPrism) {
-        PartPlacement::prismEdges(m_scene, m_part, m_vEdges, m_hEdges);   // 다른 판(하우징)의 세로·가로 변
+    if (usesBoxBase())   // 판형·원기둥: 다른 판(하우징)의 세로·가로 변
+        PartPlacement::prismEdges(m_scene, m_part, m_vEdges, m_hEdges);
+    if (m_isPrism)
         return;
-    }
     PartPlacement::snapTargets(m_scene, m_axes, m_axisFaces);
 }
 
@@ -247,6 +262,8 @@ QPointF PlacePartTool::assemblySnap(const QPointF &basePos)
 {
     m_axisSnap = false;
     m_faceSnap = false;
+    m_xSnap = false;
+    m_ySnap = false;
     if (m_isPrism) {
         // 판형 부품: 면 맞춤 (맞으면 m_axisSnap = true 로 알려 일반 스냅보다 앞서게)
         const QPointF p = prismSnap(basePos);
@@ -255,7 +272,7 @@ QPointF PlacePartTool::assemblySnap(const QPointF &basePos)
     }
     QPointF o = originFor(basePos);
     m_lastOrigin = o;
-    if (!m_scene || m_axes.isEmpty())
+    if (!m_scene)
         return basePos;
     // 맞춤 거리 = 화면 12 픽셀
     double scale = 1.0;
@@ -272,12 +289,13 @@ QPointF PlacePartTool::assemblySnap(const QPointF &basePos)
             axis = i;
         }
     }
-    if (axis < 0)
-        return basePos;
-    m_axisSnap = true;
-    o.setY(m_axes.at(axis));
-    // ② 턱 붙임: 부품 왼쪽·오른쪽 끝면 중 턱 면에 가까운 쪽
-    const QList<double> &faces = m_axisFaces.at(axis);
+    if (axis >= 0) {
+        m_axisSnap = true;
+        o.setY(m_axes.at(axis));
+    }
+    // ② 턱 붙임: 부품 왼쪽·오른쪽 끝면 중 턱 면에 가까운 쪽 (축선에 붙었을 때만)
+    static const QList<double> kNoFaces;
+    const QList<double> &faces = axis >= 0 ? m_axisFaces.at(axis) : kNoFaces;
     best = tol;
     for (int i = 0; i < faces.size(); ++i) {
         const double dl = std::fabs(o.x() - faces.at(i));
@@ -297,6 +315,16 @@ QPointF PlacePartTool::assemblySnap(const QPointF &basePos)
     }
     if (m_faceSnap)
         o.setX(m_faceLeft ? m_face : m_face - m_length);
+    // ③ 원기둥: 판형 배치처럼 외곽 상자(길이 × 지름) 변을 다른 판의 세로·가로 변에 붙임
+    //    축선에 붙었으면 Y 는 축선이 정했으므로 세로 변(X)만, 턱에 붙었으면 X 는 턱이 정했으므로 가로 변(Y)만
+    if (m_isCylinder) {
+        QPointF lb = o - cylinderBoxShift();            // 원점(왼쪽 끝 중심) → 상자 왼쪽 아래
+        boxSnap(lb, !m_faceSnap, !m_axisSnap);
+        o = lb + cylinderBoxShift();
+    }
+    // 아무 맞춤도 없으면 마우스 그대로 (일반 스냅 유지)
+    if (!m_axisSnap && !m_faceSnap && !m_xSnap && !m_ySnap)
+        return basePos;
     m_lastOrigin = o;
     return baseFor(o);
 }
@@ -383,6 +411,7 @@ void PlacePartTool::mousePress(QPointF pos, Qt::MouseButton button)
         m_length = len;
         m_isShaft = PartPlacement::isShaft(m_scene, id);
         m_isPrism = PartPlacement::isPrism(m_scene, id);
+        m_isCylinder = !m_isPrism && CylinderPart::isCylinder(m_scene, id);
         PartPlacement::segmentCenters(m_scene, id, m_segCenters, m_segDiameters);
         m_baseOffsets.clear();
         m_baseNames.clear();
@@ -390,6 +419,15 @@ void PlacePartTool::mousePress(QPointF pos, Qt::MouseButton button)
         if (m_isPrism) {
             PartPlacement::basePoints(m_scene, id, m_baseOffsets, m_baseNames);
             m_height = m_baseOffsets.isEmpty() ? 0.0 : m_baseOffsets.last().y();   // 오른쪽 위 = (폭, 높이)
+        } else if (m_isCylinder) {
+            // 원기둥: 판형과 같은 외곽 상자 기준점 (원점 = 왼쪽 끝 중심에서 잰 값, 상자 = 길이 × 지름)
+            //   첫째는 예전 기본과 같은 "가운데"(축선 위) — 축선 맞춤과 함께 쓰기 좋음
+            const double L = m_length, r = CylinderPart::paramsOf(m_scene, id).d * 0.5;
+            m_height = 2.0 * r;
+            m_baseOffsets << QPointF(L * 0.5, 0.0) << QPointF(0.0, -r) << QPointF(L, -r) << QPointF(0.0, r)
+                          << QPointF(L, r) << QPointF(0.0, 0.0) << QPointF(L, 0.0);
+            m_baseNames << tr("가운데") << tr("왼쪽 아래") << tr("오른쪽 아래") << tr("왼쪽 위") << tr("오른쪽 위")
+                        << tr("왼쪽 끝 중심") << tr("오른쪽 끝 중심");
         }
         m_base = 0;
         m_ghost[0] = PartPlacement::ghostPath(m_scene, id, false);
@@ -417,9 +455,9 @@ void PlacePartTool::mouseMove(QPointF pos)
     if (m_state == Place) {
         // 조립 맞춤 (축선·턱 면)이 일반 스냅보다 먼저
         const QPointF ap = assemblySnap(sp);
-        if (m_axisSnap) {
+        if (m_axisSnap || m_faceSnap || m_xSnap || m_ySnap) {   // 원기둥은 판 면 맞춤(m_xSnap/m_ySnap)만 걸릴 수도
             sp = ap;
-            type = m_faceSnap ? SnapType::Endpoint : SnapType::Nearest;
+            type = (m_faceSnap || (m_xSnap && m_ySnap)) ? SnapType::Endpoint : SnapType::Nearest;
         }
         updateGhost(sp);
     }
@@ -479,7 +517,7 @@ bool PlacePartTool::processCommand(const QString &command)
         return true;
     }
     if (u == QLatin1String("B") || u.contains(QLatin1String("(B)"))) {
-        if (m_isPrism)
+        if (usesBoxBase())
             m_base = m_baseOffsets.isEmpty() ? 0 : (m_base + 1) % m_baseOffsets.size();
         else
             m_base = m_segCenters.isEmpty() ? 0 : (m_base + 1) % m_segCenters.size();
@@ -511,6 +549,16 @@ bool PlacePartTool::processCommand(const QString &command)
         else
             o.setY(m_yBottom ? m_yFace + dist : m_yFace - m_height - dist);
         placeAt(baseFor(o));
+        return true;
+    }
+    if (isNumber && m_isCylinder && !m_faceSnap && (m_xSnap || m_ySnap)) {
+        // 원기둥이 판 면에 붙은 상태 (턱이 아님): 판형과 같이 그 면에서 띄움. 세로 변이 먼저, 아니면 가로 변
+        QPointF lb = m_lastOrigin - cylinderBoxShift();
+        if (m_xSnap)
+            lb.setX(m_xLeft ? m_xFace + dist : m_xFace - m_length - dist);
+        else
+            lb.setY(m_yBottom ? m_yFace + dist : m_yFace - m_height - dist);
+        placeAt(baseFor(lb + cylinderBoxShift()));
         return true;
     }
     if (isNumber) {

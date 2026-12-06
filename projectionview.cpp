@@ -1,4 +1,7 @@
-﻿#include "projectionview.h"
+﻿#include "holesymlink.h"
+#include "projectionview.h"
+#include "halfview.h"
+#include "holesymlink.h"
 #include "sectionviewtool.h"
 
 #include "abstracttool.h"
@@ -113,6 +116,55 @@ bool isEdgeVertex(const QPolygonF &p, int k)
     if (cosA < std::cos(qDegreesToRadians(15.0)))
         return true;
     return (prev.y() < cur.y() && next.y() < cur.y()) || (prev.y() > cur.y() && next.y() > cur.y());
+}
+
+// 반지름이 같은 평탄 구간(축과 나란한 원통면)의 끝 꼭짓점이 반지름 극값인가 (2026-12-04)
+//   바깥 모서리가 R(필렛)이면 원통면 양 끝이 호에 접선으로 이어져 꺾임이 거의 없고,
+//   이웃 꼭짓점이 같은 반지름이라 isEdgeVertex 의 "엄격한 극값" 판정에도 걸리지 않는다.
+//   그래서 같은 반지름 꼭짓점을 앞뒤로 건너뛰어, 그 밖의 첫 꼭짓점 두 개가 모두 더 낮으면(또는 모두 더 높으면)
+//   이 평탄 구간이 곡면 윤곽의 극값 → 측면도에서 원으로 보인다 (예: 양쪽 R 바깥 원통면의 최대 지름 원).
+bool isPlateauExtremum(const QPolygonF &p, int k)
+{
+    const int n = p.size();
+    if (n < 3)
+        return false;
+    const double r = p.at(k).y();
+    if (r < 1e-6)
+        return false;
+    const double tol = 1e-6;   // 필렛 끝점 계산 오차는 넘고, 호 분할 첫 조각의 반지름 차이보다는 훨씬 작게
+    // 같은 반지름 이웃이 있어야 평탄 구간 (없으면 isEdgeVertex 가 이미 판정)
+    const bool flatPrev = std::fabs(p.at((k + n - 1) % n).y() - r) < tol;
+    const bool flatNext = std::fabs(p.at((k + 1) % n).y() - r) < tol;
+    if (!flatPrev && !flatNext)
+        return false;
+    // 뒤로: 반지름이 다른 첫 꼭짓점
+    double rPrev = r;
+    for (int s = 1; s < n; ++s) {
+        const double y = p.at((k + n - s) % n).y();
+        if (std::fabs(y - r) >= tol) {
+            rPrev = y;
+            break;
+        }
+    }
+    // 앞으로: 반지름이 다른 첫 꼭짓점
+    double rNext = r;
+    for (int s = 1; s < n; ++s) {
+        const double y = p.at((k + s) % n).y();
+        if (std::fabs(y - r) >= tol) {
+            rNext = y;
+            break;
+        }
+    }
+    if (rPrev == r || rNext == r)
+        return false;                                   // 고리 전체가 한 반지름 (퇴화)
+    return (rPrev < r && rNext < r) || (rPrev > r && rNext > r);
+}
+
+// 측면도(축 방향으로 봄)에 원으로 보이는 꼭짓점 = 꺾인 모서리 + 곡면 윤곽 극값 + 평탄 극값(R 모서리 원통면)
+//   정면도 세로선(isEdgeVertex)에는 평탄 극값을 넣지 않는다 — R 접선 자리에 세로선이 생기면 안 됨
+bool isSideCircleVertex(const QPolygonF &p, int k)
+{
+    return isEdgeVertex(p, k) || isPlateauExtremum(p, k);
 }
 
 void addUniqueCircle(QList<double> &list, double r)
@@ -269,6 +321,8 @@ QString partLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &partU
             const CadItem *ci = dynamic_cast<const CadItem *>(gi);
             if (!ci || dynamic_cast<const HatchItem *>(gi) || !gi->data(MECH_VIEW_ID).toString().isEmpty())
                 return;
+            if (!gi->isVisible())
+                return;                                 // 숨긴 스케치 선은 화면 레이어가 아님 (2026-12-06)
             const QString l = ci->layerName();
             if (!l.isEmpty() && l != hid && l != cen)
                 (*count)[l] += 1;
@@ -296,11 +350,22 @@ QString partLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &partU
     }
     QString best;
     int bestN = 0;
+    // 스케치를 숨긴 판 묶음이면 이전에 보이던 투상도 선의 레이어를 먼저 (2026-12-06)
+    {
+        const QString into = scene->symbolRegistry()->symbolInfo(partUuid).props.value(QStringLiteral("BoolInto")).toString();
+        const QString grp = (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into)) ? into : partUuid;
+        if (ExtrudeFeature::sketchHidden(scene, grp))
+            best = BoolMenu::rememberedLayer(ctx, scene, partUuid);
+        if (!best.isEmpty())
+            return best;
+    }
     for (QHash<QString, int>::const_iterator it = count.constBegin(); it != count.constEnd(); ++it)
         if (it.value() > bestN && ctx->layerManager()->getLayer(it.key())) {
             best = it.key();
             bestN = it.value();
         }
+    if (best.isEmpty())
+        best = BoolMenu::rememberedLayer(ctx, scene, partUuid);   // 다시 그리기 전 투상도 선의 레이어 (2026-12-06)
     if (best.isEmpty()) {
         Layer *cur = ctx->layerManager()->getCurrentLayer();
         best = cur ? cur->name() : QStringLiteral("0");
@@ -465,8 +530,11 @@ ProjDrawing ProjectionView::buildPart(MyGraphicsScene *scene, const QString &uui
         QPointF a0, ref;
         if (!PlateView::frame(scene, uuid, ei, a0, ref))
             return ProjDrawing();
-        return PlateView::build(ei, kind, a0, param, showHidden, PlateView::holes(scene, uuid), QString(),
-                                PlateView::bosses(scene, uuid));
+        // 돌기 + 합친 회전체 구멍이 판을 뚫는 자리 (정면 제외, 2026-12-04)
+        const QList<ExtrudeInfo> bss = PlateView::viewBosses(scene, uuid, kind);
+        ProjDrawing pd = PlateView::build(ei, kind, a0, param, showHidden, PlateView::holes(scene, uuid), QString(), bss);
+        PlateView::dropBoreRings(pd, kind, a0, param, bss);
+        return pd;
     }
     QList<RevolveLoop> loops;
     QPointF a0;
@@ -540,7 +608,7 @@ ProjDrawing ProjectionView::buildAll(const QList<RevolveLoop> &loops, int kind, 
         for (int i = 0; i < loops.size(); ++i) {
             const QPolygonF &p = loops.at(i).pts;
             for (int k = 0; k < p.size(); ++k) {
-                if (!isEdgeVertex(p, k))
+                if (!isSideCircleVertex(p, k))   // R 모서리 원통면(평탄 극값)도 원 (2026-12-04)
                     continue;
                 const double xv = p.at(k).x(), rv = p.at(k).y();
                 bool blocked = false;
@@ -754,8 +822,10 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
         if (kind == Front)
             showHidden = true;                          // 옆면 구멍은 정면에 숨은선으로 (관례)
         const QList<PlateHole> phs = PlateView::holes(scene, partUuid);
-        const auto bss = PlateView::bosses(scene, partUuid);
+        // 돌기 + 합친 회전체 구멍이 판을 뚫는 자리 (정면 제외, 2026-12-04)
+        const auto bss = PlateView::viewBosses(scene, partUuid, kind);
         d = PlateView::build(ei, kind, a0, param, showHidden, phs, viewId, bss);
+        PlateView::dropBoreRings(d, kind, a0, param, bss);   // 구멍 원은 합친 회전체 원이 참 원으로 그림
         // [정면 단면으로 보기]면 정면은 단면(구멍 자리가 잘려 보임) → 옆면 구멍 숨은선은 그리지 않음
         if (kind == Front &&
             scene->symbolRegistry()->symbolInfo(SectionView::groupOf(scene, partUuid)).props.value(QStringLiteral("FrontSection")).toBool()) {
@@ -887,6 +957,10 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
         // 하우징을 지나가는 회전체 배치(축·원기둥 등)도 이 뷰에 조립 선으로 (2026-12-03)
         //   부품 합치기로 이 판에 합친 회전체는 이 판 외형선 레이어로 (2026-12-03)
         PartPlacement::drawInHousingView(ctx, scene, partUuid, viewId, kind, param, visLayer);
+        // 원호–직선 R 이 닿는 원(합친 회전체 외형)은 R 조각 속 구간을 빼고 호로 (2026-12-05)
+        PlateView::trimFreeFilletCircles(ctx, scene, partUuid, viewId, kind, param);
+        // 대칭 부품 반쪽 보기 (2026-12-05): 대칭선에서 자르고 대칭 기호
+        HalfView::applyAfterDraw(ctx, scene, partUuid, viewId, cenLayer, visLayer);
     }
     return true;
 }
@@ -931,6 +1005,8 @@ int ProjectionView::regeneratePart(IAppContext *ctx, MyGraphicsScene *scene, con
         return 0;
     PartPathsCache pathsCache(scene);                   // 이 작업 동안 부품 단면 계산은 한 번만
     PartPlacement::CacheScope plateCache(scene);        // 판 모양(resolve)·판 구멍 계산도 한 번만
+    // 옛 선을 지우기 전에 그 레이어를 기억 — 스케치를 숨긴 부품도 다시 그린 선이 같은 레이어로 (2026-12-06)
+    BoolMenu::rememberLayer(ctx, scene, partUuid);
     const QList<HoleFeature> holes = holesOf(scene, partUuid);
     bool needFront = !holes.isEmpty() || !auxHolesOf(scene, partUuid).isEmpty();
     if (PlateView::isPlate(scene, partUuid)) {
@@ -1026,6 +1102,12 @@ QSet<QString> ProjectionView::viewIdsOf(const QList<QGraphicsItem *> &items)
         if (dynamic_cast<const HoleItem *>(items.at(i)))
             ids.insert(QStringLiteral("hole:"));
     }
+    // 대칭 짝 구멍을 지움 → 짝도 지움 (syncAfterErase, HoleSymLink)
+    {
+        const QStringList groups = HoleSymLink::groupsOf(items);
+        for (int g = 0; g < groups.size(); ++g)
+            ids.insert(QStringLiteral("holesym:") + groups.at(g));
+    }
     // 태그 없는(사용자가 그린) 객체들의 범위: "erasebox:x,y,w,h" — 지운 뒤 그 범위에 스케치가 겹치는 판만 다시 그리게
     //   (예전엔 따로 그린 선 하나를 지워도 돌기·모서리 R 이 붙은 하우징 투상도를 모두 다시 그려 1 초쯤 걸렸음, 2026-11-30)
     QRectF box;
@@ -1046,6 +1128,14 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
 {
     if (!ctx || !scene)
         return 0;
+    // 대칭 짝 구멍: 지운 구멍의 짝(같은 묶음)과 그 중심선도 지움 — 아래 구멍 투상도 갱신("hole:")보다 먼저
+    {
+        QStringList groups;
+        for (QSet<QString>::const_iterator t = touchedViews.constBegin(); t != touchedViews.constEnd(); ++t)
+            if (t->startsWith(QLatin1String("holesym:")))
+                groups << t->mid(8);
+        HoleSymLink::eraseGroups(ctx, scene, groups);
+    }
     // 부품 배치 선을 모두 지웠으면 배치 기록도 지움
     if (PartPlacement::syncAfterErase(scene, ctx->undoStack(), touchedViews) > 0)
         PartPlacement::refreshHousings(ctx, scene, true);   // 지운 배치의 하우징 구멍도 없앰
@@ -1059,6 +1149,7 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
             alive.insert(v);
     }
     QSet<QString> regen;
+    QSet<QString> frontRegen;                               // 정면 R 기록을 지운 판 (투상도 없어도 다시 그림)
     const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 기록을 고침)
     if (!touchedViews.isEmpty()) {
         for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
@@ -1088,7 +1179,15 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
         }
     }
     // 단면도 선("sect:<A>:<id>")을 모두 지움 = 그 단면도를 지운 것 → 기록·평면도 절단선도 지움
-    SectionView::syncAfterErase(ctx, scene, touchedViews, alive);
+    //   단면 평면이면 그 평면에서 넣은 모서리 R 기록도 지움 → 그 부품의 투상도·정면 외형을 다시 그림 (2026-12-06)
+    {
+        QSet<QString> rHosts = SectionView::syncAfterErase(ctx, scene, touchedViews, alive);
+        rHosts.unite(SectionView::purgeOrphanFillets(ctx, scene));   // 예전에 지운 단면의 남은 R 도 정리
+        for (QSet<QString>::const_iterator h = rHosts.constBegin(); h != rHosts.constEnd(); ++h) {
+            regen.insert(*h);
+            frontRegen.insert(*h);
+        }
+    }
     // 스케치선을 끈 합친 부품의 결과 외형선("boolout:<A>")을 모두 지움 = 그 부품을 지운 것
     //   → 숨긴 스케치 선·A·B 기록도 삭제 (남겨 두면 저장 모양으로 3D 에 계속 나옴). 일부만 지우면 그대로
     for (QSet<QString>::const_iterator t = touchedViews.constBegin(); t != touchedViews.constEnd(); ++t) {
@@ -1132,6 +1231,32 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
                 else
                     reg->unregisterSymbol(e.key());
                 regen.insert(ei.props.value(QStringLiteral("Host")).toString());
+                // 정면 모서리 R 의 호를 지움 (2026-12-05, 측면도 R 과 같은 방식) — 투상도가 없는 판이어도
+                //   정면 외형을 다시 그려야 R 이 빠짐 (아래 다시 그리기는 투상도가 있는 판만 봄)
+                if (ei.props.value(QStringLiteral("FilletFront")).toBool())
+                    frontRegen.insert(ei.props.value(QStringLiteral("Host")).toString());
+                // 대칭 편집으로 함께 만든 짝 R (같은 SymGroup) 도 지움 — 한쪽 호만 지워도 양쪽이 빠짐 (PartSymmetry, 2026-12-05)
+                if (!ei.props.value(QStringLiteral("SymGroup")).toString().isEmpty()) {
+                    const QString group = ei.props.value(QStringLiteral("SymGroup")).toString();
+                    QStringList mates;
+                    const QMap<QString, SymbolInfo> &all = reg->allSymbols();
+                    for (QMap<QString, SymbolInfo>::const_iterator m = all.constBegin(); m != all.constEnd(); ++m) {
+                        if (m.value().type == QLatin1String("MechExtrude") &&
+                            m.value().props.value(QStringLiteral("SymGroup")).toString() == group)
+                            mates << m.key();
+                    }
+                    for (int k = 0; k < mates.size(); ++k) {
+                        const SymbolInfo mi = reg->symbolInfo(mates.at(k));
+                        if (ctx->undoStack())
+                            ctx->undoStack()->push(new UnregisterSymbolCommand(reg, mates.at(k), mi));
+                        else
+                            reg->unregisterSymbol(mates.at(k));
+                        const QString mh = mi.props.value(QStringLiteral("Host")).toString();
+                        regen.insert(mh);
+                        if (mi.props.value(QStringLiteral("FilletFront")).toBool())
+                            frontRegen.insert(mh);
+                    }
+                }
             }
         }
     }
@@ -1181,14 +1306,17 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
         regen.insert(host);
     }
     // 판 스케치 선을 지워 모양을 잃은 판 기록도 지움 (남기면 나중에 같은 자리 다른 선을 잡아 되살아남)
-    if (!eraseBox.isNull())
+    if (!eraseBox.isNull()) {
         ExtrudeTargets::purgeDeadPlates(ctx, scene, eraseBox, true);
+        // 단면 회전체(영역 방식)도 같은 이유로 — 지운 회전체가 저장 모양으로 부품 3D 보기에 계속 나왔음 (2026-12-04)
+        ExtrudeTargets::purgeDeadRevolves(ctx, scene, eraseBox);
+    }
     int n = 0;
     {
         // 기록 정리는 위에서 끝남 — 다시 그리는 동안은 판 모양·구멍 계산을 한 번만 (ERASE 지연 줄이기)
         PartPlacement::CacheScope cache(scene);
         for (QSet<QString>::const_iterator it = regen.constBegin(); it != regen.constEnd(); ++it)
-            if (reg->hasSymbol(*it) && !viewsOf(reg->symbolInfo(*it)).isEmpty()) {
+            if (reg->hasSymbol(*it) && (!viewsOf(reg->symbolInfo(*it)).isEmpty() || frontRegen.contains(*it))) {
                 regeneratePart(ctx, scene, *it);
                 ++n;
             }
@@ -1221,6 +1349,8 @@ int ProjectionView::regenerateAll(IAppContext *ctx, MyGraphicsScene *scene)
                 ExtrudeFeature::removeSameStandalone(scene, ctx->undoStack(), area, true);
         }
     }
+    // 정리: 지운 단면 평면을 가리키는 모서리 R 기록 (예전 버전에서 단면 평면을 지워도 남았음, 2026-12-06)
+    SectionView::purgeOrphanFillets(ctx, scene);
     const QMap<QString, SymbolInfo> all = scene->symbolRegistry()->allSymbols();
     int count = 0;
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
@@ -1641,6 +1771,16 @@ int ProjectionView::syncHoleLinks(IAppContext *ctx, MyGraphicsScene *scene, cons
         for (int v = 0; v < views.size() && !near; ++v) {
             const QString id = views.at(v).toObject().value(QStringLiteral("id")).toString();
             near = viewBox.contains(id) && viewBox.value(id).adjusted(-1.0, -1.0, 1.0, 1.0).intersects(a);
+        }
+        // 단면도 만들기로 만든 단면 (Sections, 선 태그 "sect:<부품>:<id>") 안에 놓은 구멍도 이 부품의 구멍
+        //   (2026-12-05, 사용자 보고: 단면 평면에 구멍을 놓아도 정면·측면도·3D 에 안 생겼음 — 다시 그리기가 안 돌았음)
+        if (!near && plate) {
+            const QJsonArray secs =
+                QJsonDocument::fromJson(it.value().props.value(QStringLiteral("Sections")).toString().toUtf8()).array();
+            for (int s = 0; s < secs.size() && !near; ++s) {
+                const QString id = QStringLiteral("sect:%1:%2").arg(it.key(), secs.at(s).toObject().value(QStringLiteral("id")).toString());
+                near = viewBox.contains(id) && viewBox.value(id).adjusted(-1.0, -1.0, 1.0, 1.0).intersects(a);
+            }
         }
         if (!near && plate) {
             const QJsonArray b = QJsonDocument::fromJson(it.value().props.value(QStringLiteral("Box")).toString().toUtf8()).array();
@@ -2295,6 +2435,7 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
 {
     if (!scene)
         return;
+    PartPlacement::CacheScope plateCache(scene);        // 판 구멍·뷰 계산을 한 번만 (반쪽 보기, 2026-12-05)
     // 숨긴 측면도들 (회전 부품만 — 구멍 연결이 측면도 기준)
     QList<SideViewInfo> hiddenViews;
     const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
@@ -2338,6 +2479,10 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
             if (v.value(QStringLiteral("concealed")).toBool() && v.value(QStringLiteral("kind")).toInt() != Front)
                 hiddenIds.insert(v.value(QStringLiteral("id")).toString());
         }
+        // 반쪽 보기(대칭 생략)의 숨는 쪽에 놓은 구멍도 화면에서만 숨김 (2026-12-05)
+        const QSet<const QGraphicsItem *> halfHidden = HalfView::concealedHoles(scene, it.key());
+        for (QSet<const QGraphicsItem *>::const_iterator h = halfHidden.constBegin(); h != halfHidden.constEnd(); ++h)
+            auxHidden.insert(*h);
         if (hiddenIds.isEmpty())
             continue;
         const QList<PlateHole> phs = PlateView::holes(scene, it.key());
@@ -2690,4 +2835,333 @@ void ProjectionView::drawAuxHoles(IAppContext *ctx, MyGraphicsScene *scene, cons
             addItem(ctx, scene, ef->createLine(QLineF(P0 + m * (sgn * r), P1 + m * (sgn * r)), hidPen), hidLayer, viewId);
     }
     Q_UNUSED(Dx);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MOVE 로 투상도 옮기기 (2026-12-05)
+// ─────────────────────────────────────────────────────────────────────────────
+namespace {
+// 뷰 기록의 지금 param (부품을 옮겼으면 ax/ay 를 기준점 따라 옮겨 다시 계산 — regeneratePart 와 같은 식)
+double currentParam(const QJsonObject &v, int kind, const QPointF &a0, double angleDeg, const QPointF &ref)
+{
+    double param = v.value(QStringLiteral("param")).toDouble();
+    if (v.contains(QStringLiteral("ax"))) {
+        const QPointF anc(v.value(QStringLiteral("ax")).toDouble() + ref.x() - v.value(QStringLiteral("rx")).toDouble(),
+                          v.value(QStringLiteral("ay")).toDouble() + ref.y() - v.value(QStringLiteral("ry")).toDouble());
+        param = ProjectionView::paramFor(kind, a0, angleDeg, anc);
+    }
+    return param;
+}
+} // namespace
+
+QList<ProjectionView::ViewMove> ProjectionView::wholeViewsIn(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &items)
+{
+    QList<ViewMove> out;
+    if (!scene || items.isEmpty())
+        return out;
+    PartPlacement::CacheScope plateCache(scene);        // 읽기만 — 판 기준점 계산을 한 번만
+    // 고른 것 중 투상도 태그 (없으면 볼 것 없음)
+    QSet<QString> tags;
+    for (QSet<QGraphicsItem *>::const_iterator it = items.constBegin(); it != items.constEnd(); ++it) {
+        const QString t = (*it)->data(MECH_VIEW_ID).toString();
+        if (!t.isEmpty())
+            tags.insert(t);
+    }
+    if (tags.isEmpty())
+        return out;
+    // 그 태그의 뷰 선 전부 (한 번 훑기)
+    QHash<QString, QList<QGraphicsItem *>> byTag;
+    const QList<QGraphicsItem *> all = scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+        const QString t = all.at(i)->data(MECH_VIEW_ID).toString();
+        if (!t.isEmpty() && tags.contains(t))
+            byTag[t] << all.at(i);
+    }
+    const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+        const QJsonArray views = viewsOf(it.value());
+        for (int i = 0; i < views.size(); ++i) {
+            const QJsonObject v = views.at(i).toObject();
+            const QString id = v.value(QStringLiteral("id")).toString();
+            const int kind = v.value(QStringLiteral("kind")).toInt();
+            if (id.isEmpty() || kind == Front || !tags.contains(id))
+                continue;
+            const QList<QGraphicsItem *> &lines = byTag[id];
+            bool whole = !lines.isEmpty();
+            QRectF area;
+            for (int k = 0; k < lines.size() && whole; ++k) {
+                whole = items.contains(lines.at(k));
+                area = area.isNull() ? lines.at(k)->sceneBoundingRect() : area.united(lines.at(k)->sceneBoundingRect());
+            }
+            if (!whole)
+                continue;
+            QPointF a0, ref;
+            double angleDeg = 0.0;
+            QString name;
+            if (!partFrame(scene, it.key(), a0, angleDeg, name, &ref))
+                continue;
+            const double param = currentParam(v, kind, a0, angleDeg, ref);
+            const QPointF d = anchorFor(kind, a0, angleDeg, param + 1.0) - anchorFor(kind, a0, angleDeg, param);
+            const double len = std::hypot(d.x(), d.y());
+            if (len < 1e-9)
+                continue;
+            ViewMove vm;
+            vm.part = it.key();
+            vm.viewId = id;
+            vm.kind = kind;
+            vm.ref = ref;
+            vm.dir = d / len;
+            vm.area = area;
+            out << vm;
+        }
+    }
+    return out;
+}
+
+QPointF ProjectionView::constrainViewMove(const QList<ViewMove> &views, const QSet<QGraphicsItem *> &items,
+                                          const QPointF &delta, bool *constrained, bool *viewOnly)
+{
+    if (constrained)
+        *constrained = false;
+    if (viewOnly)
+        *viewOnly = false;
+    if (views.isEmpty())
+        return delta;
+    const QPointF dir = views.first().dir;
+    QSet<QString> ids;
+    QList<QRectF> areas;
+    for (int i = 0; i < views.size(); ++i) {
+        const QPointF d = views.at(i).dir;
+        if (std::fabs(d.x() * dir.y() - d.y() * dir.x()) > 1e-6)
+            return delta;                               // 정렬 방향이 다른 뷰가 섞임 (측면도 + 평면도)
+        ids.insert(views.at(i).viewId);
+        // 뷰 밖에 조금 떨어져 놓인 치수·글자도 그 뷰 것으로 봄
+        const QRectF a = views.at(i).area;
+        const double m = std::max(15.0, 0.2 * std::max(a.width(), a.height()));
+        areas << a.adjusted(-m, -m, m, m);
+    }
+    for (QSet<QGraphicsItem *>::const_iterator it = items.constBegin(); it != items.constEnd(); ++it) {
+        const QString t = (*it)->data(MECH_VIEW_ID).toString();
+        if (!t.isEmpty()) {
+            if (!ids.contains(t))
+                return delta;                           // 다른 뷰·정면 선도 함께 → 자유 이동
+            continue;
+        }
+        const QPointF c = (*it)->sceneBoundingRect().center();
+        bool inside = false;
+        for (int k = 0; k < areas.size() && !inside; ++k)
+            inside = areas.at(k).contains(c);
+        if (!inside)
+            return delta;                               // 뷰 밖의 객체(정면 스케치 등)도 함께
+    }
+    if (viewOnly)
+        *viewOnly = true;
+    const QPointF out = dir * (delta.x() * dir.x() + delta.y() * dir.y());
+    if (constrained)
+        *constrained = std::hypot(out.x() - delta.x(), out.y() - delta.y()) > 1e-9;
+    return out;
+}
+
+int ProjectionView::followViewMove(IAppContext *ctx, MyGraphicsScene *scene, const QList<ViewMove> &views,
+                                   QSet<QGraphicsItem *> &moved, const QPointF &delta,
+                                   const QStringList &movedParts)
+{
+    if (!ctx || !scene || views.isEmpty())
+        return 0;
+    // 판 모양·구멍 계산을 한 번만 (없으면 수 초). 여기서 바꾸는 것은 뷰 자리 기록과 숨긴 구멍 위치뿐 —
+    //   구멍 목록은 기록을 바꾼 뒤 처음 계산하고, 판 모양(기준점)은 뷰 자리와 무관
+    PartPlacement::CacheScope plateCache(scene);
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    QUndoStack *undo = ctx->undoStack();
+    // 부품마다 한 번에 기록을 바꿈
+    QMap<QString, QList<ViewMove>> byPart;
+    for (int i = 0; i < views.size(); ++i)
+        byPart[views.at(i).part] << views.at(i);
+    int count = 0;
+    for (QMap<QString, QList<ViewMove>>::const_iterator it = byPart.constBegin(); it != byPart.constEnd(); ++it) {
+        const QString &part = it.key();
+        // 부품째 옮겼으면 뷰는 기준점을 따라 이미 같이 감 (기록을 또 옮기면 두 번)
+        if (movedParts.contains(part))
+            continue;
+        QPointF a0, ref;
+        double angleDeg = 0.0;
+        QString name;
+        if (!partFrame(scene, part, a0, angleDeg, name, &ref))
+            continue;
+        if (QLineF(ref, it.value().first().ref).length() > 1e-6)
+            continue;
+        const SymbolInfo oldInfo = reg->symbolInfo(part);
+        QJsonArray vj = viewsOf(oldInfo);
+        QList<QPair<QString, QPointF>> shifted;          // (뷰, 옮긴 양)
+        for (int k = 0; k < vj.size(); ++k) {
+            QJsonObject v = vj.at(k).toObject();
+            const QString id = v.value(QStringLiteral("id")).toString();
+            const ViewMove *vm = nullptr;
+            for (int m = 0; m < it.value().size() && !vm; ++m)
+                if (it.value().at(m).viewId == id)
+                    vm = &it.value().at(m);
+            if (!vm)
+                continue;
+            const QPointF dd = vm->dir * (delta.x() * vm->dir.x() + delta.y() * vm->dir.y());
+            if (std::hypot(dd.x(), dd.y()) < 1e-9)
+                continue;
+            const int kind = v.value(QStringLiteral("kind")).toInt();
+            const double param = currentParam(v, kind, a0, angleDeg, ref);
+            const QPointF anc = anchorFor(kind, a0, angleDeg, param) + dd;
+            v.insert(QStringLiteral("ax"), anc.x());
+            v.insert(QStringLiteral("ay"), anc.y());
+            v.insert(QStringLiteral("rx"), ref.x());
+            v.insert(QStringLiteral("ry"), ref.y());
+            v.insert(QStringLiteral("param"), paramFor(kind, a0, angleDeg, anc));
+            vj.replace(k, v);
+            shifted << qMakePair(id, dd);
+        }
+        if (shifted.isEmpty())
+            continue;
+        SymbolInfo info = oldInfo;
+        info.props[QStringLiteral("Views")] = QString::fromUtf8(QJsonDocument(vj).toJson(QJsonDocument::Compact));
+        if (undo)
+            undo->push(new UpdateRegistryCommand(reg, part, oldInfo, info));
+        else
+            reg->registerSymbol(part, info);
+        count += shifted.size();
+        // 선택되지 않은 숨긴 구멍(반쪽 보기 숨는 쪽 등)과 그 중심선도 뷰와 함께 — 판 구멍은 뷰 기준 상대 위치
+        if (!PlateView::isPlate(scene, part))
+            continue;
+        const QList<PlateHole> phs = PlateView::holes(scene, part);
+        QSet<QString> gids;
+        for (int h = 0; h < phs.size(); ++h) {
+            CadItem *hi = const_cast<CadItem *>(dynamic_cast<const CadItem *>(phs.at(h).item));
+            if (!hi || moved.contains(hi) || !hi->data(MECH_CONCEALED_HOLE).toBool())
+                continue;
+            for (int s = 0; s < shifted.size(); ++s) {
+                if (shifted.at(s).first != phs.at(h).viewId)
+                    continue;
+                const QPointF dd = shifted.at(s).second;
+                if (undo)
+                    undo->push(new MoveEntityCommand(hi, MyVector(dd.x(), dd.y())));
+                else
+                    hi->move(MyVector(dd.x(), dd.y()));
+                moved.insert(hi);
+                const QString g = hi->data(HOLE_DATA_GROUP_ID).toString();
+                if (!g.isEmpty())
+                    gids.insert(g + QLatin1Char('|') + QString::number(dd.x(), 'g', 17) + QLatin1Char('|') +
+                                QString::number(dd.y(), 'g', 17));
+            }
+        }
+        if (!gids.isEmpty()) {
+            const QList<QGraphicsItem *> all = scene->items();
+            for (int i = 0; i < all.size(); ++i) {
+                CadItem *ci = dynamic_cast<CadItem *>(all.at(i));
+                if (!ci || dynamic_cast<HoleItem *>(ci) || moved.contains(ci))
+                    continue;
+                const QString g = ci->data(HOLE_DATA_GROUP_ID).toString();
+                if (g.isEmpty())
+                    continue;
+                for (QSet<QString>::const_iterator gi = gids.constBegin(); gi != gids.constEnd(); ++gi) {
+                    const QStringList parts = gi->split(QLatin1Char('|'));
+                    if (parts.size() != 3 || parts.at(0) != g)
+                        continue;
+                    const MyVector dv(parts.at(1).toDouble(), parts.at(2).toDouble());
+                    if (undo)
+                        undo->push(new MoveEntityCommand(ci, dv));
+                    else
+                        ci->move(dv);
+                    moved.insert(ci);
+                }
+            }
+        }
+    }
+    return count;
+}
+
+int ProjectionView::followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &movedParts,
+                                        QSet<QGraphicsItem *> &moved, const QPointF &delta)
+{
+    if (!ctx || !scene || movedParts.isEmpty() || std::hypot(delta.x(), delta.y()) < 1e-12)
+        return 0;
+    // 옮긴 판의 측면도·평면도 (정면 제외, 숨긴 뷰는 선이 없어 제외) 중 뷰 선이 옮겨지지 않은 것의 범위
+    const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
+    QSet<QString> ids;
+    for (int p = 0; p < movedParts.size(); ++p) {
+        QMap<QString, SymbolInfo>::const_iterator it = syms.constFind(movedParts.at(p));
+        if (it == syms.constEnd() || !PlateView::isPlate(scene, it.key()))
+            continue;
+        const QJsonArray views = viewsOf(it.value());
+        for (int i = 0; i < views.size(); ++i) {
+            const QJsonObject v = views.at(i).toObject();
+            if (v.value(QStringLiteral("kind")).toInt() != Front)
+                ids.insert(v.value(QStringLiteral("id")).toString());
+        }
+    }
+    ids.remove(QString());
+    if (ids.isEmpty())
+        return 0;
+    QHash<QString, QRectF> areas;
+    QSet<QString> wholeMoved;                           // 뷰 선까지 함께 옮겼으면 구멍도 사용자가 골랐을 것
+    const QList<QGraphicsItem *> all = scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+        const QString t = all.at(i)->data(MECH_VIEW_ID).toString();
+        if (t.isEmpty() || !ids.contains(t))
+            continue;
+        if (moved.contains(all.at(i)))
+            wholeMoved.insert(t);
+        const QRectF r = all.at(i)->sceneBoundingRect();
+        areas[t] = areas.contains(t) ? areas.value(t).united(r) : r;
+    }
+    QList<QRectF> boxes;
+    for (QHash<QString, QRectF>::const_iterator a = areas.constBegin(); a != areas.constEnd(); ++a)
+        if (!wholeMoved.contains(a.key()))
+            boxes << a.value().adjusted(-0.5, -0.5, 0.5, 0.5);
+    if (boxes.isEmpty())
+        return 0;
+    // 그 범위 안의 구멍 (숨긴 것 포함) + 대칭 짝 (반쪽 보기 숨는 쪽은 뷰 선 범위 밖)
+    QList<HoleItem *> holes;
+    QSet<HoleItem *> seen;
+    for (int i = 0; i < all.size(); ++i) {
+        HoleItem *hi = dynamic_cast<HoleItem *>(all.at(i));
+        if (!hi || moved.contains(hi) || seen.contains(hi))
+            continue;
+        const QPointF c = hi->sceneTransform().map(hi->holeData().position.toPointF());
+        bool in = false;
+        for (int b = 0; b < boxes.size() && !in; ++b)
+            in = boxes.at(b).contains(c);
+        if (!in)
+            continue;
+        holes << hi;
+        seen.insert(hi);
+        const QList<HoleItem *> mates = HoleSymLink::partners(hi);
+        for (int m = 0; m < mates.size(); ++m)
+            if (!moved.contains(mates.at(m)) && !seen.contains(mates.at(m))) {
+                holes << mates.at(m);
+                seen.insert(mates.at(m));
+            }
+    }
+    if (holes.isEmpty())
+        return 0;
+    QUndoStack *undo = ctx->undoStack();
+    const MyVector dv(delta.x(), delta.y());
+    QSet<QString> gids;
+    for (int h = 0; h < holes.size(); ++h) {
+        if (undo)
+            undo->push(new MoveEntityCommand(holes.at(h), dv));
+        else
+            holes.at(h)->move(dv);
+        moved.insert(holes.at(h));
+        const QString g = holes.at(h)->data(HOLE_DATA_GROUP_ID).toString();
+        if (!g.isEmpty())
+            gids.insert(g);
+    }
+    // 구멍과 함께 만든 중심선
+    for (int i = 0; i < all.size(); ++i) {
+        CadItem *ci = dynamic_cast<CadItem *>(all.at(i));
+        if (!ci || dynamic_cast<HoleItem *>(ci) || moved.contains(ci) || !gids.contains(ci->data(HOLE_DATA_GROUP_ID).toString()))
+            continue;
+        if (undo)
+            undo->push(new MoveEntityCommand(ci, dv));
+        else
+            ci->move(dv);
+        moved.insert(ci);
+    }
+    return int(holes.size());
 }

@@ -571,8 +571,13 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
         EdgeFillet::migrate(scene);
         // 스케치선을 끈 합친 판의 저장 모양을 지금 선으로 (옛 저장 모양은 호가 거칠어 3D 둥근 면이 띠로 보였음)
         ExtrudeFeature::refreshHiddenRegions(scene);
+        // 없는 판을 가리키는 합치기 연결 정리 (합친 판 A 를 다시 돌출해 남은 연결 → 다시 합칠 수 없었음, 2026-12-06)
+        ExtrudeFeature::purgeDanglingBool(scene);
         // 스케치를 지워 모양을 잃은 판 기록 정리 (예전엔 남아 있다가 같은 자리에 그린 선으로 되살아났음)
         ExtrudeTargets::purgeDeadPlates(m_ctx, scene, QRectF(), false);
+        // 합친 회전체의 구멍이 판을 뚫는 규칙(2026-12-04) 전에 그린 외형선 → 지금 규칙으로 한 번 다시 그림
+        //   (구멍 안에 남은 갈비살 판 선 자동 삭제)
+        PartPlacement::refreshBoreOutlines(m_ctx, scene);
 
         db.close();
     }
@@ -1349,6 +1354,9 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
             // 찾을 수 있도록 태그를 보존한다.
             const QString holeGid = item->data(HOLE_DATA_GROUP_ID).toString();
             if (!holeGid.isEmpty()) propObj.insert("holeGroupId", holeGid);
+            // 대칭 짝 구멍 묶음 (HoleSymLink, 2026-12-05)
+            const QString holeSym = item->data(HOLE_DATA_SYM_GROUP).toString();
+            if (!holeSym.isEmpty()) propObj.insert("holeSymGroup", holeSym);
         }
     } else if (type == "Leader") {
         LeaderItem *ld = dynamic_cast<LeaderItem *>(item);
@@ -1802,6 +1810,8 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
         if (newItem) {
             const QString holeGid = propObj["holeGroupId"].toString();
             if (!holeGid.isEmpty()) newItem->setData(HOLE_DATA_GROUP_ID, holeGid);
+            const QString holeSym = propObj["holeSymGroup"].toString();
+            if (!holeSym.isEmpty()) newItem->setData(HOLE_DATA_SYM_GROUP, holeSym);
         }
     } else if (type == "Leader") {
         MyLeader d;

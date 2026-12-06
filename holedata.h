@@ -19,4 +19,8 @@ static constexpr int HOLE_SECTION_DIR_X = 224;                 // double
 static constexpr int HOLE_SECTION_DIR_Y = 225;                 // double
 static constexpr int HOLE_SECTION_MATERIAL_THICKNESS = 226;    // double
 
+// 대칭 편집 2단계 (2026-12-05, HoleSymLink): 대칭 부품에서 거울 자리에 함께 만든 짝 구멍 묶음.
+// 같은 값(UUID)을 가진 HoleItem 끼리 짝 — 속성·이동·지우기가 같이 따라감. 파일에 "holeSymGroup" 으로 저장
+static constexpr int HOLE_DATA_SYM_GROUP = 227;                 // QString UUID
+
 #endif // HOLEDATA_H

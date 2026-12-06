@@ -14,6 +14,7 @@ class MyGraphicsScene;
 class IAppContext;
 class QGraphicsItem;
 class QUndoStack;
+struct SymbolInfo;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ExtrudeFeature — 측면도에 그린 닫힌 공간을 축 방향으로 돌출 (메뉴 "3D 기계용 > 돌출", 명령 ext3d)
@@ -42,6 +43,13 @@ struct ExtrudeInfo {
     bool edgeFillet = false; // 모서리 R 조각 (plateBoss 의 하나, FILLET 으로 판 투상도 선)
     double filletS = 0.0, filletZ = 0.0, filletR = 0.0;   // 모서리 R: 꼭짓점 (s, Z) · 반지름
     int filletDs = 0, filletDz = 0;                        // 모서리 R: 조각 사분면 방향
+    // 원호–직선 R (2026-12-05, 사용자 요청: 측면도에서 하우징 원호와 수직판 사이 R) — 사분면 R 이 아니라
+    //   조각 고리(rings)를 기록에 그대로 저장. filletS/Z = R 호 중심, Ds = Dz = 0. 좌표는 뷰 (s, Z)
+    bool filletFree = false;
+    QPointF filletT1, filletT2;   // 접점: T1 = 직선(면) 위, T2 = 원 위
+    QPointF filletCc;             // 닿는 원(회전체 외형)의 중심 (s, Z)
+    double filletCr = 0.0;        // 닿는 원의 반지름
+    QPointF filletP;              // 직선과 원이 만나는 점 (원래 각진 꼭짓점) — 원의 T2~P 구간이 조각 속
     bool filletPath = false;   // 둘레 R: 판 윗면·아랫면 모서리를 경로(곧은 면 구간 또는 접선으로 이어진 둘레)를 따라 깎음
     QList<QPointF> filletPathPts;   // 둘레 R 경로 (도면 X, Y — 판 외곽 고리 순서)
     bool filletPathClosed = false;  // 둘레 R 경로가 한 바퀴인가
@@ -192,6 +200,14 @@ public:
     //   skipBool = 부품 합치기에 쓰인 판(A·B)은 지우지 않음 (돌기·파내기 등록에서 부를 때)
     static void removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region,
                                      bool skipBool = false);
+    // 같은 공간을 다시 돌출해 지운 옛 판(oldIds, 지우기 전 기록 = before)의 부품 합치기 연결을 새 판(newId)으로 옮김 (undo 가능)
+    //   — 합친 판 A 를 다시 돌출하면 B 판·회전체 배치의 BoolInto 가 없는 판을 가리켜 다시 합칠 수도 없던 문제 (2026-12-06)
+    static void relinkBool(MyGraphicsScene *scene, QUndoStack *undo, const QMap<QString, SymbolInfo> &before,
+                           const QStringList &oldIds, const QString &newId);
+    // 없는 부품을 가리키는 합치기 연결(BoolInto, Bool 항목의 with)을 지움. 반환 = 고친 기록 수
+    //   파일 연 직후(undo 없음), 판 기록을 지운 뒤(removeRecord·purgeDeadPlates — 스케치를 지워 A 판이 사라져도
+    //   B 판·회전체 배치가 "이미 합친 것" 으로 남아 다시 합칠 수 없던 문제, 2026-12-06)
+    static int purgeDanglingBool(MyGraphicsScene *scene, QUndoStack *undo = nullptr);
     static QString registerStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QRectF &box,
                                       const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
                                       double zStart, double depth, bool symmetric, QString *error);

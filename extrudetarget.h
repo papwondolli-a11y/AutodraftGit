@@ -70,6 +70,12 @@ public:
     //   잡아 지웠던 판이 3D 에 되살아났음 (2026-12-01). area 가 있으면 등록 사각(Box)이 그와 겹치는 판만.
     //   withUndo = false: 파일을 연 직후 정리 (실행 취소 기록 없음). 반환 = 지운 판 수
     static int purgeDeadPlates(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area, bool withUndo);
+    // 스케치 선을 ERASE 로 지워 모양을 잃은 영역 방식 회전체 기록 지우기 (2026-12-04, 사용자 보고:
+    //   회전체를 지워도 기록이 남아 저장 모양으로 부품 3D 보기에 계속 나왔음).
+    //   그 회전체의 배치(부품 합치기 포함)·투상도 선도 함께 지운다. 실행 취소 가능 (ERASE 매크로 안에서).
+    //   area = 지운 선들의 범위 — 등록 사각(Box)이 그와 겹치는 회전체만 본다. 반환 = 지운 회전체 수
+    //   해칭 방식 회전체(단면 원기둥 등, 2026-12-05)는 태그된 해칭이 하나도 남지 않았으면 지운다 (범위 무관)
+    static int purgeDeadRevolves(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area);
 };
 
 #endif // EXTRUDETARGET_H

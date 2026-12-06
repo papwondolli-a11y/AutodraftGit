@@ -145,6 +145,9 @@ void HatchTool::mousePress(QPointF pos, Qt::MouseButton button) {
                 m_selectedItems.append(ci);
             }
         }
+        // 중심선 레이어(도면틀 설정하기) 객체는 경계 후보에서 뺌 — 방을 가로지르는 중심선에서
+        // 해치 영역이 끊기지 않도록 (블록 속 중심선도 같은 규칙)
+        m_selectedItems = AdvancedBoundaryFinder::excludeCenterLineItems(m_selectedItems);
 
         m_scene->setGhostPath(QPainterPath(), false);
 

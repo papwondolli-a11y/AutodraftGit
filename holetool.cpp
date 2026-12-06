@@ -2,6 +2,7 @@
 #include "holedata.h"
 #include "holedialog.h"
 #include "holeitem.h"
+#include "holesymlink.h"
 #include "projectionview.h"
 #include "cadcommands.h"
 #include "commanddock.h"
@@ -257,7 +258,8 @@ void HoleTool::mouseMove(QPointF pos) {
     MyHole tmp = m_pendingData;
     tmp.position = MyVector(finalPos);
     HoleItem tmpItem(tmp);
-    updateGhostPreview(tmpItem.geometryPath(), currentLayerName());
+    // 대칭 편집이 켜진 부품이면 거울 자리 구멍도 미리 보여 줌 (Shift = 한쪽만)
+    updateGhostPreview(HoleSymLink::withMirrors(m_scene, tmpItem.geometryPath(), finalPos), currentLayerName());
 }
 
 // pos를 기준(첫 번째 구멍 위치)으로, X/Y 배열 갯수·간격이 1보다 크면 격자 형태로
@@ -269,11 +271,14 @@ void HoleTool::placeItemAndReset(const MyVector &pos) {
 
     if (ctx && ctx->undoStack()) {
         ctx->undoStack()->beginMacro(QObject::tr("구멍 생성"));
+        QList<HoleItem *> made;
         for (int j = 0; j < countY; ++j) {
             for (int i = 0; i < countX; ++i) {
-                createHoleAt(pos + MyVector(i * m_arraySpacingX, j * m_arraySpacingY));
+                made << createHoleAt(pos + MyVector(i * m_arraySpacingX, j * m_arraySpacingY));
             }
         }
+        // 대칭 편집이 켜진 부품이면 거울 자리에도 짝 구멍 (Shift = 이번만 한쪽, 2026-12-05)
+        HoleSymLink::mirrorNew(ctx, m_scene, made);
         // [3D 기계용] 단면 회전체 측면도에 뚫은 구멍 → 3D·다른 투상도·정면 구멍 단면 갱신
         //   구멍을 놓은 자리와 겹치는 부품만 다시 그림 (예전엔 투상도가 있는 모든 부품을 다시 그려 매우 느렸음)
         {
@@ -296,7 +301,7 @@ void HoleTool::placeItemAndReset(const MyVector &pos) {
 }
 
 // 지정된 위치 하나에 구멍(+ 중심선) 하나를 생성. undo 매크로 경계는 호출부(placeItemAndReset)에서 관리.
-void HoleTool::createHoleAt(const MyVector &pos) {
+HoleItem *HoleTool::createHoleAt(const MyVector &pos) {
     MyHole data = m_pendingData;
     data.position = pos;
     HoleItem *item = new HoleItem(data);
@@ -331,6 +336,7 @@ void HoleTool::createHoleAt(const MyVector &pos) {
     }
 
     if (data.showCenterLine) addCenterLines(pos, data.outerRadius() * 2.0, groupId);
+    return item;
 }
 
 // CircleCenterTool::addCenterLines와 동일한 방식 — 중심선을 HoleItem 자체 도형이

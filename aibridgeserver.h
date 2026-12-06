@@ -91,6 +91,8 @@ private:
   QJsonObject toolCreateCylinder(const QJsonObject &args);     // 원기둥 만들기 (cyl3d) 창 없이 / 고치기          // 부품 배치 (place3d) 창 없이
   QJsonObject toolMoveEntities(const QJsonObject &args);       // MOVE (보이는 객체 전체/사각 안) 창 없이
   QJsonObject toolBoolSketch(const QJsonObject &args);
+  QJsonObject toolHalfView(const QJsonObject &args);           // 대칭 부품 반쪽 보기 (판 측면도·평면도)
+  QJsonObject toolPartSymmetry(const QJsonObject &args);       // 부품 대칭 편집 (대칭면 켜기·끄기·판별)
   QJsonObject toolEdgeFillet(const QJsonObject &args);         // 합친 판 스케치선 끄기/켜기
   QJsonObject toolCreateRectangle(const QJsonObject &args);    // 그리기 탭 "사각형" (R 모서리 폴리라인/라인)
   QJsonObject toolDepthMove(const QJsonObject &args);          // 기준면에서 깊이만큼 축 방향 이동   // 해칭 단면 + 회전축 → 3D 기계용 회전체   // 기계 Tools 깊은 홈 볼베어링 (설정창 없이)

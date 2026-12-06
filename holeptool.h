@@ -8,6 +8,8 @@
 // 구멍을 생성하는 도구. [선택(S)] 옵션으로 원/호 2개를 고르면, 두 중심점의 정중앙을
 // 기준점으로, "작은 원(호) 반지름 + (큰 원(호) 반지름 - 작은 원(호) 반지름)/2" (두
 // 반지름의 평균)를 거리값으로 삼아 동일하게 범위/갯수 배열을 적용한다.
+class HoleItem;
+
 class HolePTool : public AbstractTool {
     Q_OBJECT
 public:
@@ -29,7 +31,7 @@ public:
 private:
     void cancelTool();
     void placeArrayAndReset(const MyVector &anchor, double distance);
-    void createHoleAt(const MyVector &pos, const MyVector &anchor);
+    HoleItem *createHoleAt(const MyVector &pos, const MyVector &anchor);   // 만든 구멍
     void showStartPrompt();
     void addCenterLines(const MyVector &center, double diameter, const MyVector &anchor, const QString &groupId);
     bool pickCircleOrArc(QPointF pos, MyVector &outCenter, double &outRadius);

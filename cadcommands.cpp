@@ -1,4 +1,6 @@
 #define CADCOMMANDS_CPP
+#include "holeitem.h"
+#include "holesymlink.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -174,13 +176,22 @@ ChangePropertyCommand::ChangePropertyCommand(CadItem *item, const QString &key,
 
 void ChangePropertyCommand::undo() {
   if (m_item) {
+    // 대칭 짝 구멍이면 짝도 같은 값으로 (위치는 거울) — 바꾸기 전 위치로 짝 관계를 판별 (HoleSymLink, 2026-12-05)
+    const HoleItem *hole = dynamic_cast<const HoleItem *>(m_item);
+    const QPointF before = hole ? hole->holeData().position.toPointF() : QPointF();
     m_item->setProperty(m_key, m_oldValue);
+    if (hole)
+      HoleSymLink::afterPropertyChange(m_item, m_key, before);
   }
 }
 
 void ChangePropertyCommand::redo() {
   if (m_item) {
+    const HoleItem *hole = dynamic_cast<const HoleItem *>(m_item);
+    const QPointF before = hole ? hole->holeData().position.toPointF() : QPointF();
     m_item->setProperty(m_key, m_newValue);
+    if (hole)
+      HoleSymLink::afterPropertyChange(m_item, m_key, before);
   }
 }
 

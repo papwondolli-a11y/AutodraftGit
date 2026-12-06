@@ -221,6 +221,7 @@ TOOLS = [
                         "각 선이 뻗은 방향으로 offsetX/offsetY 만큼 안쪽에 배치(모서리 기준 구멍). 지름·탭·카운터보어 등은 실제 mm. "
                         "응답의 paramsUsed 로 실제 값을 확인. 호출 1회 = 실행 취소 1단계."),
         "inputSchema": {"type": "object", "properties": {
+            "oneSide": {"type": "boolean", "description": "true = 대칭 편집이 켜진 부품이라도 거울 짝 구멍을 만들지 않음 (구멍 도구의 Shift)"},
             "at": {**POINT, "description": "구멍 중심 [x, y] (mm). refLine1/2 를 쓰면 생략"},
             "refLine1": {**POINT, "description": "기준선 1(X축 방향) 위의 점 [x, y]"},
             "refLine2": {**POINT, "description": "기준선 2(Y축 방향) 위의 점 [x, y]"},
@@ -251,6 +252,7 @@ TOOLS = [
                         "기준점=두 중심의 중점, distance=두 반지름의 평균(플랜지 외경·내경 사이에 볼트 구멍). 구멍 규격은 create_hole 과 같다. "
                         "호출 1회 = 실행 취소 1단계."),
         "inputSchema": {"type": "object", "properties": {
+            "oneSide": {"type": "boolean", "description": "true = 대칭 편집이 켜진 부품이라도 거울 짝 구멍을 만들지 않음 (구멍 도구의 Shift)"},
             "anchor": {**POINT, "description": "원형 배열 중심 [x, y] (mm). refCircle1/2 를 쓰면 생략"},
             "distance": {"type": "number", "minimum": 0, "description": "중심에서 구멍 중심까지 거리 (mm). anchor 방식에서 필수"},
             "refCircle1": {**POINT, "description": "기준 원/호 1 위의 점 [x, y]"},
@@ -840,11 +842,13 @@ TOOLS = [
                         "(union·subtract 만, 떨어져 있어도 허용 — 떨어진 덩어리 두 개인 한 부품). keepLines = true 면 배치 선을 "
                         "조립 점선으로 남기고, 아니면 A 외형에 흡수(선 없음). 응답 bIsPlacement. "
                         "b 가 원기둥·축·단면 회전체 배치(베어링 제외) 안의 점이면: union = 그 자리 하우징 구멍 대신 재료"
-                        "(정면 단면은 축선 깊이에서 잘린 폭으로 해칭, 3D 는 '<A>_합침N'), subtract = 공차 없이 부품 모양 그대로 구멍."),
+                        "(정면 단면은 축선 깊이에서 잘린 폭으로 해칭, 3D 는 '<A>_합침N'), subtract = 공차 없이 부품 모양 그대로 구멍. "
+                        "a 가 판이 아닌 단면(해칭) 원기둥 안의 점이면 b = 판형 배치를 그 원기둥에 합친다(union: 판이 Z 0 을 지나면 함께 해칭, "
+                        "3D 앞쪽 반 잘라 '<원기둥>_합침N' / subtract: 판 모양 홈, '<원기둥>_파내기N'). unmerge = true 면 그 원기둥에 합친 판 배치를 모두 풂."),
         "inputSchema": {"type": "object", "properties": {
             "a": POINT, "b": POINT,
             "op": {"type": "string", "enum": ["union", "subtract", "intersect"]},
-            "name": {"type": "string"}, "keepLines": {"type": "boolean"}},
+            "name": {"type": "string"}, "keepLines": {"type": "boolean"}, "unmerge": {"type": "boolean"}},
             "required": ["a", "b"]},
     },
     {
@@ -852,9 +856,12 @@ TOOLS = [
         "description": ("3D 기계용 '단면도 만들기'(section3d): 판·합친 부품을 Z = z 평면(정면 기준, + = 앞)에서 자른 정면 단면 C-C. "
                         "정면 자리에서 dy 만큼 세로로 옮긴 곳에 잘린 면(외형+ANSI31 해칭)과 절단면 뒤 판의 보이는 모서리를 그리고, "
                         "평면도가 있으면 절단선·화살표·기호도. 응답 label(A, B…), cutArea(잘린 면적), cutBox. "
-                        "frontSection = true/false 를 주면 단면도 대신 합친 부품 결과 외형을 정면 단면(해칭)/정면도로 바꾼다."),
+                        "frontSection = true/false 를 주면 단면도 대신 합친 부품 결과 외형을 정면 단면(해칭)/정면도로 바꾼다. "
+                        "y 를 주면 '단면 평면 만들기'(section3dplan): 정면도 높이 y(도면 Y) 가로 평면으로 잘라 위에서 본 단면 "
+                        "(가로는 평면도와 맞춤, 정면도에 절단선·아래 화살표, dy = 정면 기준점에서 Z = 0 줄까지 세로 거리, 생략하면 평면도 아래). "
+                        "응답 cutBoxXZ = 잘린 면 범위 (X, Z)."),
         "inputSchema": {"type": "object", "properties": {
-            "part": {"type": "string"}, "z": {"type": "number"}, "dy": {"type": "number"},
+            "part": {"type": "string"}, "z": {"type": "number"}, "y": {"type": "number"}, "dy": {"type": "number"},
             "frontSection": {"type": "boolean"}},
             "required": ["part"]},
     },
@@ -909,7 +916,9 @@ TOOLS = [
         "description": ("MOVE 명령(실제 이동 도구)을 창 없이: 화면에 보이는 최상위 객체 전체를 "
                         "delta=[dx,dy] 만큼 옮긴다(도면틀 포함). 돌출·파내기 기록·투상도 따라가기도 MOVE 와 같다."),
         "inputSchema": {"type": "object", "properties": {
-            "delta": POINT, "placement": {"type": "string", "description": "배치 이름(예 '축-1 배치-1')을 주면 그 배치 선만 옮김 (끼워진 베어링·커버는 따라감)"}},
+            "delta": POINT, "placement": {"type": "string", "description": "배치 이름(예 '축-1 배치-1')을 주면 그 배치 선만 옮김 (끼워진 베어링·커버는 따라감)"},
+            "window": {"type": "array", "items": {"type": "number"},
+                       "description": "[x0,y0,x1,y1] 창 선택처럼 상자 안에 완전히 든 보이는 객체만 옮김 (상자 안 숨긴 부품 배치도 같이)"}},
             "required": ["delta"]},
     },
     {
@@ -929,7 +938,34 @@ TOOLS = [
             "at": POINT, "r": {"type": "number"}, "tol": {"type": "number"}, "probe": {"type": "boolean"},
             "front": {"type": "boolean", "description": "true = 판 정면 외형·단면 A-A 꼭짓점(앞뒤로 뻗은 모서리)"},
             "curve": {"type": "boolean", "description": "true = 둘레 R: 보조 투상도·측면도에서 판 외곽 곡면 윤곽 끝 꼭짓점 → 윗면/아랫면 모서리를 경로를 따라 깎음"},
-            "all": {"type": "boolean", "description": "curve 일 때 true = 접선으로 이어진 모서리 전체(둥근 판이면 한 바퀴), false = 마주 보는 곧은 면 구간만"}},
+            "all": {"type": "boolean", "description": "curve 일 때 true = 접선으로 이어진 모서리 전체(둥근 판이면 한 바퀴), false = 마주 보는 곧은 면 구간만"},
+            "lines": {"type": "array", "items": {"type": "integer"}, "description": "FILLET 처럼 판 뷰 선 두 개 id (직선+직선 = 모서리 R, 직선+원/호 = 원호–직선 R)"},
+            "picks": {"type": "array", "items": POINT, "description": "lines 와 함께: 두 선을 클릭한 점 [[x,y],[x,y]] (클릭 쪽 모서리를 고름)"},
+            "oneSide": {"type": "boolean", "description": "lines 와 함께: true = 대칭 편집이 켜진 부품이라도 이번만 이 모서리 하나 (FILLET 의 Shift)"}},
+            "required": ["at"]},
+    },
+    {
+        "name": "part_symmetry",
+        "description": ("부품 대칭 편집 (선택 모드 오른쪽 클릭 > 대칭 편집): 부품(합친 판 묶음)에 대칭면을 켜면 정면 외형의 모서리 R(edge_fillet lines)이 "
+                        "거울 자리에도 같은 R 로 들어가고(SymGroup 짝), 한쪽 호를 지우면 짝도 지워진다. "
+                        "at = 정면도에서 부품 안의 점(또는 plate = 판 UUID), axis = x(좌우)|y(상하)|z(앞뒤), on = true(켜기, 기본)/false(끄기), "
+                        "detect = true 면 대칭인지 판별만. axis 없이 부르면 지금 켜진 대칭면(planes)과 짝 구멍 묶음(holeGroups)을 돌려준다. 대칭이 켜진 부품에 create_hole/create_hole_polar 로 구멍을 놓으면 거울 자리에 짝 구멍이 함께 생긴다(oneSide = true 면 한쪽만)."),
+        "inputSchema": {"type": "object", "properties": {
+            "at": POINT, "plate": {"type": "string"}, "axis": {"type": "string", "enum": ["x", "y", "z"]},
+            "on": {"type": "boolean"}, "detect": {"type": "boolean"},
+            "pairHoles": {"type": "boolean", "description": "true = 대칭이 켜진 부품에서 짝 없는 구멍R·구멍P 의 거울 자리에 짝 구멍 만들기"}}},
+    },
+    {
+        "name": "half_view",
+        "description": ("대칭 부품 반쪽 보기 (판 측면도·평면도 오른쪽 클릭 > 반쪽 보기): part_symmetry 로 대칭면을 켠 판의 투상도를 대칭선에서 잘라 "
+                        "한쪽만 그리고 대칭선 양 끝에 대칭 기호(짧은 평행선 두 줄)를 넣는다. 숨는 쪽 구멍R·구멍P 는 화면에서만 숨김(3D 그대로). "
+                        "at = 그 투상도 안의 점, axis = x|y|z (선택지가 하나면 생략), keep = left|right|top|bottom (남길 쪽) | off (전체 보기로). "
+                        "keep 없이 부르면 선택지(options)와 지금 상태(half)만. 숨는 쪽에 짝 없는 구멍·R 이 있으면 적용하지 않고 개수를 돌려줌 — "
+                        "pairHoles = true 면 구멍 짝을 만들고 적용, force = true 면 그대로 적용."),
+        "inputSchema": {"type": "object", "properties": {
+            "at": POINT, "axis": {"type": "string", "enum": ["x", "y", "z"]},
+            "keep": {"type": "string", "enum": ["left", "right", "top", "bottom", "off"]},
+            "pairHoles": {"type": "boolean"}, "force": {"type": "boolean"}},
             "required": ["at"]},
     },
     {

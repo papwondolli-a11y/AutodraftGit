@@ -168,6 +168,10 @@ QPainterPath ProjectionViewTool::previewAt(double param)
                         (m_hidden ? QLatin1Char('1') : QLatin1Char('0'));
     if (key != m_previewKey || m_previewPath.isEmpty()) {
         m_previewPath = ProjectionView::buildPart(m_scene, m_part, m_kind, param, m_hidden).path();
+        // 판(하우징)이면 지나가는·합친 회전체 배치의 선·원도 미리보기에 (실제 그리기 drawView 와 같은 선, 2026-12-04)
+        if (m_plate)
+            PartPlacement::drawInHousingView(getContext(), m_scene, m_part, QString(), m_kind, param, QString(),
+                                             &m_previewPath);
         m_previewParam = param;
         m_previewKey = key;
         return m_previewPath;
@@ -213,6 +217,11 @@ void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
                     CommandDock::Warning);
             return;
         }
+        // 그린 자리 그대로 판에 합친 회전체(원본)를 눌렀으면 그 합친 부품으로 (사용자 보고 2026-12-04:
+        //   회전체 + 판 두 개를 합친 뒤 회전체를 눌러 투상도를 만들면 회전체 원만 나오고 판이 빠졌음)
+        const QString mergedInto = PartPlacement::mergedPlateAt(m_scene, id, pos);
+        if (!mergedInto.isEmpty())
+            id = mergedInto;
         // 합친 부품(부품 합치기)의 판 B 를 골라도 묶음의 A 로 — 투상도는 A 에 기록되고 합친 덩어리 전체를 그림
         //   (사용자 요청 2026-11-28: 아래 판·위 판 어디를 골라도 같은 평면도)
         id = SectionView::groupOf(m_scene, id);

@@ -17,6 +17,8 @@
 #include "myline.h"
 #include "myspline.h"
 #include "mypolyline.h"
+#include "blockitem.h"
+#include "drawingsettingscommand.h"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 닫힌 공간 찾기
@@ -207,7 +209,80 @@ QPointF insidePoint(const QPolygonF& poly)
     const QPointF m = (a + b) * 0.5;
     return poly.containsPoint(m + n * off, Qt::OddEvenFill) ? m + n * off : m - n * off;
 }
+
+// ── 중심선 레이어 제외용 도우미 ──────────────────────────────────────────────
+
+// 객체가 실제로 속한 레이어 이름
+//   블록 속 객체가 "0" 레이어(또는 레이어 없음)이면 DXF 관례대로 감싼 블록의 레이어를 따름
+QString effectiveLayerName(const CadItem* item)
+{
+    QString name = item->layerName();
+    const QGraphicsItem* p = item->parentItem();
+    while ((name.isEmpty() || name == QLatin1String("0")) && p) {
+        if (const BlockItem* b = dynamic_cast<const BlockItem*>(p)) {
+            name = b->layerName();
+        }
+        p = p->parentItem();
+    }
+    return name;
+}
+
+// 블록 안(중첩 블록 포함)에 중심선 레이어 객체가 하나라도 있는지
+bool blockHasCenterLine(const BlockItem* block, const QString& centerLayer)
+{
+    const QList<CadItem*> kids = block->getItems();
+    for (int i = 0; i < kids.size(); ++i) {
+        const CadItem* k = kids.at(i);
+        if (!k || !k->isVisible())
+            continue;
+        if (effectiveLayerName(k) == centerLayer)
+            return true;
+        if (const BlockItem* sub = dynamic_cast<const BlockItem*>(k)) {
+            if (blockHasCenterLine(sub, centerLayer))
+                return true;
+        }
+    }
+    return false;
+}
+
+// 목록에 객체 하나를 (중복 없이) 넣음 — 중심선 객체는 빼고, 중심선이 든 블록은 풀어서 속 객체를 넣음
+void appendNonCenter(CadItem* item, const QString& centerLayer,
+                     QList<CadItem*>& out, std::set<const CadItem*>& seen)
+{
+    if (!item || !item->isVisible() || seen.count(item))
+        return;
+    seen.insert(item);
+    if (effectiveLayerName(item) == centerLayer)
+        return;                                         // 중심선은 경계가 아님
+    if (BlockItem* block = dynamic_cast<BlockItem*>(item)) {
+        if (blockHasCenterLine(block, centerLayer)) {
+            // 블록 통째 경로에는 중심선이 섞여 있으므로 블록 대신 속 객체를 하나씩 넣음
+            const QList<CadItem*> kids = block->getItems();
+            for (int i = 0; i < kids.size(); ++i)
+                appendNonCenter(kids.at(i), centerLayer, out, seen);
+            return;
+        }
+    }
+    out.append(item);
+}
 } // namespace
+
+QList<CadItem*> AdvancedBoundaryFinder::excludeCenterLineItems(const QList<CadItem*> &items) {
+    const QString centerLayer = DrawingSettingsCommand::s_centerLineLayer;
+    // 설정이 기본값("기본값 (현재 레이어)" = 빈 문자열)이거나 기본 레이어 "Default" 이면 빼지 않고 그대로 포함
+    //   — Default 레이어에는 벽선 등 일반 객체가 함께 있어 빼면 경계가 사라짐 (2026-12-04)
+    if (centerLayer.isEmpty() || centerLayer.compare(QLatin1String("Default"), Qt::CaseInsensitive) == 0)
+        return items;
+
+    // 씬 검색 결과에는 블록과 그 속 객체가 함께 들어 있음 — 중심선 없는 블록은 블록 통째 경로로
+    // 이미 경계가 되므로, 그 블록의 속 객체는 그대로 둬도(예전과 같이) 결과가 같음.
+    // 속 객체가 중심선 레이어(또는 "0" + 중심선 블록)이면 따로 들어와도 여기서 빠짐
+    QList<CadItem*> out;
+    std::set<const CadItem*> seen;
+    for (int i = 0; i < items.size(); ++i)
+        appendNonCenter(items.at(i), centerLayer, out, seen);
+    return out;
+}
 
 std::vector<EdgeSegment> AdvancedBoundaryFinder::extractSegments(const QList<CadItem*> &items,
                                                                  const std::vector<QPointF>& exactIntersections) {

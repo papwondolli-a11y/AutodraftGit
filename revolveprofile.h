@@ -108,6 +108,11 @@ public:
     //   선의 대부분(75% 이상)이 그 회전체 단면 공간의 경계(또는 축 반대쪽 미러 경계) 위에 있으면 그 UUID, 아니면 빈 문자열
     static QString areaPartOfItem(MyGraphicsScene *scene, const QGraphicsItem *item);
 
+    // 스케치 선을 지워 모양을 잃은 영역 방식 회전체인가 (2026-12-04, 사용자 보고:
+    //   회전체 선을 ERASE 로 지워도 기록이 남아 저장 모양(Region)으로 부품 3D 보기에 계속 나왔음)
+    //   영역 방식이 아니거나 아직 모양을 찾으면 false. 캐시를 쓰지 않고 지금 도면으로 계산
+    static bool isDeadAreaRevolve(MyGraphicsScene *scene, const QString &uuid);
+
 private:
     // partPaths 의 실제 계산 (캐시 없이)
     static bool computePartPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths,

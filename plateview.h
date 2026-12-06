@@ -15,6 +15,7 @@
 #include <QStringList>
 
 class MyGraphicsScene;
+class IAppContext;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PlateView — 단독 돌출(판·블록, MechExtrude Standalone)의 투상도와 구멍
@@ -40,6 +41,10 @@ public:
         QPointF n;               // 판에서 뷰 쪽 바깥 법선 (보는 방향 = −n)
         QPointF u;               // 뷰 가로 방향 (n 을 반시계 90°)
         QPolygonF poly;          // 뷰가 차지하는 (기울 수 있는) 사각 — 이 안의 구멍R·구멍P = 그 면의 구멍
+        // 단면 평면 (2026-12-05, 사용자 요청: 단면 평면에서 구멍·파내기·돌출) — 평면도처럼 위에서 보지만
+        //   절단 높이 위는 잘려 나간 것으로 봄: 구멍 입구·돌기 받침 면 = 법선 위치 wCut 아래의 첫 재료 윗면
+        bool planCut = false;
+        double wCut = 0.0;       // 절단 높이의 법선 방향 위치 w = (P − a0)·n
     };
 
     static bool isPlate(MyGraphicsScene *scene, const QString &uuid);
@@ -71,6 +76,12 @@ public:
                               double tol);
     // 판에 붙은 돌기·파내기들 (해석된 것만, cut = 파내기, plateFront = 정면 파내기)
     static QList<ExtrudeInfo> bosses(MyGraphicsScene *scene, const QString &plateUuid);
+    // 판 투상도용 돌기 목록 = bosses + 합친 회전체 구멍이 판을 뚫는 자리(PartPlacement::boreCuts, 측면·평면 등).
+    //   정면도는 회전체 축과 직각이라 구멍이 보이지 않고, 정면 단면 외형이 따로 계산하므로 넣지 않음 (2026-12-04)
+    static QList<ExtrudeInfo> viewBosses(MyGraphicsScene *scene, const QString &plateUuid, int kind);
+    // 축 방향에서 본 뷰(측면도)에서 구멍 원 위에 놓인 판 선을 지움 — 그 원은 합친 회전체 원(drawInHousingView)이
+    //   참 원으로 그리므로, 판 쪽 72 조각 꺾은선이 겹쳐 남지 않게 (2026-12-04)
+    static void dropBoreRings(ProjDrawing &d, int kind, const QPointF &a0, double param, const QList<ExtrudeInfo> &bossList);
     // 점이 판 공간 안인가 (투상도 만들기에서 부품 고르기)
     //   outerOnly = 공간 안 닫힌 모양(섬)도 판으로 봄 (정면 파내기 스케치 고르기)
     //   여러 판이 겹치면 가장 앞(윗면 Z 가 가장 큰) 판
@@ -102,8 +113,11 @@ public:
     // (정면도) 판 A 의 정면 외형·단면 꼭짓점 vertex(도면 X, Y)의 모서리 — 앞뒤(Z)로 뻗은 모서리.
     //   preferZ 가 있으면(단면 깊이) 그 Z 를 지나는 구간, 없으면 가장 긴 구간
     //   probe = 꼭짓점에서 사분면 재료를 보는 거리 (이미 작은 R 이 있는 모서리는 R 의 1/4 쯤 떨어져 봄)
+    //   wantDx/wantDy = 원하는 사분면(R 중심 쪽, ±1, 0 = 상관없음) — FILLET 에서 클릭한 쪽 (2026-12-04, 사용자 보고:
+    //   미리보기는 클릭 쪽 안쪽 R 인데 실제는 깊이 구간이 더 긴 반대쪽 바깥 모서리로 들어갔음). 맞는 구간이 있으면 그중에서 고름
     static bool frontCornerOf(MyGraphicsScene *scene, const QString &plate, const QPointF &vertex, EdgeCorner &out,
-                              const double *preferZ = nullptr, QString *why = nullptr, double probe = 0.02);
+                              const double *preferZ = nullptr, QString *why = nullptr, double probe = 0.02,
+                              int wantDx = 0, int wantDy = 0);
     // pos 가까이(tol, 도면 단위)의 판 뷰 꼭짓점 → 모서리. 못 찾으면 false, why = 이유
     static bool edgeCornerAt(MyGraphicsScene *scene, const QPointF &pos, double tol, EdgeCorner &out,
                              QString *why = nullptr);
@@ -111,8 +125,10 @@ public:
     static bool edgeVertexAt(MyGraphicsScene *scene, const QPointF &pos, double tol, QString &plate, FaceView &view,
                              QPointF &vertex, QString *why = nullptr);
     // (무거움) 그 꼭짓점의 모서리 판정 (판·돌기 입체를 모아 사분면·길이 계산)
+    //   wantDs/wantDz = 원하는 사분면 (뷰 좌표 s, Z 방향 ±1, 0 = 상관없음) — FILLET 에서 클릭한 쪽 (2026-12-04)
     static bool edgeCornerOf(MyGraphicsScene *scene, const QString &plate, const FaceView &view,
-                             const QPointF &vertex, EdgeCorner &out, QString *why = nullptr, double probe = 0.02);
+                             const QPointF &vertex, EdgeCorner &out, QString *why = nullptr, double probe = 0.02,
+                             int wantDs = 0, int wantDz = 0);
     // 뷰 UUID → 그 뷰를 가진 판과 뷰
     static bool viewById(MyGraphicsScene *scene, const QString &viewId, QString &plate, FaceView &view);
     // 바깥 R(깎기) 구간을 양 끝으로 늘림: 이어진 끝 구간에 R 조각 자리 재료가 남아 있으면 그곳까지
@@ -146,6 +162,29 @@ public:
     // 모서리 R 기록(EdgeFillet) → 돌기·파내기 단면 (resolve 가 부름)
     static bool filletSection(MyGraphicsScene *scene, const QString &plateUuid, const QMap<QString, QVariant> &pr,
                               ExtrudeInfo &info);
+
+    // ── 원호–직선 R (2026-12-05, 사용자 요청: 측면도에서 하우징 원호와 수직판 사이 R, 3D 에도) ──
+    //   판 뷰에서 직선(판 면)과 원(합친 회전체 외형)이 만나는 안쪽 모서리에 살 붙이기 R.
+    //   뷰 좌표 (s, Z): R 호 중심 o, 접점 t1(직선)·t2(원), 직선과 원의 교점 p, 조각 고리 ring (재료 쪽으로 조금 내밈)
+    struct FreeFillet {
+        QString plate;
+        QString viewId;
+        int viewKind = 0;
+        double normalDeg = 0.0;  // 모서리 방향(= 뷰 법선 n) 각도
+        double r = 0.0;
+        QPointF o, t1, t2, p, cc;
+        double cr = 0.0;         // 원 반지름
+        QPolygonF ring;          // 조각 단면 (반시계)
+        double w0 = 0.0, w1 = 0.0;
+        QPointF at;              // 도면 위 기준점 (접점 t1)
+    };
+    //   line = 뷰의 직선(도면 두 점), circC·circR = 뷰의 원(도면), pickLine·pickArc = 클릭 점(없으면 null)
+    static bool lineArcFilletOf(MyGraphicsScene *scene, const QString &plate, const FaceView &view, const QLineF &line,
+                                const QPointF &circC, double circR, double r, const QPointF *pickLine,
+                                const QPointF *pickArc, FreeFillet &out, QString *why = nullptr);
+    // 뷰를 다 그린 뒤: 원호–직선 R 이 닿는 원(합친 회전체 외형, 따로 그려짐)에서 R 조각 속 구간을 빼고 호로 바꿈
+    static void trimFreeFilletCircles(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate,
+                                      const QString &viewId, int kind, double param);
 };
 
 #endif // PLATEVIEW_H

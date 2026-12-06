@@ -19,6 +19,8 @@
 //#include "holesectiongenerator.h"
 #include "holesync.h"
 #include "holecalloutlink.h"
+#include "hatchitem.h"
+#include "hatchpatternmanager.h"
 #include "holedialog.h"   // HoleInputCheck (구멍 설정창과 같은 입력 검사)
 #include "leaderitem.h"
 #include "iappcontext.h"
@@ -48,6 +50,7 @@
 #include <QInputDialog>
 #include <QToolButton>
 #include <QDoubleSpinBox>
+#include <QHash>
 #include <QIcon>
 #include <QPixmap>
 #include <QCheckBox>
@@ -267,8 +270,25 @@ void PropertyDock::updateDisplay() {
     bool isDim = (typeStr == "Dimension" || typeStr == "BaseDimension");
     bool isText = (typeStr == "Text");
     bool isHole = (typeStr == "Hole");
+    bool isHatch = (typeStr == "Hatch");
 
-    if (isLine || isCircle || isArc || isDim || isText || isHole || isDetailRegion) {
+    // [해칭] HatchItem::getProperties 에는 "Layer" 가 없으므로 선택한 해칭들의 레이어를 직접 채움
+    //   (다르면 *Varies*) — 레이어 콤보박스를 보여주기 위해 (2026-12-06)
+    if (isHatch) {
+        QString hatchLayer;
+        for (int i = 0; i < m_selectedItems.size(); ++i) {
+            const CadItem *ci = dynamic_cast<const CadItem *>(m_selectedItems.at(i));
+            if (!ci)
+                continue;
+            if (i == 0)
+                hatchLayer = ci->layerName();
+            else if (ci->layerName() != hatchLayer)
+                hatchLayer = QStringLiteral("*Varies*");
+        }
+        commonProps["Layer"] = hatchLayer;
+    }
+
+    if (isLine || isCircle || isArc || isDim || isText || isHole || isDetailRegion || isHatch) {
         QStringList orderTop;
         QStringList orderBottom;
         QStringList orderExt;
@@ -288,6 +308,9 @@ void PropertyDock::updateDisplay() {
             orderTop = {"Type", "Layer", "Scale"};
         } else if (isArc) {
             orderTop = {"Type", "Layer", "Radius", "CenterPoint", "StartAngle", "SpanAngle"};
+        } else if (isHatch) {
+            // 해칭: 도면층(색 아이콘 콤보) · 패턴(미리보기 콤보) · 각도/축척(스핀박스)
+            orderTop = {"Type", "Layer", "Pattern", "Angle", "Scale"};
         } else if (isText) {
             orderTop = {"Type", "Layer", "Content", "FontFamily", "FontSize", "Rotation"};
         } else if (isDim) {
@@ -379,6 +402,49 @@ void PropertyDock::updateDisplay() {
                     combo->setCurrentText(displayValue.toString());
                     table->setCellWidget(row, 1, combo);
                     connect(combo, &QComboBox::currentTextChanged, this, &PropertyDock::onLayerChanged);
+                } else if (isHatch && key == "Pattern") {
+                    // [해칭] 패턴 — 해칭 설정창과 같은 패턴 목록 + 미리보기 아이콘 (2026-12-06)
+                    QComboBox *combo = new QComboBox(table);
+                    combo->setIconSize(QSize(20, 20));
+                    HatchPatternManager *pm = m_appContext ? m_appContext->hatchPatternManager() : nullptr;
+                    if (pm) {
+                        const QStringList names = pm->getPatternNames();
+                        for (int j = 0; j < names.size(); ++j)
+                            combo->addItem(hatchPatternIcon(pm, names.at(j)), names.at(j));
+                    }
+                    // 목록에 없는 패턴(DXF 로 읽은 것 등)도 지금 값으로 보이게 추가
+                    const QString cur = displayValue.toString();
+                    if (cur != QLatin1String("*Varies*") && !cur.isEmpty() && combo->findText(cur) < 0)
+                        combo->addItem(cur);
+                    combo->setCurrentIndex(combo->findText(cur));   // *Varies* 면 -1 (빈 칸)
+                    combo->setProperty("key", key);
+                    table->setCellWidget(row, 1, combo);
+                    connect(combo, &QComboBox::currentTextChanged, this, &PropertyDock::onComboTextPropertyChanged);
+                } else if (isHatch && (key == "Angle" || key == "Scale")) {
+                    // [해칭] 각도(15° 단위)·축척(0.5 단위) 스핀박스. 입력 중에는 반영하지 않고
+                    //   화살표·휠 또는 입력을 마쳤을 때 반영 (keyboardTracking 끔 — 표를 매 글자마다 다시 그리지 않게)
+                    QDoubleSpinBox *dsb = new QDoubleSpinBox(table);
+                    if (key == "Angle") {
+                        dsb->setRange(-360.0, 360.0);
+                        dsb->setDecimals(1);
+                        dsb->setSingleStep(15.0);
+                        dsb->setSuffix(QStringLiteral("°"));
+                    } else {
+                        dsb->setRange(0.01, 10000.0);
+                        dsb->setDecimals(2);
+                        dsb->setSingleStep(0.5);
+                    }
+                    dsb->setKeyboardTracking(false);
+                    if (displayValue.toString() == QLatin1String("*Varies*")) {
+                        dsb->setSpecialValueText(QStringLiteral("*Varies*"));   // 최솟값 자리에 표시
+                        dsb->setValue(dsb->minimum());
+                    } else {
+                        dsb->setValue(displayValue.toDouble());
+                    }
+                    dsb->setProperty("key", key);
+                    table->setCellWidget(row, 1, dsb);
+                    connect(dsb, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+                            this, &PropertyDock::onDoublePropertyChanged);
                 } else if (key == "Scale") {
                     // 상세영역 축척 — 0.5 단위 스핀박스 (편집 시 상세도 즉시 재스케일)
                     QDoubleSpinBox *dsb = new QDoubleSpinBox(table);
@@ -2223,9 +2289,22 @@ void PropertyDock::onDeleteSymbol()
     clearTables();
 }
 
+// 해칭 패턴 미리보기 아이콘 (패턴마다 한 번만 만들어 둠 — 속성창을 다시 그릴 때마다 만들면 느림)
+QIcon PropertyDock::hatchPatternIcon(HatchPatternManager *pm, const QString &name) {
+    static QHash<QString, QIcon> cache;
+    QHash<QString, QIcon>::const_iterator it = cache.constFind(name);
+    if (it != cache.constEnd())
+        return it.value();
+    const QIcon icon(pm->generatePixmap(name, 1.0, 0.0, 20));
+    cache.insert(name, icon);
+    return icon;
+}
+
 QString PropertyDock::translateKey(const QString &key) {
     if (key == "Type") return tr("유형");
     if (key == "Layer") return tr("도면층");
+    if (key == "Pattern") return tr("패턴");
+    if (key == "Angle") return tr("각도");
     if (key == "Prefix") return tr("머릿말기호");
     if (key == "Content") return tr("내용");
     if (key == "FontFamily") return tr("글꼴");

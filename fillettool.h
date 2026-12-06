@@ -63,6 +63,9 @@ private:
                    const QPointF &p2, bool trimLines = true);
     void executeFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
                        const QPointF &p2, bool trimLines);
+    // 끝점 자르기/늘이기를 undo 스택에 기록하며 적용 (2026-12-06, 사용자 보고: FILLET undo 시 호만 지워지고
+    //   잘린 선이 원래 길이로 돌아오지 않았음 — updateEndpoint 를 직접 불러 undo 기록이 없었음)
+    void moveEndpointUndoable(CadItem *item, const QPointF &newPos, bool isFirstEnd);
 
     // 선과 원/호 사이의 Fillet 수학 연산 도우미
     LineCircleFilletResult calcLineCircleFillet(const MyLine *line, const MyVector &cCenter,

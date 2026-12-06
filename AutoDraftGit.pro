@@ -318,6 +318,9 @@ SOURCES += \
     partplacement.cpp \
     placeparttool.cpp \
     edgefillet.cpp \
+    partsymmetry.cpp \
+    holesymlink.cpp \
+    halfview.cpp \
     placementholedialog.cpp \
     stairplantool.cpp \
     stairplandialog.cpp \
@@ -665,6 +668,9 @@ HEADERS += \
     partplacement.h \
     placeparttool.h \
     edgefillet.h \
+    partsymmetry.h \
+    holesymlink.h \
+    halfview.h \
     placementholedialog.h \
     stairplantool.h \
     stairplandialog.h \

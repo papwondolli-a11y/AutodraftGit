@@ -6,6 +6,7 @@
 
 #include <QLineF>
 #include <QList>
+#include <QRectF>
 #include <QPainterPath>
 #include <QPointF>
 #include <QSet>
@@ -231,6 +232,34 @@ public:
     // 실행 취소 때만 숨김을 다시 계산 (처음 할 때·다시 실행 때는 아무것도 안 함) — 매크로 맨 앞에 넣어
     //   실행 취소의 마지막 단계에서 기록이 모두 되돌려진 뒤 숨김을 맞춘다. 처음 할 때 무거운 계산을 한 번 아낌
     static void pushApplyConcealedOnUndo(QUndoStack *undo, MyGraphicsScene *scene);
+
+    // ── MOVE 로 투상도 옮기기 (2026-12-05, 사용자 보고: 측면도를 MOVE 로 옮겨도 다음 다시 그리기 때 제자리로) ──
+    //   뷰 자리는 기록(ax/ay, 부품 기준점에서 잰 값)이 정하므로, 뷰 선을 통째로 옮기면 기록도 같이 옮긴다.
+    //   투상 정렬을 지키려고 뷰는 정렬 방향(dir, 측면도 = 축 방향, 평면도 = 위아래)으로만 옮겨진다.
+    struct ViewMove {
+        QString part;            // 뷰 기록을 가진 부품
+        QString viewId;
+        int kind = 0;
+        QPointF ref;             // 옮기기 전 부품 이동 추적 기준점 (부품째 옮겼는지 판별)
+        QPointF dir;             // 이 뷰가 움직일 수 있는 방향 (단위)
+        QRectF area;             // 뷰 선들의 범위 (구멍·기호 등 태그 없는 객체가 이 뷰 것인지 판별)
+    };
+    // 고른 객체 안에 선이 모두 든 투상도(정면 제외)
+    static QList<ViewMove> wholeViewsIn(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &items);
+    // 고른 것이 그 뷰들(과 뷰 안의 구멍·치수 등)뿐이고 정렬 방향이 같으면 이동량을 그 방향으로만 (constrained = 바뀜,
+    //   viewOnly = 그런 경우 — 판 모양은 안 바뀌므로 부르는 쪽이 판 계산 캐시를 기록 갱신까지 이어 써도 됨)
+    static QPointF constrainViewMove(const QList<ViewMove> &views, const QSet<QGraphicsItem *> &items,
+                                     const QPointF &delta, bool *constrained = nullptr, bool *viewOnly = nullptr);
+    // MOVE 뒤 (같은 undo 매크로, 돌출 따라가기보다 먼저): 부품째 옮기지 않은 뷰의 기록을 정렬 방향 이동량만큼.
+    //   그 뷰의 숨긴 구멍(반쪽 보기 숨는 쪽 등, 선택되지 않음)과 중심선도 같이 옮기고 moved 에 넣음
+    //   (뒤의 HoleSymLink::followMove 가 짝을 거울 방향으로 되돌리지 않게). 반환 = 옮긴 뷰 수
+    static int followViewMove(IAppContext *ctx, MyGraphicsScene *scene, const QList<ViewMove> &views,
+                              QSet<QGraphicsItem *> &moved, const QPointF &delta, const QStringList &movedParts);
+    // MOVE 로 판(정면 스케치)을 옮기면 측면도·평면도는 기준점을 따라 같이 옮겨지는데(기록이 상대값), 그 뷰에 놓은
+    //   구멍R·구멍P(따로 된 객체)는 남아 3D 구멍이 어긋났음 (2026-12-05 발견) → 같은 만큼 옮김 (짝 구멍·중심선 포함, moved 에 넣음).
+    //   돌출 따라가기(다시 그리기)보다 먼저 부를 것 — 뷰 선이 아직 옛 자리라 그 범위로 구멍을 찾음. 반환 = 옮긴 구멍 수
+    static int followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &movedParts,
+                                   QSet<QGraphicsItem *> &moved, const QPointF &delta);
 };
 
 #endif // PROJECTIONVIEW_H

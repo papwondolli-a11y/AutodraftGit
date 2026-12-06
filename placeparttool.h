@@ -24,6 +24,10 @@
 //   판형 부품(단독 돌출 판, 2026-12-02): 기준점(B) = 외곽 상자의 왼쪽 아래 → 오른쪽 아래 → 가운데 → 왼쪽 위 → 오른쪽 위,
 //     F = 좌우 뒤집기. 다른 판(하우징)의 세로 변·가로 변 가까이 오면 상자 변이 그 면에 붙고(면 맞춤),
 //     붙은 상태에서 숫자만 입력하면 그 면에서 그만큼 띄워 놓는다. 깊이(Z)는 원본 그대로.
+//   원기둥 부품(2026-12-05): 판형처럼 외곽 상자(길이 × 지름) 기준점(B) = 가운데 → 왼쪽 아래 → 오른쪽 아래 → 왼쪽 위
+//     → 오른쪽 위 → 왼쪽 끝 중심 → 오른쪽 끝 중심, 다른 판의 세로·가로 변에 상자 변이 붙는 면 맞춤 + 숫자 = 띄울 거리.
+//     회전체 맞춤(축선·턱 면)이 먼저이고, 축선에 붙으면 세로 변(X)만, 턱에 붙으면 가로 변(Y)만 판 면에 맞춘다.
+//     깊이(Z)·하우징 구멍은 회전체 배치 그대로.
 //   실제 기록·선·3D 는 PartPlacement 가 처리한다.
 // ─────────────────────────────────────────────────────────────────────────────
 class PlacePartTool : public AbstractTool {
@@ -61,6 +65,13 @@ private:
     QPointF prismOffset() const;
     // 판형 부품 면 맞춤: 상자 왼쪽·오른쪽 변을 세로 변에, 아래·위 변을 가로 변에 붙인 기준점 (상태는 m_xSnap/m_ySnap…)
     QPointF prismSnap(const QPointF &basePos);
+    // 상자(왼쪽 아래 lb, 폭 m_length × 높이 m_height) 면 맞춤 — allowX/allowY 로 붙일 방향을 제한, 붙으면 lb 를 고침
+    //   (상태는 m_xSnap/m_ySnap/m_xFace/m_yFace/m_xLeft/m_yBottom)
+    void boxSnap(QPointF &lb, bool allowX, bool allowY);
+    // 원기둥: 원점(왼쪽 끝 중심) − 이 값 = 상자 왼쪽 아래 (= 반지름만큼 아래)
+    QPointF cylinderBoxShift() const { return QPointF(0.0, m_height * 0.5); }
+    // 상자 기준점(m_baseOffsets)을 쓰는 부품인가 (판형·원기둥)
+    bool usesBoxBase() const { return m_isPrism || m_isCylinder; }
     // 깊이(Z) 안내 글자 ("가운데에서 0" 등)
     QString depthText() const;
 
@@ -96,6 +107,10 @@ private:
     double m_xFace = 0.0, m_yFace = 0.0;   // 붙은 세로 변 X · 가로 변 Y
     bool m_xLeft = true;               // 상자 왼쪽 변이 붙었나 (false = 오른쪽 변)
     bool m_yBottom = true;             // 상자 아래 변이 붙었나 (false = 위 변)
+
+    // ── 원기둥 부품 (2026-12-05) ── 판형처럼 상자 기준점·면 맞춤. 원점은 회전체 그대로 왼쪽 끝 중심이고
+    //    m_baseOffsets 는 그 원점에서 잰 기준점, m_height = 지름 (상자 = 길이 × 지름)
+    bool m_isCylinder = false;
 
     // ── 배치 깊이 Z (회전체, 2026-12-03) ── Z 로 기준·값을 물음 (0 = 묻지 않음, 1 = 기준, 2 = 값)
     PartPlacement::DepthSpec m_depth;

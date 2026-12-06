@@ -153,6 +153,11 @@ static CommandBase *createSectionViewCommand(IAppContext *c) {
   return new ToolCommand<SectionViewTool>(c);
 }
 
+// 단면 평면 만들기 (정면도 가로 절단 → 위에서 본 단면, 2026-12-04)
+static CommandBase *createSectionPlanCommand(IAppContext *c) {
+  return new ToolCommand<SectionPlanTool>(c);
+}
+
 static CommandBase *createPlacePartCommand(IAppContext *c) {
   return new ToolCommand<PlacePartTool>(c);
 }
@@ -325,6 +330,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mech3d.cylinder", createCylinderCommand);
   factory.registerCommand("mech3d.projection", createProjectionViewCommand);
   factory.registerCommand("mech3d.section", createSectionViewCommand);
+  factory.registerCommand("mech3d.sectionplan", createSectionPlanCommand);
   factory.registerCommand("mech3d.projectionregen", createProjectionRegenCommand);
   factory.registerCommand("mech3d.projectionhide", createProjectionHideCommand);
   factory.registerCommand("mech3d.projectionshow", createProjectionShowCommand);
@@ -2025,6 +2031,13 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      tr("단면도 만들기"), QString(), QString());
     mgr->registerCommand(factory.createCommand("mech3d.section", ctx), info,
                          QStringLiteral("section3d"));
+  }
+  // 메뉴 3D 기계용 — 단면 평면 만들기: 부품 정면도에 가로 절단선 → 그 높이에서 위에서 본 단면 (D-D)
+  {
+    CommandInfo info(QStringLiteral("menu.mech3d.sectionplan"), tr("3D 기계용"),
+                     tr("단면 평면 만들기"), QString(), QString());
+    mgr->registerCommand(factory.createCommand("mech3d.sectionplan", ctx), info,
+                         QStringLiteral("section3dplan"));
   }
   {
     CommandInfo info(QStringLiteral("menu.mech3d.unbool"), tr("3D 기계용"),

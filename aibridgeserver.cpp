@@ -6,6 +6,10 @@
 #include "plateview.h"
 #include "rectangletool.h"
 #include "movetool.h"
+#include "partsymmetry.h"
+#include "holesymlink.h"
+#include "halfview.h"
+#include "holedata.h"
 #include "partplacement.h"
 #include "booltool.h"
 #include "sectionviewtool.h"
@@ -20,6 +24,7 @@
 #include "aibridgeserver.h"
 #include "edgefillet.h"
 #include <QElapsedTimer>
+#include <QScopedPointer>
 #include "blockitem.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -421,6 +426,10 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolBoolSketch(args);
   if (tool == QLatin1String("edge_fillet"))
     return toolEdgeFillet(args);
+  if (tool == QLatin1String("part_symmetry"))
+    return toolPartSymmetry(args);
+  if (tool == QLatin1String("half_view"))
+    return toolHalfView(args);
   if (tool == QLatin1String("create_rectangle"))
     return toolCreateRectangle(args);
 
@@ -1060,7 +1069,17 @@ static QJsonObject holeSpecJson(const MyHole &d) {
 }
 
 // 구멍(HoleTool, "그리기" 탭 구멍). at 한 점(+X/Y 격자 배열) 또는 기준선 2개 + 오프셋으로 배치.
+
+namespace {
+// MCP oneSide: 이 호출 동안만 "대칭 짝 구멍 안 만듦" (구멍 도구의 Shift, HoleSymLink)
+struct OneSideGuard {
+  explicit OneSideGuard(bool on) { HoleSymLink::setForceOneSide(on); }
+  ~OneSideGuard() { HoleSymLink::setForceOneSide(false); }
+};
+} // namespace
+
 QJsonObject AiBridgeServer::toolCreateHole(const QJsonObject &args) {
+  const OneSideGuard oneSide(args.value(QStringLiteral("oneSide")).toBool(false));
   QJsonObject err;
   MyGraphicsScene *scene = requireScene(err);
   if (!scene)
@@ -1138,6 +1157,7 @@ QJsonObject AiBridgeServer::toolCreateHole(const QJsonObject &args) {
 
 // 구멍 P(HolePTool). anchor 에서 distance 만큼 떨어진 곳에 원형 배열. 또는 원/호 2개 선택(refCircle1/2).
 QJsonObject AiBridgeServer::toolCreateHolePolar(const QJsonObject &args) {
+  const OneSideGuard oneSide(args.value(QStringLiteral("oneSide")).toBool(false));
   QJsonObject err;
   MyGraphicsScene *scene = requireScene(err);
   if (!scene)
@@ -4264,6 +4284,8 @@ QJsonObject AiBridgeServer::toolCreateHatch(const QJsonObject &args) {
   for (int i = 0; i < hit.size(); ++i)
     if (CadItem *ci = dynamic_cast<CadItem *>(hit.at(i)))
       items.append(ci);
+  // HATCH 명령과 같은 규칙: 중심선 레이어 객체는 경계가 아님
+  items = AdvancedBoundaryFinder::excludeCenterLineItems(items);
   if (items.isEmpty())
     return fail(QStringLiteral("해칭할 영역 안에 객체가 없습니다. 경계가 될 선·도형이 있는 위치를 확인하세요."));
 
@@ -6547,6 +6569,47 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
   // 판 고르기는 BoolTool 과 같은 규칙 (섬도 판으로 봄, 겹치면 가장 앞 판)
   //   A = 합친 부품이면 묶음 A, B = A 묶음의 판은 빼고 찾음 (A 속에 묻힌 빼기용 판도 고를 수 있게)
   const QString a = SectionView::groupOf(scene, PlateView::plateAt(scene, pa, true));
+  // A 자리에 판이 없고 단면 원기둥이면: 판 배치를 원기둥에 합치기·빼기 (BoolTool 과 같음, 2026-12-05)
+  //   unmerge = true 면 그 원기둥에 합친 판 배치를 모두 풂 (원기둥 오른쪽 클릭 [합치기 풀기])
+  if (a.isEmpty()) {
+    const QString cyl = CylinderPart::cylinderAt(scene, pa);
+    if (!cyl.isEmpty()) {
+      if (args.value(QStringLiteral("unmerge")).toBool()) {
+        const int n = CylinderPart::unmergePlates(m_ctx, scene, cyl);
+        QJsonObject r;
+        r.insert(QStringLiteral("ok"), true);
+        r.insert(QStringLiteral("cylinder"), scene->symbolRegistry()->symbolInfo(cyl).name);
+        r.insert(QStringLiteral("unmerged"), n);
+        return r;
+      }
+      const QString pid = PartPlacement::prismPlacementAt(scene, pb, true);
+      if (pid.isEmpty() ||
+          !PartPlacement::isPrism(scene, scene->symbolRegistry()->symbolInfo(pid).props.value(QStringLiteral("Source")).toString()))
+        return fail(QStringLiteral("원기둥 A 에는 판형 부품 배치만 합칠 수 있습니다 (b = 판 배치 안, 원기둥과 겹치지 않은 점)."));
+      const QString opKey = args.value(QStringLiteral("op")).toString(QStringLiteral("union")).trimmed().toLower();
+      if (opKey != QLatin1String("union") && opKey != QLatin1String("subtract"))
+        return fail(QStringLiteral("원기둥 + 판 배치는 union | subtract 만 됩니다."));
+      const int cop = opKey == QLatin1String("subtract") ? ExtrudeFeature::BoolSubtract : ExtrudeFeature::BoolUnion;
+      QUndoStack *cundo = m_ctx->undoStack();
+      if (cundo)
+        cundo->beginMacro(QStringLiteral("부품 합치기"));
+      QString cerr;
+      const bool cdone = PartPlacement::setCylinderBool(m_ctx, scene, pid, cyl, cop,
+                                                        args.value(QStringLiteral("keepLines")).toBool(), &cerr);
+      if (cundo)
+        cundo->endMacro();
+      if (!cdone)
+        return fail(cerr);
+      QJsonObject r;
+        r.insert(QStringLiteral("ok"), true);
+      r.insert(QStringLiteral("a"), scene->symbolRegistry()->symbolInfo(cyl).name);
+      r.insert(QStringLiteral("aIsCylinder"), true);
+      r.insert(QStringLiteral("b"), scene->symbolRegistry()->symbolInfo(pid).name);
+      r.insert(QStringLiteral("bIsPlacement"), true);
+      r.insert(QStringLiteral("op"), opKey);
+      return r;
+    }
+  }
   QStringList aGroup{a};
   {
     const QMap<QString, SymbolInfo> &recs = scene->symbolRegistry()->allSymbols();
@@ -6557,6 +6620,7 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
   }
   // B = 판 부품 배치 안의 점이면 그 배치 (부품 배치 후 합치기, 2026-12-03), 아니면 판
   QString b;
+  QString bSource;   // 배치 없이 직접 그린 원본 축·단면 회전체 (그린 자리 그대로 배치해서 합침, 2026-12-04)
   bool bPlacement = false;
   if (!a.isEmpty()) {
     const QString pid = PartPlacement::prismPlacementAt(scene, pb, true);
@@ -6564,11 +6628,18 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
       b = pid;
       bPlacement = true;
     } else {
-      b = PlateView::plateAt(scene, pb, true, aGroup);
+      bSource = PartPlacement::mergeableSourceAt(scene, pb);
+      if (!bSource.isEmpty())
+        bPlacement = true;                           // b 는 합치기 직전에 배치를 만들어 채움
+      else
+        b = PlateView::plateAt(scene, pb, true, aGroup);
     }
   }
-  if (a.isEmpty() || b.isEmpty())
-    return fail(QStringLiteral("a 또는 b 점에 판(단독 돌출)이 없습니다."));
+  if (a.isEmpty() || (b.isEmpty() && bSource.isEmpty())) {
+    // b 에 회전체가 있는데 못 고르면 그 까닭 (세로 축·배치가 있는 원본, 2026-12-06)
+    const QString why = a.isEmpty() ? QString() : PartPlacement::mergeBlockReason(scene, pb);
+    return fail(why.isEmpty() ? QStringLiteral("a 또는 b 점에 판(단독 돌출)이 없습니다.") : why);
+  }
   if (a == b)
     return fail(QStringLiteral("a 와 b 가 같은 판입니다. 서로 다른 판 안의 점을 주세요."));
 
@@ -6598,7 +6669,14 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
     undo->beginMacro(QStringLiteral("부품 합치기"));
   ProjectionView::pushApplyConcealedOnUndo(undo, scene);   // 실행 취소 끝에 숨김 다시 계산 (BoolTool 과 같음)
   QString error;
-  const bool done = ExtrudeFeature::setBool(scene, undo, a, b, op, args.value(QStringLiteral("name")).toString().trimmed(),
+  // 직접 그린 회전체: 같은 실행 취소 묶음 안에서 그린 자리·Z 0 에 배치를 먼저 만든다 (BoolTool 과 같음)
+  if (!bSource.isEmpty()) {
+    b = PartPlacement::placeInPlace(m_ctx, scene, bSource, &error);
+    if (b.isEmpty() && error.isEmpty())
+      error = QStringLiteral("회전체를 그린 자리에 배치하지 못했습니다.");
+  }
+  const bool done = !b.isEmpty() &&
+                    ExtrudeFeature::setBool(scene, undo, a, b, op, args.value(QStringLiteral("name")).toString().trimmed(),
                                             &error);
   bool sectionOutline = false;
   if (done && bPlacement) {
@@ -6629,6 +6707,8 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
     else if (!sectionOutline && bPlacement)
       BoolMenu::setSketch(m_ctx, scene, a, true);     // 배치 합치기: 합친 모양을 결과 외형선으로 (메뉴 도구와 같음)
   }
+  if (!done && !bSource.isEmpty() && !b.isEmpty())
+    PartPlacement::removePlacement(m_ctx, scene, b);  // 실패 → 자동으로 만든 배치는 지움
   if (undo)
     undo->endMacro();
   if (!done)
@@ -6647,6 +6727,176 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
 
 // 합친 판의 스케치선 끄기/켜기 (선택 모드 오른쪽 클릭 메뉴와 같은 처리)
 //   at = 합친 판(A 또는 B) 안의 점, hide = true(끄기, 기본) / false(켜기)
+// 부품 대칭 편집 (선택 모드 오른쪽 클릭 > 대칭 편집 과 같음, 2026-12-05)
+//   at = 정면도에서 부품 안의 점 (또는 plate = 판 UUID), axis = "x"|"y"|"z", on = 켜기(기본 true)/끄기,
+//   detect = true 면 판별만 (기록 안 함). 결과 = 켠 대칭면 (X·Y 도면 절대, Z 깊이)
+QJsonObject AiBridgeServer::toolPartSymmetry(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QString plate = args.value(QStringLiteral("plate")).toString();
+  if (plate.isEmpty()) {
+    QPointF at;
+    if (!readPoint(args.value(QStringLiteral("at")), at))
+      return fail(QStringLiteral("at(정면도 부품 안의 점) 또는 plate 가 필요합니다."));
+    plate = BoolMenu::frontPartAt(scene, at);
+    if (plate.isEmpty())
+      return fail(QStringLiteral("at 에서 부품을 찾지 못했습니다."));
+  }
+  QJsonObject res;
+  const QString ax = args.value(QStringLiteral("axis")).toString().toLower();
+  if (!ax.isEmpty()) {
+    const PartSymmetry::Axis axis = ax == QLatin1String("x") ? PartSymmetry::AxisX
+                                    : ax == QLatin1String("y") ? PartSymmetry::AxisY
+                                                               : PartSymmetry::AxisZ;
+    if (ax != QLatin1String("x") && ax != QLatin1String("y") && ax != QLatin1String("z"))
+      return fail(QStringLiteral("axis 는 x, y, z 중 하나입니다."));
+    QString why;
+    bool ok = false;
+    if (args.value(QStringLiteral("detect")).toBool(false)) {
+      double center = 0.0;
+      ok = PartSymmetry::detect(scene, plate, axis, center, &why);
+      res.insert(QStringLiteral("center"), center);
+    } else {
+      ok = PartSymmetry::set(m_ctx, scene, plate, axis, args.value(QStringLiteral("on")).toBool(true), &why);
+    }
+    res.insert(QStringLiteral("ok"), ok);
+    if (!why.isEmpty())
+      res.insert(QStringLiteral("message"), why);
+  }
+  // pairHoles = true: 짝 없는 구멍 짝 만들기 (대칭 편집 메뉴와 같음)
+  if (args.value(QStringLiteral("pairHoles")).toBool(false)) {
+    const QList<HoleItem *> lonely = HoleSymLink::unpaired(scene, plate);
+    if (m_ctx->undoStack())
+      m_ctx->undoStack()->beginMacro(QStringLiteral("짝 없는 구멍 짝 만들기"));
+    res.insert(QStringLiteral("pairedHoles"), HoleSymLink::mirrorNew(m_ctx, scene, lonely));
+    if (m_ctx->undoStack())
+      m_ctx->undoStack()->endMacro();
+  }
+  // 짝 구멍 묶음 (확인용): 묶음마다 구멍 중심들
+  {
+    QMap<QString, QJsonArray> groups;
+    const QList<QGraphicsItem *> all = scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+      const HoleItem *h = dynamic_cast<const HoleItem *>(all.at(i));
+      const QString g = h ? h->data(HOLE_DATA_SYM_GROUP).toString() : QString();
+      if (g.isEmpty())
+        continue;
+      const QPointF c = h->holeData().position.toPointF();
+      QJsonObject o;
+      o.insert(QStringLiteral("x"), c.x());
+      o.insert(QStringLiteral("y"), c.y());
+      o.insert(QStringLiteral("d"), h->holeData().diameter);
+      groups[g].append(o);
+    }
+    QJsonObject gj;
+    for (QMap<QString, QJsonArray>::const_iterator it = groups.constBegin(); it != groups.constEnd(); ++it)
+      gj.insert(it.key(), it.value());
+    res.insert(QStringLiteral("holeGroups"), gj);
+  }
+  const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, plate);
+  QJsonObject planes;
+  if (pl.x)
+    planes.insert(QStringLiteral("x"), pl.xc);
+  if (pl.y)
+    planes.insert(QStringLiteral("y"), pl.yc);
+  if (pl.z)
+    planes.insert(QStringLiteral("z"), pl.zc);
+  res.insert(QStringLiteral("plate"), plate);
+  res.insert(QStringLiteral("planes"), planes);
+  return res;
+}
+
+// 대칭 부품 반쪽 보기 (2026-12-05) — 판 측면도·평면도 오른쪽 클릭 [반쪽 보기] 와 같음.
+//   at = 그 투상도 안(선 근처)의 점, axis = x|y|z (선택지가 하나면 생략), keep = left|right|top|bottom|off.
+//   숨는 쪽에 짝 없는 구멍·R 이 있으면 적용하지 않고 알려 줌 — pairHoles = true(구멍 짝 만들고) 또는 force = true(그대로)
+QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  QPointF at;
+  if (!readPoint(args.value(QStringLiteral("at")), at))
+    return fail(QStringLiteral("at(측면도·평면도 안의 점)이 필요합니다."));
+  // 확인(뷰·선택지·짝 없는 형상) 동안 판 계산을 한 번만 — 도면을 바꾸기 전에 끝냄
+  QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(scene));
+  QString plate;
+  PlateView::FaceView fv;
+  if (!HalfView::viewAtPos(scene, at, plate, fv))
+    return fail(QStringLiteral("at 에서 판 측면도·평면도를 찾지 못했습니다."));
+  QJsonObject res;
+  res.insert(QStringLiteral("plate"), plate);
+  res.insert(QStringLiteral("viewId"), fv.viewId);
+  res.insert(QStringLiteral("view"), ProjectionView::kindName(fv.kind));
+  const QList<HalfView::Option> opts = HalfView::options(scene, plate, fv);
+  QJsonArray oj;
+  for (int i = 0; i < opts.size(); ++i) {
+    QJsonObject o;
+    o.insert(QStringLiteral("axis"), opts.at(i).axis);
+    o.insert(QStringLiteral("keep"), opts.at(i).vertical ? QJsonArray{QStringLiteral("left"), QStringLiteral("right")}
+                                                         : QJsonArray{QStringLiteral("top"), QStringLiteral("bottom")});
+    o.insert(QStringLiteral("line"), QJsonArray{opts.at(i).p.x(), opts.at(i).p.y(), opts.at(i).dir.x(), opts.at(i).dir.y()});
+    oj.append(o);
+  }
+  res.insert(QStringLiteral("options"), oj);
+  const QString keep = args.value(QStringLiteral("keep")).toString().toLower();
+  if (!keep.isEmpty()) {
+    QString why;
+    bool ok = false;
+    QUndoStack *undo = m_ctx->undoStack();
+    if (keep == QLatin1String("off")) {
+      if (undo)
+        undo->beginMacro(QStringLiteral("전체 보기로"));
+      ok = HalfView::set(m_ctx, scene, plate, fv.viewId, QString(), QString(), &why);
+      if (undo)
+        undo->endMacro();
+    } else {
+      QString axis = args.value(QStringLiteral("axis")).toString().toLower();
+      if (axis.isEmpty() && opts.size() == 1)
+        axis = opts.first().axis;
+      HalfView::Cut cut;
+      bool found = false;
+      for (int i = 0; i < opts.size() && !found; ++i)
+        found = opts.at(i).axis == axis && HalfView::makeCut(opts.at(i), keep, cut);
+      if (!found)
+        return fail(QStringLiteral("이 투상도에서 axis '%1' · keep '%2' 로 반쪽 보기를 할 수 없습니다 (options 참고).").arg(axis, keep));
+      QList<HoleItem *> lonely;
+      int rCount = 0;
+      HalfView::unpairedHidden(scene, plate, fv.viewId, cut, lonely, rCount);
+      res.insert(QStringLiteral("unpairedHoles"), int(lonely.size()));
+      res.insert(QStringLiteral("unpairedFillets"), rCount);
+      const bool pair = args.value(QStringLiteral("pairHoles")).toBool(false);
+      if ((!lonely.isEmpty() || rCount > 0) && !pair && !args.value(QStringLiteral("force")).toBool(false)) {
+        res.insert(QStringLiteral("ok"), false);
+        res.insert(QStringLiteral("message"),
+                   QStringLiteral("숨는 쪽에 짝 없는 형상이 있습니다 — pairHoles:true(구멍 짝 만들고) 또는 force:true(그대로)."));
+        return res;
+      }
+      if (pair && !lonely.isEmpty())
+        cache.reset();                                  // 짝 구멍 = 모양이 바뀜 → 캐시 끝냄 ("half" 기록만이면 그대로)
+      if (undo)
+        undo->beginMacro(QStringLiteral("반쪽 보기"));
+      if (pair && !lonely.isEmpty())
+        res.insert(QStringLiteral("pairedHoles"), HoleSymLink::mirrorNew(m_ctx, scene, lonely));
+      ok = HalfView::set(m_ctx, scene, plate, fv.viewId, axis, keep, &why);
+      if (undo)
+        undo->endMacro();
+    }
+    res.insert(QStringLiteral("ok"), ok);
+    if (!why.isEmpty())
+      res.insert(QStringLiteral("message"), why);
+  }
+  HalfView::Cut cur;
+  if (HalfView::cutOf(scene, plate, fv.viewId, cur)) {
+    QJsonObject h;
+    h.insert(QStringLiteral("axis"), cur.opt.axis);
+    h.insert(QStringLiteral("keep"), cur.keep);
+    res.insert(QStringLiteral("half"), h);
+  }
+  return res;
+}
+
 // 판 투상도 모서리 R — FILLET 으로 판 투상도 선 두 개를 고른 것과 같음: at = 판 투상도(측면도·평면도·보조)의 꼭짓점 근처, r = 반지름,
 //   probe = true 면 모서리만 찾아 돌려줌 (기록 안 함)
 QJsonObject AiBridgeServer::toolEdgeFillet(const QJsonObject &args) {
@@ -6665,7 +6915,17 @@ QJsonObject AiBridgeServer::toolEdgeFillet(const QJsonObject &args) {
       EdgeFillet::setCurveAll(args.value(QStringLiteral("all")).toBool());
     QString msg;
     bool ok = false;
-    const bool handled = EdgeFillet::fromViewLines(m_ctx, scene, a, b, args.value(QStringLiteral("r")).toDouble(5.0), msg, ok);
+    // picks = [[x,y],[x,y]]: 두 선을 클릭한 점 (FILLET 처럼 클릭 쪽 모서리·원호 접점을 고름, 2026-12-05)
+    QPointF pk[2];
+    bool hasPicks = false;
+    if (args.value(QStringLiteral("picks")).isArray()) {
+      const QJsonArray pa = args.value(QStringLiteral("picks")).toArray();
+      hasPicks = pa.size() == 2 && readPoint(pa.at(0), pk[0]) && readPoint(pa.at(1), pk[1]);
+    }
+    // oneSide = true: 대칭 편집이 켜진 부품이라도 이번만 한쪽 (FILLET 의 Shift)
+    const bool handled = EdgeFillet::fromViewLines(m_ctx, scene, a, b, args.value(QStringLiteral("r")).toDouble(5.0), msg, ok,
+                                                   hasPicks ? &pk[0] : nullptr, hasPicks ? &pk[1] : nullptr,
+                                                   args.value(QStringLiteral("oneSide")).toBool(false));
     QJsonObject res;
     res.insert(QStringLiteral("ok"), ok);
     res.insert(QStringLiteral("handled"), handled);
@@ -6892,6 +7152,49 @@ QJsonObject AiBridgeServer::toolSectionView(const QJsonObject &args) {
   result.insert(QStringLiteral("ok"), true);
   if (args.contains(QStringLiteral("frontSection"))) {
     BoolMenu::setFrontSection(m_ctx, scene, a, args.value(QStringLiteral("frontSection")).toBool());
+    return result;
+  }
+  // 단면 평면 (2026-12-04): y 를 주면 정면도 높이 y 가로 절단 → 위에서 본 단면. 가로 = 평면도와 맞춤,
+  //   dy = 정면 기준점에서 Z = 0 줄까지 세로 거리 (기본: 평면도 아래 −(평면도 높이 + 여유))
+  if (args.contains(QStringLiteral("y"))) {
+    const double y = args.value(QStringLiteral("y")).toDouble();
+    QPainterPath pc;
+    double yLo = 0.0, yHi = 0.0;
+    if (!BoolMenu::planCutRegion(scene, a, y, pc, &yLo, &yHi))
+      return fail(QStringLiteral("Y = %1 에서는 잘리는 재료가 없습니다 (부품 높이 %2 ~ %3).").arg(y).arg(yLo).arg(yHi));
+    ExtrudeInfo fei;
+    QPointF a0, ref;
+    if (!PlateView::frame(scene, a, fei, a0, ref))
+      a0 = QPointF();
+    // 평면도가 없으면 정면도 바로 아래 (단면 윗변이 정면 아랫변에서 여유만큼 아래)
+    const QRectF pb0 = pc.boundingRect();
+    QRectF fbox;
+    const double gap0 = std::max(20.0, pb0.height() * 0.5);
+    double dx = 0.0, dyDefault = -400.0;
+    if (BoolMenu::frontBox(scene, a, fbox))
+      dyDefault = fbox.top() - gap0 + pb0.top() - a0.y();
+    const QList<PlateView::FaceView> fvs = PlateView::views(scene, a);
+    for (int i = 0; i < fvs.size(); ++i)
+      if (fvs.at(i).kind == ProjectionView::Top && !fvs.at(i).planCut) {   // 단면 평면은 평면도가 아님
+        dx = fvs.at(i).center.x() - a0.x();
+        // 평면도 아래에 단면 높이 + 여유만큼 (평면도 Z = 0 줄 기준)
+        const QRectF pb = pc.boundingRect();
+        dyDefault = fvs.at(i).center.y() - a0.y() - (pb.height() + 2.0 * std::max(20.0, pb.height() * 0.3));
+        break;
+      }
+    QUndoStack *pundo = m_ctx->undoStack();
+    if (pundo)
+      pundo->beginMacro(QStringLiteral("단면 평면 만들기"));
+    QString plabel;
+    const bool pok = SectionView::addPlan(m_ctx, scene, a, y, dx, args.value(QStringLiteral("dy")).toDouble(dyDefault), &plabel);
+    if (pundo)
+      pundo->endMacro();
+    if (!pok)
+      return fail(QStringLiteral("단면 평면을 만들지 못했습니다."));
+    const QRectF pb = pc.boundingRect();
+    result.insert(QStringLiteral("label"), plabel);
+    result.insert(QStringLiteral("plan"), true);
+    result.insert(QStringLiteral("cutBoxXZ"), QJsonArray{pb.left(), pb.top(), pb.right(), pb.bottom()});
     return result;
   }
   const double z = args.value(QStringLiteral("z")).toDouble(0.0);
@@ -7202,7 +7505,15 @@ QJsonObject AiBridgeServer::toolMoveEntities(const QJsonObject &args) {
     if (onlyTag.isEmpty())
       return fail(QStringLiteral("배치 \"%1\" 를 찾지 못했습니다.").arg(placementName));
   }
+  // window = [x0, y0, x1, y1] 을 주면 창 선택(그 상자 안에 완전히 든 보이는 객체)처럼 고르고,
+  //   상자 안의 숨긴 부품 배치도 MOVE 처럼 기억해 같이 옮김 (2026-12-05 시험용)
+  QRectF winRect;
+  const QJsonArray win = args.value(QStringLiteral("window")).toArray();
+  if (win.size() == 4)
+    winRect = QRectF(QPointF(win.at(0).toDouble(), win.at(1).toDouble()),
+                     QPointF(win.at(2).toDouble(), win.at(3).toDouble())).normalized();
   scene->clearSelection();
+  QSet<QGraphicsItem *> boxItems;
   const QList<QGraphicsItem *> items = scene->items();
   for (int i = 0; i < items.size(); ++i) {
     CadItem *ci = dynamic_cast<CadItem *>(items.at(i));
@@ -7210,7 +7521,21 @@ QJsonObject AiBridgeServer::toolMoveEntities(const QJsonObject &args) {
       continue;
     if (!onlyTag.isEmpty() && items.at(i)->data(MECH_VIEW_ID).toString() != onlyTag)
       continue;
+    if (winRect.isValid()) {
+      const QRectF r = items.at(i)->sceneTransform().mapRect(ci->geometryPath().boundingRect());
+      const double eps = 1e-6;
+      if (!(r.left() >= winRect.left() - eps && r.right() <= winRect.right() + eps &&
+            r.top() >= winRect.top() - eps && r.bottom() <= winRect.bottom() + eps))
+        continue;
+    }
     items.at(i)->setSelected(true);
+    boxItems.insert(items.at(i));
+  }
+  int hiddenInWindow = 0;
+  if (winRect.isValid()) {
+    const QStringList hid = PartPlacement::hiddenInBox(scene, winRect, true);
+    hiddenInWindow = hid.size();
+    PartPlacement::rememberBoxHidden(scene, boxItems, hid);
   }
   const int reallySelected = scene->selectedItems().size();
   if (reallySelected == 0)
@@ -7229,6 +7554,8 @@ QJsonObject AiBridgeServer::toolMoveEntities(const QJsonObject &args) {
   QJsonObject result;
   result.insert(QStringLiteral("ok"), true);
   result.insert(QStringLiteral("moved"), reallySelected);
+  if (winRect.isValid())
+    result.insert(QStringLiteral("hiddenPlacementsInWindow"), hiddenInWindow);
   return result;
 }
 

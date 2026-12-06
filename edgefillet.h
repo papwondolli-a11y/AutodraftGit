@@ -30,18 +30,33 @@ public:
     // 옛 정면 R 기록(도면 절대 좌표)을 판 기준 상대 좌표로 (파일을 연 직후 부름). 반환 = 바꾼 기록 수
     static int migrate(MyGraphicsScene *scene);
     // 모서리 c 에 반지름 r 의 R 기록을 넣고 판 투상도를 다시 그림 (undo 한 단계). 반환 = 기록 UUID (실패 = 빈 문자열)
+    //   symGroup = 대칭 편집으로 함께 만든 기록 묶음 이름 (props SymGroup — 한쪽 호를 지우면 짝도 지움, PartSymmetry)
     //   fitted = true: 부른 쪽이 이미 R 크기 확인(filletFits)·깎기 연장(extendCut)을 했음 (FILLET — 계산 캐시 한 번으로)
     static QString apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::EdgeCorner &c, double r,
-                         QString *error = nullptr, bool fitted = false);
+                         QString *error = nullptr, bool fitted = false, const QString &symGroup = QString(),
+                         bool regen = true);
+    //   regen = false: 투상도를 다시 그리지 않음 — 대칭 짝 R 을 여러 개 넣을 때 부른 쪽이 마지막에 한 번만 다시 그림
 
     // FILLET 의 두 선이 같은 판 투상도의 선이면 모서리 R 로 처리.
     //   반환 = 판 투상도 선이라 여기서 처리했나 (true 면 FILLET 은 선을 자르지 않는다).
     //   message = 명령창에 보일 결과 (성공 / 실패 이유), ok = R 을 넣었나
+    //   oneSide = 대칭 편집이 켜진 부품이라도 이번만 이 모서리 하나에 (FILLET 의 Shift)
+    //   pickA/pickB = 두 선을 클릭한 점 (있으면 FILLET 미리보기처럼 클릭 쪽 사분면의 모서리를 고름, 2026-12-04)
     static bool fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem *a, CadItem *b, double r,
-                              QString &message, bool &ok);
+                              QString &message, bool &ok, const QPointF *pickA = nullptr, const QPointF *pickB = nullptr,
+                              bool oneSide = false);
     // 정면도(스케치선을 끈 판의 정면 외형·단면 A-A) 꼭짓점 pos 가까이(tol)의 앞뒤(Z)로 뻗은 모서리 (MCP 용)
     static bool frontCornerAt(MyGraphicsScene *scene, const QPointF &pos, double tol, PlateView::EdgeCorner &c,
                               QString *why = nullptr, bool exact = false, double probe = 0.02);
+    // 원호–직선 R 기록을 넣고 판 투상도를 다시 그림 (undo 한 단계, 2026-12-05). 반환 = 기록 UUID
+    static QString applyFree(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::FreeFillet &ff,
+                             QString *error = nullptr);
+
+private:
+    // fromViewLines 의 원호–직선 경우: lineItem = 판 뷰 직선, roundItem = 같은 뷰의 원·호 (viewId = 그 뷰 태그)
+    static bool fromLineAndArc(IAppContext *ctx, MyGraphicsScene *scene, const QString &viewId, CadItem *lineItem,
+                               CadItem *roundItem, double r, QString &message, bool &ok, const QPointF *pickLine,
+                               const QPointF *pickRound);
 };
 
 #endif // EDGEFILLET_H

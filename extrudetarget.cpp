@@ -5,6 +5,7 @@
 #include "mechmodel3d.h"
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
+#include "partplacement.h"
 #include "plateview.h"
 #include "projectionview.h"
 #include "revolveprofile.h"
@@ -532,6 +533,8 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
         else
             reg->unregisterSymbol(gone.at(i));
     }
+    // 지운 판을 가리키던 합치기 연결(B 판·회전체 배치의 BoolInto, A 의 Bool 항목)도 풂 — 남으면 다시 합칠 수 없음
+    ExtrudeFeature::purgeDanglingBool(scene, undo);
     // 붙어 있던 부품의 투상도 갱신 (돌출 선 사라짐)
     const QString host = si.props.value(QStringLiteral("Host")).toString();
     if (!host.isEmpty() && reg->hasSymbol(host))
@@ -586,6 +589,68 @@ int ExtrudeTargets::purgeDeadPlates(IAppContext *ctx, MyGraphicsScene *scene, co
         for (int k = 0; k < gone.size(); ++k)
             if (reg->hasSymbol(gone.at(k)))
                 reg->unregisterSymbol(gone.at(k));
+    }
+    // 지운 판을 가리키던 합치기 연결 정리 (실행 취소 없이 지운 경우; undo 경로는 removeRecord 안에서)
+    if (!dead.isEmpty() && !withUndo)
+        ExtrudeFeature::purgeDanglingBool(scene);
+    return dead.size();
+}
+
+int ExtrudeTargets::purgeDeadRevolves(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area)
+{
+    if (!ctx || !scene || area.isNull())
+        return 0;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QRectF a = area.adjusted(-1.0, -1.0, 1.0, 1.0);
+    // 1) 지운 범위에 걸친 영역 방식 회전체 중 모양을 잃은 것
+    QStringList dead;
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type != QLatin1String("MechRevolve"))
+            continue;
+        // 해칭 방식 회전체(단면 표시 원기둥 등): 그 UUID 로 태그된 해칭이 하나도 없으면 부품이 없어진 것 (2026-12-05)
+        //   — 예전엔 기록이 남아 단면 원기둥이 지운 자리에서 계속 하우징(구멍·벽 수·스냅)으로 동작했음.
+        //   해칭 방식에는 Box 가 없어 범위로 거르지 않음 (해칭 방식 회전체는 몇 개뿐, taggedHatches 는 장면 한 번 훑기)
+        if (p.value(QStringLiteral("Source")).toString() != QLatin1String("area")) {
+            QList<QPainterPath> hp;
+            QPointF href;
+            if (!RevolveProfile::taggedHatches(scene, it.key(), hp, href))
+                dead << it.key();
+            continue;
+        }
+        const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
+        if (b.size() != 4 ||
+            !QRectF(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble()).intersects(a))
+            continue;
+        if (RevolveProfile::isDeadAreaRevolve(scene, it.key()))
+            dead << it.key();
+    }
+    // 2) 배치(부품 합치기로 판에 합친 것 포함)부터 지우고 회전체 기록·투상도 선을 지움
+    for (int i = 0; i < dead.size(); ++i) {
+        const QStringList pls = PartPlacement::placements(scene);
+        // 이 원기둥에 합친(뺀) 판 배치는 풀어서 다시 독립 배치 선으로 (2026-12-05) — 흡수된 배치는 선이 없어
+        //   원기둥만 지우면 보이지 않는 배치로 남음. 원기둥은 곧 지우므로 다시 그리지 않음 (setCylinderBool 은 쓰지 않음)
+        for (int k = 0; k < pls.size(); ++k) {
+            const SymbolInfo ob = reg->symbolInfo(pls.at(k));
+            if (ob.props.value(QStringLiteral("CylInto")).toString() != dead.at(i))
+                continue;
+            SymbolInfo nb = ob;
+            nb.props.remove(QStringLiteral("CylInto"));
+            nb.props.remove(QStringLiteral("CylOp"));
+            nb.props.remove(QStringLiteral("BoolKeepLines"));
+            if (ctx->undoStack())
+                ctx->undoStack()->push(new UpdateRegistryCommand(reg, pls.at(k), ob, nb));
+            else
+                reg->registerSymbol(pls.at(k), nb);
+            PartPlacement::redraw(ctx, scene, pls.at(k));
+        }
+        for (int k = 0; k < pls.size(); ++k)
+            if (reg->hasSymbol(pls.at(k)) &&
+                reg->symbolInfo(pls.at(k)).props.value(QStringLiteral("Source")).toString() == dead.at(i))
+                PartPlacement::removePlacement(ctx, scene, pls.at(k));   // 판 합치기 목록·하우징 구멍도 정리
+        if (reg->hasSymbol(dead.at(i)))
+            removeRecord(ctx, scene, dead.at(i));
     }
     return dead.size();
 }

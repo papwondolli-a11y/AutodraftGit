@@ -12,6 +12,10 @@
 #include "layermanager.h"
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
+#include "halfview.h"
+#include "holedata.h"
+#include "holeitem.h"
+#include "holesymlink.h"
 #include "plateview.h"
 #include "partplacement.h"
 #include "projectionview.h"
@@ -22,6 +26,7 @@
 #include <QGraphicsPathItem>
 #include <QGraphicsView>
 #include <QJsonArray>
+#include <QMap>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -78,7 +83,7 @@ bool topViewOf(MyGraphicsScene *scene, const QString &a, PlateView::FaceView &fv
 {
     const QList<PlateView::FaceView> fvs = PlateView::views(scene, a);
     for (int i = 0; i < fvs.size(); ++i)
-        if (fvs.at(i).kind == ProjectionView::Top) {
+        if (fvs.at(i).kind == ProjectionView::Top && !fvs.at(i).planCut) {   // 단면 평면은 평면도가 아님
             fv = fvs.at(i);
             return true;
         }
@@ -155,6 +160,13 @@ QList<SectionView::Cut> SectionView::cutsOf(MyGraphicsScene *scene, const QStrin
         c.z = o.value(QStringLiteral("z")).toDouble();
         c.dy = o.value(QStringLiteral("dy")).toDouble();
         c.label = o.value(QStringLiteral("label")).toString();
+        // 단면 평면 (정면도 높이 y 가로 절단, 2026-12-04)
+        c.plan = o.value(QStringLiteral("axis")).toString() == QLatin1String("y");
+        c.y = o.value(QStringLiteral("y")).toDouble();
+        c.dx = o.value(QStringLiteral("dx")).toDouble();
+        const QJsonObject h = o.value(QStringLiteral("half")).toObject();
+        c.halfAxis = h.value(QStringLiteral("axis")).toString();
+        c.halfKeep = h.value(QStringLiteral("keep")).toString();
         if (!c.id.isEmpty())
             out << c;
     }
@@ -176,6 +188,19 @@ void SectionView::writeCuts(IAppContext *ctx, MyGraphicsScene *scene, const QStr
             o.insert(QStringLiteral("z"), cuts.at(i).z);
             o.insert(QStringLiteral("dy"), cuts.at(i).dy);
             o.insert(QStringLiteral("label"), cuts.at(i).label);
+            if (cuts.at(i).plan) {
+                o.insert(QStringLiteral("axis"), QStringLiteral("y"));
+                o.insert(QStringLiteral("y"), cuts.at(i).y);
+            }
+            // 가로 자리: 단면 평면은 평면도와 맞춤, 정면 단면도는 MOVE 로 옆으로 옮긴 만큼 (옛 기록은 0)
+            if (cuts.at(i).plan || std::fabs(cuts.at(i).dx) > 1e-9)
+                o.insert(QStringLiteral("dx"), cuts.at(i).dx);
+            if (cuts.at(i).plan && !cuts.at(i).halfKeep.isEmpty()) {   // 단면 평면 반쪽 보기
+                QJsonObject h;
+                h.insert(QStringLiteral("axis"), cuts.at(i).halfAxis);
+                h.insert(QStringLiteral("keep"), cuts.at(i).halfKeep);
+                o.insert(QStringLiteral("half"), h);
+            }
             arr.append(o);
         }
         info.props[QStringLiteral("Sections")] = QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
@@ -227,12 +252,77 @@ bool SectionView::add(IAppContext *ctx, MyGraphicsScene *scene, const QString &a
     return true;
 }
 
+bool SectionView::addPlan(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double y, double dx, double dy,
+                          QString *label)
+{
+    if (!ctx || !scene || !scene->symbolRegistry()->hasSymbol(a))
+        return false;
+    Cut c;
+    c.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    c.plan = true;
+    c.y = y;
+    c.dx = dx;
+    c.dy = dy;
+    c.label = nextLabel(scene);
+    QList<Cut> cuts = cutsOf(scene, a);
+    cuts << c;
+    writeCuts(ctx, scene, a, cuts);
+    drawOne(ctx, scene, a, c);
+    if (label)
+        *label = c.label;
+    return true;
+}
+
+QTransform SectionView::planMap(MyGraphicsScene *scene, const QString &a, double dx, double dy)
+{
+    // 기준점 = 정면 기준점 a0 (부품을 옮기면 단면 평면도 따라감). 없으면 원점
+    ExtrudeInfo ei;
+    QPointF a0, ref;
+    if (!PlateView::frame(scene, a, ei, a0, ref))
+        a0 = QPointF();
+    // (X, Z) → (X + dx, a0.y + dy − Z): 평면도처럼 아래쪽 = 앞(+Z)
+    return QTransform(1.0, 0.0, 0.0, -1.0, dx, a0.y() + dy);
+}
+
+bool SectionView::planFaceView(MyGraphicsScene *scene, const QString &tag, QString &a, PlateView::FaceView &fv)
+{
+    if (!scene || !tag.startsWith(QLatin1String("sect:")))
+        return false;
+    const QString body = tag.mid(5);
+    const int colon = body.indexOf(QLatin1Char(':'));
+    if (colon < 0)
+        return false;
+    a = body.left(colon);
+    const QString id = body.mid(colon + 1);
+    if (!scene->symbolRegistry()->hasSymbol(a))
+        return false;
+    const QList<Cut> cuts = cutsOf(scene, a);
+    for (int i = 0; i < cuts.size(); ++i) {
+        if (cuts.at(i).id != id || !cuts.at(i).plan)
+            continue;
+        ExtrudeInfo ei;
+        QPointF a0, ref;
+        if (!PlateView::frame(scene, a, ei, a0, ref))
+            return false;
+        // 평면도와 같은 식: 도면 점 = center + u·s − n·Z, s = (P − a0)·u → X = a0.x + dx + (x − a0.x), Y = a0.y + dy − Z
+        fv = PlateView::FaceView();
+        fv.viewId = tag;
+        fv.kind = ProjectionView::Top;
+        fv.center = a0 + QPointF(cuts.at(i).dx, cuts.at(i).dy);
+        fv.n = QPointF(0.0, 1.0);
+        fv.u = QPointF(-1.0, 0.0);
+        return true;
+    }
+    return false;
+}
+
 void SectionView::regenerate(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid)
 {
     if (!ctx || !scene)
         return;
     PartPlacement::CacheScope cache(scene);             // 외형·단면들이 같은 계산을 다시 쓰게 (속도, 2026-12-03)
     const QString a = groupOf(scene, uuid);
+    BoolMenu::rememberLayer(ctx, scene, a);             // 지우기 전 부품 선의 레이어 (다시 그려도 같은 레이어, 2026-12-06)
     // 합친 부품의 결과 외형(정면도)도 지금 Z 로 — 정면도는 어느 판이 앞인지(윗면 Z)에 따라 보이는 모서리가 달라짐
     //   (예: 몸체를 바닥판보다 두껍게 하면 바닥판 윗선이 몸체 뒤로 가려짐)
     //   (holdOutline 중이면 부르는 쪽이 끝에서 외형을 한 번 그림)
@@ -243,11 +333,174 @@ void SectionView::regenerate(IAppContext *ctx, MyGraphicsScene *scene, const QSt
         drawOne(ctx, scene, a, cuts.at(i));
 }
 
-void SectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, const QSet<QString> &touched,
-                                 const QSet<QString> &alive)
+bool SectionView::redrawCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, const QString &id)
 {
     if (!ctx || !scene)
+        return false;
+    const QList<Cut> cuts = cutsOf(scene, a);
+    for (int i = 0; i < cuts.size(); ++i)
+        if (cuts.at(i).id == id) {
+            drawOne(ctx, scene, a, cuts.at(i));
+            return true;
+        }
+    return false;
+}
+
+void SectionView::followMove(IAppContext *ctx, MyGraphicsScene *scene, QSet<QGraphicsItem *> &moved,
+                             const QPointF &delta, const QStringList &movedParts)
+{
+    if (!scene || std::hypot(delta.x(), delta.y()) < 1e-9)
         return;
+    // 스케치가 함께 옮겨진 부품(묶음 A) — 그 단면도는 부품 기준점이 따라가므로 자리 기록을 바꾸지 않음
+    QSet<QString> partGroups;
+    for (int i = 0; i < movedParts.size(); ++i)
+        partGroups.insert(groupOf(scene, movedParts.at(i)));
+    // 옮긴 선 중 단면도 선(sect:<A>:<id>) → 옮겨진 단면 목록 (묶음 A → 단면 id 들)
+    QMap<QString, QSet<QString>> movedCuts;
+    for (QSet<QGraphicsItem *>::const_iterator it = moved.constBegin(); it != moved.constEnd(); ++it) {
+        if (!*it)
+            continue;
+        const QString tag = (*it)->data(MECH_VIEW_ID).toString();
+        if (!tag.startsWith(QLatin1String("sect:")))
+            continue;
+        const QString body = tag.mid(5);
+        const int colon = body.indexOf(QLatin1Char(':'));
+        if (colon < 0)
+            continue;
+        const QString a = body.left(colon);
+        if (partGroups.contains(a) || !scene->symbolRegistry()->hasSymbol(a))
+            continue;
+        movedCuts[a].insert(body.mid(colon + 1));
+    }
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    // 단면 기록의 자리(dx, dy)를 옮긴 만큼 — 다시 그려도 옮긴 자리에, FILLET 도 그 자리 기준으로
+    for (QMap<QString, QSet<QString>>::const_iterator m = movedCuts.constBegin(); m != movedCuts.constEnd(); ++m) {
+        // 이 단면도에 놓은 구멍 중 함께 옮겨지지 않은 것 (반쪽 보기 숨는 쪽에 숨긴 대칭 짝 — 창 선택에 안 잡힘)
+        //   단면 기록을 바꾸기 전에 찾음 (옛 자리 기준으로 그 단면도에 속함). 뷰 따라가기(followViewMove)와 같은 규칙
+        //   (2026-12-06 사용자 보고: 단면 A-A 를 옮기면 우측면도 구멍 숨은선이 사라짐 — 숨긴 짝이 거울 방향으로 가 겹쳤음)
+        // 판 구멍 계산(PlateView::holes)은 판 모양을 다시 풀어 수 초가 걸리므로 쓰지 않고, 숨긴 구멍 중
+        //   대칭 짝이 이번에 함께 옮겨진 것만 고름 — 짝은 늘 같은 뷰 안의 거울 자리이므로 이 단면도의 숨긴 짝
+        //   (2026-12-06 사용자 보고: 위 수정 뒤 단면 A-A 이동이 10초 가까이 걸렸음)
+        QSet<QString> gids;
+        const QList<QGraphicsItem *> scan = scene->items();
+        for (int i = 0; i < scan.size(); ++i) {
+            HoleItem *hi = dynamic_cast<HoleItem *>(scan.at(i));
+            if (!hi || moved.contains(hi) || (hi->isVisible() && !hi->data(MECH_CONCEALED_HOLE).toBool()))
+                continue;                               // 보이는 구멍은 창 선택에 잡혔을 것
+            const QList<HoleItem *> mates = HoleSymLink::partners(hi);
+            bool mateMoved = false;
+            for (int k = 0; k < mates.size() && !mateMoved; ++k)
+                mateMoved = moved.contains(mates.at(k)) && mates.at(k)->isVisible();
+            if (!mateMoved)
+                continue;
+            if (undo)
+                undo->push(new MoveEntityCommand(hi, MyVector(delta.x(), delta.y())));
+            else
+                hi->move(MyVector(delta.x(), delta.y()));
+            moved.insert(hi);
+            const QString g = hi->data(HOLE_DATA_GROUP_ID).toString();
+            if (!g.isEmpty())
+                gids.insert(g);
+        }
+        // 그 구멍과 함께 만든 중심선
+        if (!gids.isEmpty()) {
+            const QList<QGraphicsItem *> all = scene->items();
+            for (int i = 0; i < all.size(); ++i) {
+                CadItem *ci = dynamic_cast<CadItem *>(all.at(i));
+                if (!ci || dynamic_cast<HoleItem *>(ci) || moved.contains(ci) || !gids.contains(ci->data(HOLE_DATA_GROUP_ID).toString()))
+                    continue;
+                if (undo)
+                    undo->push(new MoveEntityCommand(ci, MyVector(delta.x(), delta.y())));
+                else
+                    ci->move(MyVector(delta.x(), delta.y()));
+                moved.insert(ci);
+            }
+        }
+        QList<Cut> cuts = cutsOf(scene, m.key());
+        bool changed = false;
+        for (int i = 0; i < cuts.size(); ++i) {
+            if (!m.value().contains(cuts.at(i).id))
+                continue;
+            cuts[i].dx += delta.x();
+            cuts[i].dy += delta.y();
+            changed = true;
+        }
+        if (changed)
+            writeCuts(ctx, scene, m.key(), cuts);
+    }
+}
+
+// 단면 평면(태그 sect:<A>:<id>)에서 넣은 모서리 R 기록 + 같은 SymGroup 짝을 지움 (undo). 지운 기록의 주인 판들을 hosts 에
+static void removeSectFillets(IAppContext *ctx, MyGraphicsScene *scene, const QSet<QString> &tags, QSet<QString> &hosts)
+{
+    if (tags.isEmpty())
+        return;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 지움)
+    QSet<QString> doomed, groups;
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("EdgeFillet")).toBool() ||
+            !tags.contains(p.value(QStringLiteral("ViewId")).toString()))
+            continue;
+        doomed.insert(it.key());
+        const QString g = p.value(QStringLiteral("SymGroup")).toString();
+        if (!g.isEmpty())
+            groups.insert(g);
+    }
+    // 대칭 편집으로 함께 만든 짝 R (다른 뷰에서 만든 짝이어도 같은 묶음이면 같이 — ERASE 로 R 호를 지울 때와 같은 규칙)
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && !groups.isEmpty(); ++it)
+        if (it.value().type == QLatin1String("MechExtrude") && it.value().props.value(QStringLiteral("EdgeFillet")).toBool() &&
+            groups.contains(it.value().props.value(QStringLiteral("SymGroup")).toString()))
+            doomed.insert(it.key());
+    for (QSet<QString>::const_iterator d = doomed.constBegin(); d != doomed.constEnd(); ++d) {
+        if (!reg->hasSymbol(*d))
+            continue;
+        const SymbolInfo info = reg->symbolInfo(*d);
+        if (ctx->undoStack())
+            ctx->undoStack()->push(new UnregisterSymbolCommand(reg, *d, info));
+        else
+            reg->unregisterSymbol(*d);
+        const QString host = info.props.value(QStringLiteral("Host")).toString();
+        if (!host.isEmpty())
+            hosts.insert(host);
+    }
+}
+
+QSet<QString> SectionView::purgeOrphanFillets(IAppContext *ctx, MyGraphicsScene *scene)
+{
+    QSet<QString> hosts;
+    if (!ctx || !scene)
+        return hosts;
+    // 살아 있는 단면 평면 태그
+    QSet<QString> live;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude") || !it.value().props.contains(QStringLiteral("Sections")))
+            continue;
+        const QList<Cut> cuts = cutsOf(scene, it.key());
+        for (int i = 0; i < cuts.size(); ++i)
+            live.insert(sectTag(it.key(), cuts.at(i).id));
+    }
+    QSet<QString> dead;
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        const QString v = p.value(QStringLiteral("ViewId")).toString();
+        if (it.value().type == QLatin1String("MechExtrude") && p.value(QStringLiteral("EdgeFillet")).toBool() &&
+            v.startsWith(QLatin1String("sect:")) && !live.contains(v))
+            dead.insert(v);
+    }
+    removeSectFillets(ctx, scene, dead, hosts);
+    return hosts;
+}
+
+QSet<QString> SectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, const QSet<QString> &touched,
+                                          const QSet<QString> &alive)
+{
+    QSet<QString> hosts;
+    if (!ctx || !scene)
+        return hosts;
+    QSet<QString> goneTags;                             // 지운 단면 평면 태그
     for (QSet<QString>::const_iterator t = touched.constBegin(); t != touched.constEnd(); ++t) {
         if (!t->startsWith(QLatin1String("sect:")) || alive.contains(*t))
             continue;
@@ -261,11 +514,17 @@ void SectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, const
             continue;
         QList<Cut> cuts = cutsOf(scene, a);
         for (int i = cuts.size() - 1; i >= 0; --i)
-            if (cuts.at(i).id == id)
+            if (cuts.at(i).id == id) {
+                if (cuts.at(i).plan)
+                    goneTags.insert(*t);
                 cuts.removeAt(i);
+            }
         writeCuts(ctx, scene, a, cuts);
         removeTagged(ctx, scene, lineTag(a, id));     // 평면도의 절단선도
     }
+    // 단면 평면에서 넣은 모서리 R 기록도 지움 (2026-12-06, 사용자 보고: 단면 평면을 지워도 R 데이터가 남았음)
+    removeSectFillets(ctx, scene, goneTags, hosts);
+    return hosts;
 }
 
 // ── 그리기 ──
@@ -290,9 +549,71 @@ void SectionView::drawOne(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
     //   돌기가 여럿이면 돌기마다 판 뷰를 풀고, 뷰는 다시 모든 돌기를 풀어 같은 계산이 수없이 반복됐음)
     PartPlacement::CacheScope cache(scene);
     const QString tag = sectTag(a, c.id);
+    // 단면 평면을 다시 그릴 때 이전 외형선 레이어를 따라감 (2026-12-06 사용자 요청: 반쪽 남기기를 하면 Default 로 바뀌었음)
+    //   = 지우기 전 단면 선(선·호·원, 해칭·글자 제외) 중 가장 많은 레이어 — 대칭 중심선·기호는 몇 개뿐이라 외형선이 이김
+    QString prevLayer, prevLineLayer;
+    if (c.plan) {
+        // 정면도 절단선·화살표·기호의 이전 레이어 (다시 그려도 그대로) — 가장 많은 레이어
+        //   (옛 도면은 절단선 하나만 중심선 레이어, 화살표·기호는 다른 레이어 → 화살표·기호 쪽을 따름)
+        const QString lt = lineTag(a, c.id);
+        QHash<QString, int> lineVotes;
+        const QList<QGraphicsItem *> lines = scene->items();
+        for (int i = 0; i < lines.size(); ++i)
+            if (lines.at(i)->data(MECH_VIEW_ID).toString() == lt)
+                if (const CadItem *ci = dynamic_cast<const CadItem *>(lines.at(i)))
+                    ++lineVotes[ci->layerName()];
+        int lineBest = 0;
+        for (QHash<QString, int>::const_iterator v = lineVotes.constBegin(); v != lineVotes.constEnd(); ++v)
+            if (v.value() > lineBest) {
+                lineBest = v.value();
+                prevLineLayer = v.key();
+            }
+        QHash<QString, int> votes;
+        const QList<QGraphicsItem *> olds = scene->items();
+        for (int i = 0; i < olds.size(); ++i) {
+            if (olds.at(i)->data(MECH_VIEW_ID).toString() != tag)
+                continue;
+            const CadItem *ci = dynamic_cast<const CadItem *>(olds.at(i));
+            const MyEntity *ent = ci ? ci->getEntityData() : nullptr;
+            if (!ent || (ent->type() != EntityType::Line && ent->type() != EntityType::Arc &&
+                         ent->type() != EntityType::Circle))
+                continue;
+            ++votes[ci->layerName()];
+        }
+        int best = 0;
+        for (QHash<QString, int>::const_iterator v = votes.constBegin(); v != votes.constEnd(); ++v)
+            if (v.value() > best) {
+                best = v.value();
+                prevLayer = v.key();
+            }
+    }
     removeTagged(ctx, scene, tag);
     removeTagged(ctx, scene, lineTag(a, c.id));
-    if (!BoolMenu::drawCut(ctx, scene, a, c.z, QPointF(0.0, c.dy), tag))
+    if (c.plan) {
+        // 단면 평면: 정면도 높이 y 가로 절단을 위에서 본 모양 + 정면도 절단선
+        if (!BoolMenu::drawPlanCut(ctx, scene, a, c.y, planMap(scene, a, c.dx, c.dy), tag, prevLayer))
+            return;
+        // 반쪽 보기 (2026-12-06): 대칭선에서 선·해칭을 자르고 대칭 중심선·기호 — 제목은 남은 반쪽 아래에
+        //   (제목 레이어는 외형선 레이어로 — 새로 넣은 대칭 중심선 레이어를 따라가지 않게)
+        QString outLayer;
+        if (!c.halfKeep.isEmpty()) {
+            const QList<QGraphicsItem *> items = scene->items();
+            for (int i = 0; i < items.size() && outLayer.isEmpty(); ++i) {
+                if (items.at(i)->data(MECH_VIEW_ID).toString() != tag)
+                    continue;
+                if (const CadItem *ci = dynamic_cast<const CadItem *>(items.at(i)))
+                    if (ci->getEntityData() && ci->getEntityData()->type() != EntityType::Hatch)
+                        outLayer = ci->layerName();
+            }
+            if (outLayer.isEmpty())
+                outLayer = currentLayer(ctx);
+            HalfView::applyAfterDraw(ctx, scene, a, tag, cutLineLayer(ctx, outLayer), outLayer);
+        }
+        addTitle(ctx, scene, c.label, tag, outLayer);
+        drawFrontCuttingLine(ctx, scene, a, c.y, c.label, lineTag(a, c.id), prevLineLayer);
+        return;
+    }
+    if (!BoolMenu::drawCut(ctx, scene, a, c.z, QPointF(c.dx, c.dy), tag))
         return;
     annotate(ctx, scene, a, c.z, c.label, tag, lineTag(a, c.id));
 }
@@ -302,9 +623,18 @@ void SectionView::annotate(IAppContext *ctx, MyGraphicsScene *scene, const QStri
 {
     if (!ctx || !scene || !ctx->entityFactory())
         return;
+    addTitle(ctx, scene, label, sectionTag);
+    drawCuttingLine(ctx, scene, a, z, label, cutLineTag);
+}
+
+void SectionView::addTitle(IAppContext *ctx, MyGraphicsScene *scene, const QString &label, const QString &sectionTag,
+                           const QString &layerHint)
+{
+    if (!ctx || !scene || !ctx->entityFactory())
+        return;
     // 제목 "단면 A-A" — 단면 선들 아래 (도면 Y 는 위가 +)
     QRectF box;
-    QString layer;
+    QString layer = layerHint;
     const QList<QGraphicsItem *> items = scene->items();
     for (int i = 0; i < items.size(); ++i) {
         if (items.at(i)->data(MECH_VIEW_ID).toString() != sectionTag)
@@ -320,7 +650,36 @@ void SectionView::annotate(IAppContext *ctx, MyGraphicsScene *scene, const QStri
     if (!box.isNull())
         addLabel(ctx, scene, QObject::tr("단면 %1-%1").arg(label), QPointF(box.center().x(), box.top() - 2.2 * h), h,
                  layer.isEmpty() ? currentLayer(ctx) : layer, sectionTag);
-    drawCuttingLine(ctx, scene, a, z, label, cutLineTag);
+}
+
+void SectionView::drawFrontCuttingLine(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double y,
+                                       const QString &label, const QString &tag, const QString &layerHint)
+{
+    QRectF box;
+    if (!BoolMenu::frontBox(scene, a, box))
+        return;
+    const double h = textHeight(scene);
+    const QPointF p0(box.left() - 2.0 * h, y), p1(box.right() + 2.0 * h, y);
+    // 절단선·화살표·기호 모두 현재 레이어 (2026-12-06 사용자 요청: 예전엔 절단선만 중심선 레이어 = 빨간 일점쇄선)
+    //   다시 그릴 때(반쪽 보기 바꾸기 등)는 이전 레이어 그대로 (2026-12-06)
+    const bool hintOk = !layerHint.isEmpty() && ctx->layerManager() && ctx->layerManager()->getLayer(layerHint);
+    const QString body = hintOk ? layerHint : currentLayer(ctx);
+    addTagged(ctx, scene, ctx->entityFactory()->createLine(QLineF(p0, p1), AbstractTool::layerPenFor(ctx, body)), body,
+              tag);
+    // 양 끝 화살표: 보는 방향 = 아래 (위에서 내려다봄, 도면 −Y). 화살 끝 바깥에 기호
+    const QPen arrowPen = AbstractTool::layerPenFor(ctx, body);
+    const QPointF down(0.0, -1.0), side(1.0, 0.0);
+    const QPointF ends[2] = {p0, p1};
+    const double len = 2.5 * h, head = 0.9 * h, half = 0.35 * h;
+    for (int k = 0; k < 2; ++k) {
+        const QPointF tip = ends[k] + down * len;
+        addTagged(ctx, scene, ctx->entityFactory()->createLine(QLineF(ends[k], tip), arrowPen), body, tag);
+        const QPointF back = tip - down * head;
+        addTagged(ctx, scene, ctx->entityFactory()->createLine(QLineF(tip, back + side * half), arrowPen), body, tag);
+        addTagged(ctx, scene, ctx->entityFactory()->createLine(QLineF(tip, back - side * half), arrowPen), body, tag);
+        const QPointF out = (k == 0 ? -side : side) * (1.2 * h);
+        addLabel(ctx, scene, label, ends[k] + out + down * (0.6 * h), h, body, tag);
+    }
 }
 
 void SectionView::drawCuttingLine(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double z,
@@ -445,7 +804,7 @@ bool SectionViewTool::depthAt(const QPointF &pos, QString &a, double &z, QPointF
         PartPlacement::CacheScope cache(m_scene);
         QString plate;
         PlateView::FaceView fv;
-        if (!PlateView::viewAt(m_scene, pos, plate, fv) || fv.kind != ProjectionView::Top)
+        if (!PlateView::viewAt(m_scene, pos, plate, fv) || fv.kind != ProjectionView::Top || fv.planCut)
             return false;
         m_hoverPlate = plate;
         m_hoverView = fv;
@@ -584,6 +943,250 @@ void SectionViewTool::finish(const QPointF &pos)
                      .arg(label)
                      .arg(m_z, 0, 'f', 1)
                : tr("단면도를 만들지 못했습니다."),
+            ok ? CommandDock::Info : CommandDock::Warning);
+    cancelTool();
+}
+
+// ── 단면 평면 만들기 도구 (2026-12-04) ──
+SectionPlanTool::SectionPlanTool(QObject *parent) : AbstractTool(parent) {}
+
+void SectionPlanTool::activate(MyGraphicsScene *scene)
+{
+    AbstractTool::activate(scene);
+    m_state = PickHeight;
+    m_a.clear();
+    m_hoverA.clear();
+    m_hoverBox = QRectF();
+    m_snapYs.clear();
+    m_cutValid = false;
+    IAppContext *ctx = getContext();
+    if (ctx && ctx->commandDock()) {
+        ctx->commandDock()->setToolActive(true);
+        ctx->commandDock()->logMessage(tr("SECTION3DPLAN (단면 평면 만들기 — 정면도 가로 절단 = 위에서 본 단면)"),
+                                       CommandDock::Command);
+    }
+    showPrompt();
+}
+
+void SectionPlanTool::deactivate()
+{
+    clearPreview();
+    AbstractTool::deactivate();
+}
+
+void SectionPlanTool::showPrompt()
+{
+    IAppContext *ctx = getContext();
+    if (!ctx || !ctx->commandDock())
+        return;
+    if (m_state == PickHeight)
+        ctx->commandDock()->showInteractivePrompt(tr(" 부품의 정면도에서 자를 높이를 클릭하세요 (가로 절단선, 위에서 내려다봄) : "), {});
+    else
+        ctx->commandDock()->showInteractivePrompt(
+            tr(" 단면 평면을 놓을 자리를 클릭하세요 (Y = %1, 평면도와 가로 정렬) : ").arg(m_y, 0, 'f', 1), {});
+}
+
+void SectionPlanTool::cancelTool()
+{
+    clearPreview();
+    emit toolFinished();
+}
+
+void SectionPlanTool::keyPress(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape) {
+        if (m_state == Place) {                         // 한 단계 뒤로
+            m_state = PickHeight;
+            clearPreview();
+            showPrompt();
+            return;
+        }
+        cancelTool();
+        return;
+    }
+    AbstractTool::keyPress(event);
+}
+
+void SectionPlanTool::clearPreview()
+{
+    for (int i = 0; i < m_preview.size(); ++i) {
+        if (m_scene)
+            m_scene->removeItem(m_preview.at(i));
+        delete m_preview.at(i);
+    }
+    m_preview.clear();
+}
+
+void SectionPlanTool::addPreviewPath(const QPainterPath &path, const QColor &color, bool fill)
+{
+    if (!m_scene || path.isEmpty())
+        return;
+    QGraphicsPathItem *it = new QGraphicsPathItem(path);
+    QPen p(color, fill ? 1.0 : 2.0, fill ? Qt::SolidLine : Qt::DashLine);
+    p.setCosmetic(true);
+    it->setPen(p);
+    if (fill)
+        it->setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 110)));
+    it->setZValue(1e9);
+    it->setAcceptedMouseButtons(Qt::NoButton);
+    m_scene->addItem(it);
+    m_preview << it;
+}
+
+bool SectionPlanTool::heightAt(const QPointF &pos, QString &a, double &y, QPointF &p0, QPointF &p1)
+{
+    if (!m_scene)
+        return false;
+    // 커서가 지난번 부품 정면 범위 안이면 다시 찾지 않음 (부품 찾기는 모든 판을 풀어 느림)
+    if (m_hoverA.isEmpty() || !m_hoverBox.contains(pos)) {
+        PartPlacement::CacheScope cache(m_scene);
+        const QString found = BoolMenu::frontPartAt(m_scene, pos);
+        QRectF box;
+        if (found.isEmpty() || !BoolMenu::frontBox(m_scene, found, box))
+            return false;
+        m_hoverA = found;
+        m_hoverBox = box;
+        // 합친 회전체 축선 높이 = 붙는 높이
+        m_snapYs.clear();
+        const QList<ExtrudeInfo> rms = PartPlacement::revolveMembers(m_scene, found);
+        for (int i = 0; i < rms.size(); ++i)
+            m_snapYs << m_scene->symbolRegistry()->symbolInfo(rms.at(i).uuid).props.value(QStringLiteral("oy")).toDouble();
+    }
+    a = m_hoverA;
+    // 화면 8 픽셀 안이면 회전체 축선에 붙임, 아니면 1 mm 단위
+    double scale = 1.0;
+    if (!m_scene->views().isEmpty())
+        scale = std::max(1e-9, std::fabs(m_scene->views().first()->transform().m11()));
+    y = std::round(pos.y());
+    for (int i = 0; i < m_snapYs.size(); ++i)
+        if (std::fabs(pos.y() - m_snapYs.at(i)) <= 8.0 / scale)
+            y = m_snapYs.at(i);
+    const double h = textHeight(m_scene);
+    p0 = QPointF(m_hoverBox.left() - 2.0 * h, y);
+    p1 = QPointF(m_hoverBox.right() + 2.0 * h, y);
+    return true;
+}
+
+bool SectionPlanTool::cachedCut(const QString &a, double y, QPainterPath &cut)
+{
+    if (!m_cutValid || m_cutA != a || std::fabs(m_cutY - y) > 1e-9) {
+        m_cutA = a;
+        m_cutY = y;
+        m_cutOk = BoolMenu::planCutRegion(m_scene, a, y, m_cutPath);
+        m_cutValid = true;
+    }
+    cut = m_cutPath;
+    return m_cutOk;
+}
+
+void SectionPlanTool::mouseMove(QPointF pos)
+{
+    if (!m_scene)
+        return;
+    clearPreview();
+    if (m_state == PickHeight) {
+        QString a;
+        double y = 0.0;
+        QPointF p0, p1;
+        if (!heightAt(pos, a, y, p0, p1))
+            return;
+        // 절단선 (주황) — 잘린 면은 놓을 때 보여 줌 (정면도와 자리가 다름)
+        QPainterPath line;
+        line.moveTo(p0);
+        line.lineTo(p1);
+        addPreviewPath(line, QColor(240, 130, 20), false);
+        IAppContext *ctx = getContext();
+        if (ctx && ctx->commandDock())
+            ctx->commandDock()->showInteractivePrompt(tr(" 자를 높이 Y = %1 (클릭으로 정함) : ").arg(y, 0, 'f', 1), {});
+        return;
+    }
+    // 놓을 자리: 잘린 면 가운데가 커서 높이에 오게 (가로는 평면도와 맞춤)
+    QPainterPath cut;
+    if (!cachedCut(m_a, m_y, cut))
+        return;
+    const double zc = cut.boundingRect().center().y();
+    const QTransform map(1.0, 0.0, 0.0, -1.0, m_dx, pos.y() + zc);
+    addPreviewPath(map.map(cut), QColor(150, 155, 165), true);
+}
+
+void SectionPlanTool::mousePress(QPointF pos, Qt::MouseButton button)
+{
+    if (!m_scene)
+        return;
+    if (button == Qt::RightButton) {
+        cancelTool();
+        return;
+    }
+    if (button != Qt::LeftButton)
+        return;
+    IAppContext *ctx = getContext();
+    if (m_state == PickHeight) {
+        QString a;
+        double y = 0.0;
+        QPointF p0, p1;
+        if (!heightAt(pos, a, y, p0, p1)) {
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(tr("이 점은 부품의 정면도가 아닙니다. 판·합친 부품의 정면 모양 안을 클릭하세요."),
+                                               CommandDock::Warning);
+            return;
+        }
+        QPainterPath cut;
+        double yLo = 0.0, yHi = 0.0;
+        if (!BoolMenu::planCutRegion(m_scene, a, y, cut, &yLo, &yHi)) {
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(tr("Y = %1 에서는 잘리는 재료가 없습니다 (부품 높이 %2 ~ %3).")
+                                                   .arg(y, 0, 'f', 1)
+                                                   .arg(yLo, 0, 'f', 1)
+                                                   .arg(yHi, 0, 'f', 1),
+                                               CommandDock::Warning);
+            return;
+        }
+        ExtrudeInfo ei;
+        QPointF ref;
+        if (!PlateView::frame(m_scene, a, ei, m_front, ref))
+            m_front = QPointF();
+        // 가로 자리: 평면도가 있으면 평면도와 맞춤 (평면도 점 = 기준점 + (도면 X − a0.x)), 없으면 정면과 같은 X
+        m_dx = 0.0;
+        PlateView::FaceView top;
+        if (topViewOf(m_scene, a, top))
+            m_dx = top.center.x() - m_front.x();
+        m_a = a;
+        m_y = y;
+        m_cutA = a;
+        m_cutY = y;
+        m_cutPath = cut;
+        m_cutOk = true;
+        m_cutValid = true;
+        m_state = Place;
+        showPrompt();
+        mouseMove(pos);
+        return;
+    }
+    finish(pos);
+}
+
+void SectionPlanTool::finish(const QPointF &pos)
+{
+    IAppContext *ctx = getContext();
+    clearPreview();
+    QPainterPath cut;
+    cachedCut(m_a, m_y, cut);
+    const double zc = cut.boundingRect().center().y();
+    // Z = 0 이 놓이는 도면 Y = 커서 Y + 잘린 면 가운데 Z → 정면 기준점에서 dy
+    const double dy = pos.y() + zc - m_front.y();
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(tr("단면 평면 만들기"));
+    QString label;
+    const bool ok = SectionView::addPlan(ctx, m_scene, m_a, m_y, m_dx, dy, &label);
+    if (undo)
+        undo->endMacro();
+    if (ctx && ctx->commandDock())
+        ctx->commandDock()->logMessage(
+            ok ? tr("단면 %1-%1 (Y = %2) 을 만들었습니다. 판이 바뀌면 함께 다시 그려지고, 단면 선을 모두 지우면 절단선도 지워집니다.")
+                     .arg(label)
+                     .arg(m_y, 0, 'f', 1)
+               : tr("단면 평면을 만들지 못했습니다."),
             ok ? CommandDock::Info : CommandDock::Warning);
     cancelTool();
 }

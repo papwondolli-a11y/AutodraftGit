@@ -14,6 +14,7 @@
 #include "mechparttag.h"
 #include "mygraphicsscene.h"
 #include "scenesymbolregistry.h"
+#include "textitem.h"
 
 #include <QUndoStack>
 #include <QHash>
@@ -169,6 +170,10 @@ QList<RevolveLoop> RevolveProfile::sectionLoops(const QList<QPainterPath> &hatch
     // 쪽 고르기: 지정이 없으면 넓은 쪽 (전단면이 대칭이면 아무 쪽이나 같다)
     if (side == SideLower || (side == SideAuto && absAreaSum(lo) > absAreaSum(up) * 1.000001))
         up = lo;
+    // 변을 맞대고 붙은 공간들을 한 고리로 합침 (2026-12-05): QPainterPath::united 는 변을 공유하는 다각형을
+    //   하나로 합치지 않아(시험: 원기둥 모따기 조각 3개 → 고리 3개) 회전체 3D 가 속에 원판 면을 가진 덩어리 여러 개가 됨
+    //   → Blender 열린 변 128·불리언 실패. simplified() 는 채움 규칙대로 바깥 윤곽을 다시 만들어 하나로 (구멍 고리는 그대로)
+    up = up.simplified();
 
     const QList<QPolygonF> polys = up.toSubpathPolygons();
     QList<QPolygonF> clean;
@@ -683,6 +688,55 @@ bool insideShape(const QPainterPath &shape, const CadItem *ci)
 }
 } // namespace
 
+namespace {
+// 주석 도형인가 (글자·치수·지시선·기하공차·표면거칠기) — 부품 공간(판·단면 회전체)의 경계로 쓰지 않음
+bool isAnnotationItem(CadItem *ci)
+{
+    if (dynamic_cast<TextItem *>(ci))
+        return true;
+    const MyEntity *en = ci->getEntityData();
+    if (!en)
+        return false;
+    const EntityType t = en->type();
+    return t == EntityType::Text || t == EntityType::Dimension || t == EntityType::Leader || t == EntityType::Gdt ||
+           t == EntityType::SurfaceFinish;
+}
+
+// 등록 때 모양(Region)의 테두리 위에 아직 스케치 선이 남아 있는가 (2026-12-04)
+//   영역 방식 회전체는 다시 찾지 못하면 저장 모양을 쓴다(스케치선을 끈 합친 부품 등).
+//   그런데 선을 ERASE 로 모두 지운 경우에도 저장 모양으로 되살아나 부품 3D 보기에 계속 나왔음.
+//   → 테두리 띠에 선이 하나라도 걸쳐 있으면 "남아 있음" (숨긴 선도 도면에 있으면 인정 — 스케치선 끄기)
+//   해칭·주석·투상도/배치 선(MECH_VIEW_ID 태그)은 스케치가 아니므로 세지 않는다
+bool sketchRemains(MyGraphicsScene *scene, const QPainterPath &region)
+{
+    if (!scene || region.isEmpty())
+        return false;
+    const QRectF rb = region.boundingRect();
+    const double tol = std::max(0.05, 1e-3 * std::max(rb.width(), rb.height()));
+    QPainterPathStroker st;
+    st.setWidth(2.0 * tol);
+    const QPainterPath band = st.createStroke(region);
+    // 사각으로 후보만 고름 (숨긴 도형도 items() 결과에 들어옴)
+    const QList<QGraphicsItem *> gi =
+        scene->items(rb.adjusted(-tol, -tol, tol, tol), Qt::IntersectsItemBoundingRect);
+    const int n = 24;                                   // 선 위 표본 수
+    for (int i = 0; i < gi.size(); ++i) {
+        CadItem *ci = dynamic_cast<CadItem *>(gi.at(i));
+        if (!ci || dynamic_cast<HatchItem *>(ci) || isAnnotationItem(ci))
+            continue;
+        if (!ci->data(MECH_VIEW_ID).toString().isEmpty())
+            continue;
+        const QPainterPath ip = gi.at(i)->sceneTransform().map(ci->geometryPath());
+        if (ip.isEmpty())
+            continue;
+        for (int k = 0; k <= n; ++k)
+            if (band.contains(ip.pointAtPercent(double(k) / n)))
+                return true;
+    }
+    return false;
+}
+} // namespace
+
 QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
                                         bool includeViewLines, bool excludeHoleSections, bool excludeHoles,
                                         const QStringList &excludeViewIds, bool excludeCenterLines)
@@ -727,6 +781,10 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
             continue;
         // 중심선 레이어의 선 — 공간을 가로질러 쪼개지 않게 (도면틀 설정에서 정한 레이어)
         if (!centerLayer.isEmpty() && ci->layerName() == centerLayer)
+            continue;
+        // 글자·치수·지시선·기하공차·표면거칠기 같은 주석은 부품 모양이 아님 (사용자 보고 2026-12-04:
+        //   판 안에 써 넣은 글자 "A"·"B" 의 글꼴 윤곽이 판의 섬(구멍 고리)으로 잡혀, 측면도에 글자 꼭짓점마다 숨은선이 생겼음)
+        if (isAnnotationItem(ci))
             continue;
         items.append(ci);
     }
@@ -844,13 +902,30 @@ bool RevolveProfile::computePartPaths(MyGraphicsScene *scene, const QString &uui
     // 구멍 단면 선(측면도 구멍 연동·구멍 단면 도구)은 경계가 아님 — 구멍은 커터로 따로 판다.
     //   경계로 잡히면 단면에 홈이 생기고, 회전하면 끝면이 고리 모양으로 뚫린다 (해치 방식 hatchLineRegion 과 같은 규칙)
     QPainterPath region = areaRegion(scene, box, picks, false, true);
-    if (region.isEmpty())
+    if (region.isEmpty()) {
         region = regionFromJson(pr.value(QStringLiteral("Region")).toString());   // 못 찾으면 등록 때 모양
+        // 단, 그 테두리의 스케치 선을 모두 지웠으면 부품이 없어진 것 (저장 모양으로 되살리지 않음, 2026-12-04)
+        if (!sketchRemains(scene, region))
+            return false;
+    }
     if (region.isEmpty())
         return false;
     paths << region;
     ref = QPointF(pr.value(QStringLiteral("refX")).toDouble(), pr.value(QStringLiteral("refY")).toDouble());
     return true;
+}
+
+bool RevolveProfile::isDeadAreaRevolve(MyGraphicsScene *scene, const QString &uuid)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
+        return false;
+    const SymbolInfo info = scene->symbolRegistry()->symbolInfo(uuid);
+    if (info.type != QLatin1String("MechRevolve") ||
+        info.props.value(QStringLiteral("Source")).toString() != QLatin1String("area"))
+        return false;
+    QList<QPainterPath> paths;
+    QPointF ref;
+    return !computePartPaths(scene, uuid, paths, ref);  // 다시 찾지도 못하고 테두리 선도 없음
 }
 
 QString RevolveProfile::areaPartOfItem(MyGraphicsScene *scene, const QGraphicsItem *item)

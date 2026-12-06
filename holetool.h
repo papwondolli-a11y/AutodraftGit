@@ -5,6 +5,8 @@
 #include "myhole.h"
 #include "myline.h"
 
+class HoleItem;
+
 class HoleTool : public AbstractTool {
     Q_OBJECT
 public:
@@ -26,7 +28,7 @@ public:
 private:
     void cancelTool();
     void placeItemAndReset(const MyVector &pos);
-    void createHoleAt(const MyVector &pos);
+    HoleItem *createHoleAt(const MyVector &pos);   // 만든 구멍 (대칭 짝 만들기에 넘김)
     void showStartPrompt();
     void addCenterLines(const MyVector &center, double diameter, const QString &groupId);
     bool pickLine(QPointF pos, MyLine &outLine);

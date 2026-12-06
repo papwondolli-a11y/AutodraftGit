@@ -1,4 +1,8 @@
 #include "fillettool.h"
+#include "partsymmetry.h"
+#include "plateview.h"
+#include "sectionviewtool.h"
+#include "extrudefeature.h"
 #include "appcontext.h"
 #include "arcitem.h"
 #include "cadcommands.h"
@@ -7,6 +11,7 @@
 #include "edgefillet.h"
 #include "entityfactory.h"
 #include "gripitem.h"
+#include "mechpartdata.h"
 #include "myarc.h"
 #include "mycircle.h"
 #include "mygraphicsscene.h"
@@ -14,9 +19,62 @@
 #include "mymath.h"
 #include <QApplication>
 #include <QKeyEvent>
+#include <QUndoStack>
+#include <QtMath>
 #include <cmath>
 
 double FilletTool::s_lastRadius = 0.0;
+
+namespace {
+// 정면 R 미리보기의 거울 자리 (PartSymmetry, 2026-12-05): 두 선이 같은 정면 외형("boolout:<A>")이고 A 에 대칭면이 켜져 있으면
+//   R 호 path 를 대칭면으로 뒤집은 호들을 더해 돌려줌. 선 좌표 → 장면 좌표(대칭면 기준) → 다시 선 좌표로
+QPainterPath withSymmetryGhost(MyGraphicsScene *scene, CadItem *a, CadItem *b, const QPainterPath &arc)
+{
+    if (!scene || !a || !b)
+        return arc;
+    const QString va = a->data(MECH_VIEW_ID).toString();
+    if (va.isEmpty() || va != b->data(MECH_VIEW_ID).toString())
+        return arc;
+    const QTransform toScene = a->sceneTransform();
+    bool invertible = false;
+    const QTransform toLocal = toScene.inverted(&invertible);
+    if (!invertible)
+        return arc;
+    QPainterPath out = arc;
+    if (!va.startsWith(QLatin1String("boolout:"))) {
+        // 측면도·평면도·단면 평면 (3단계): 뷰 좌표 (s, z) 를 켜진 대칭면 조합마다 뒤집은 자리
+        QString plate;
+        PlateView::FaceView fv;
+        if (!SectionView::planFaceView(scene, va, plate, fv) && !PlateView::viewById(scene, va, plate, fv))
+            return arc;
+        const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, plate);
+        ExtrudeInfo pe;
+        QPointF a0, ref;
+        if (!pl.any() || !PlateView::frame(scene, plate, pe, a0, ref))
+            return arc;
+        const QList<PartSymmetry::ViewMirror> vms = PartSymmetry::viewMirrors(pl, a0, fv.n, fv.u);
+        for (int i = 0; i < vms.size(); ++i) {
+            const QTransform vt = PartSymmetry::viewTransform(vms.at(i), fv.center, fv.n, fv.u);
+            if (vt.isIdentity())
+                continue;                               // 뷰에서 같은 자리 (모서리 길이 방향만 뒤집힘)
+            out.addPath((toScene * vt * toLocal).map(arc));
+        }
+        return out;
+    }
+    const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, va.mid(8));
+    if (!pl.x && !pl.y)
+        return arc;
+    const QPointF mid = toScene.map(arc.pointAtPercent(0.5));
+    const QList<PartSymmetry::Mirror> mirrors = PartSymmetry::frontMirrors(pl, mid);
+    for (int i = 0; i < mirrors.size(); ++i) {
+        const PartSymmetry::Mirror &m = mirrors.at(i);
+        // 장면 좌표의 거울: x → 2xc − x (sx = −1), y → 2yc − y (sy = −1)
+        const QTransform mirror(m.sx, 0, 0, m.sy, m.sx < 0 ? 2.0 * pl.xc : 0.0, m.sy < 0 ? 2.0 * pl.yc : 0.0);
+        out.addPath((toScene * mirror * toLocal).map(arc));
+    }
+    return out;
+}
+} // namespace
 
 FilletTool::FilletTool(QObject *parent)
     : AbstractTool(parent), m_currentState(State_WaitingForFirst),
@@ -223,10 +281,29 @@ void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
     {
         QString msg;
         bool ok = false;
-        if (EdgeFillet::fromViewLines(getContext(), m_scene, item1, item2, m_radius, msg, ok)) {
+        // 클릭 점도 넘겨 미리보기와 같은 쪽 모서리에 R (2026-12-04)
+        // Shift = 대칭 편집이 켜진 부품이라도 이번만 한쪽 (판 투상도 선은 자르지 않으므로 "원본 유지"와 겹치지 않음)
+        const bool oneSide = QApplication::keyboardModifiers() & Qt::ShiftModifier;
+        if (EdgeFillet::fromViewLines(getContext(), m_scene, item1, item2, m_radius, msg, ok, &p1, &p2, oneSide)) {
             IAppContext *ctx = getContext();
             if (ctx && ctx->commandDock() && !msg.isEmpty())
                 ctx->commandDock()->logMessage(msg, ok ? CommandDock::Info : CommandDock::Warning);
+            return;
+        }
+    }
+    // 단면도·단면 평면 선(자동 생성, 판이 바뀔 때마다 다시 그림)은 자르지 않는다 (2026-12-04, 사용자 보고:
+    //   단면 평면 모서리에 FILLET 을 하자 다시 그릴 때 선은 되돌아오고 R 호만 다른 자리에 떠 남았음)
+    {
+        const QString t1 = item1->data(MECH_VIEW_ID).toString(), t2 = item2->data(MECH_VIEW_ID).toString();
+        const bool sect1 = t1.startsWith(QLatin1String("sect:")) || t1.startsWith(QLatin1String("sectline:"));
+        const bool sect2 = t2.startsWith(QLatin1String("sect:")) || t2.startsWith(QLatin1String("sectline:"));
+        if (sect1 || sect2) {
+            IAppContext *ctx = getContext();
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(
+                    tr("단면도 선은 판이 바뀔 때마다 다시 그려져 FILLET 결과가 남지 않습니다. "
+                       "판의 정면 외형이나 측면·평면 투상도 모서리에 R 을 넣으면 단면도에도 반영됩니다."),
+                    CommandDock::Warning);
             return;
         }
     }
@@ -359,6 +436,32 @@ CircleCircleFilletResult FilletTool::calcCircleCircleFillet(const MyVector &c1Ce
     return res;
 }
 
+// 끝점 자르기/늘이기 — 지금 끝점을 기억해 ExtendEntityCommand 로 넣음 (CHAMFER 와 같은 방식)
+//   선: 시작/끝점, 호: 시작/끝 각도의 점 (ArcItem::updateEndpoint 가 점 → 각도로 되돌림).
+//   원 등 끝점이 없는 객체는 updateEndpoint 가 아무것도 안 하므로 기록도 하지 않음
+void FilletTool::moveEndpointUndoable(CadItem *item, const QPointF &newPos, bool isFirstEnd) {
+    if (!item)
+        return;
+    const MyEntity *e = item->getEntityData();
+    bool known = false;
+    QPointF oldPos;
+    if (e && e->type() == EntityType::Line) {
+        const MyLine *l = static_cast<const MyLine *>(e);
+        oldPos = isFirstEnd ? l->start.toPointF() : l->end.toPointF();
+        known = true;
+    } else if (e && e->type() == EntityType::Arc) {
+        const MyArc *a = static_cast<const MyArc *>(e);
+        const double ang = qDegreesToRadians(isFirstEnd ? a->startAngle : a->startAngle + a->spanAngle);
+        oldPos = QPointF(a->center.x + a->radius * std::cos(ang), a->center.y + a->radius * std::sin(ang));
+        known = true;
+    }
+    QUndoStack *stack = m_appContext ? m_appContext->undoStack() : nullptr;
+    if (known && stack)
+        stack->push(new ExtendEntityCommand(item, oldPos, newPos, isFirstEnd));   // push 가 redo = 적용
+    else
+        item->updateEndpoint(newPos, isFirstEnd);
+}
+
 void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
                                const QPointF &p1, const QPointF &p2, bool trimLines) {
     const MyEntity *e1 = item1->getEntityData();
@@ -397,11 +500,11 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
 
                 double dotStart1 = MyMath::dotProduct(l1->start - P, d1);
                 double dotEnd1 = MyMath::dotProduct(l1->end - P, d1);
-                item1->updateEndpoint(P.toPointF(), dotStart1 < dotEnd1);
+                moveEndpointUndoable(item1, P.toPointF(), dotStart1 < dotEnd1);
 
                 double dotStart2 = MyMath::dotProduct(l2->start - P, d2);
                 double dotEnd2 = MyMath::dotProduct(l2->end - P, d2);
-                item2->updateEndpoint(P.toPointF(), dotStart2 < dotEnd2);
+                moveEndpointUndoable(item2, P.toPointF(), dotStart2 < dotEnd2);
 
                 if (stack) stack->endMacro();
             }
@@ -432,11 +535,11 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
             if (trimLines) {
                 double dotStart1 = MyMath::dotProduct(l1->start - P, d1);
                 double dotEnd1 = MyMath::dotProduct(l1->end - P, d1);
-                item1->updateEndpoint(T1.toPointF(), dotStart1 < dotEnd1);
+                moveEndpointUndoable(item1, T1.toPointF(), dotStart1 < dotEnd1);
 
                 double dotStart2 = MyMath::dotProduct(l2->start - P, d2);
                 double dotEnd2 = MyMath::dotProduct(l2->end - P, d2);
-                item2->updateEndpoint(T2.toPointF(), dotStart2 < dotEnd2);
+                moveEndpointUndoable(item2, T2.toPointF(), dotStart2 < dotEnd2);
             }
 
             auto arc = m_appContext->entityFactory()->createArc(
@@ -490,10 +593,10 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
                 MyVector vDir = line->end - line->start;
                 double dotStart = MyMath::dotProduct(line->start - res.tLine, vDir);
                 double dotEnd = MyMath::dotProduct(line->end - res.tLine, vDir);
-                itemLine->updateEndpoint(res.tLine.toPointF(), dotStart < dotEnd);
+                moveEndpointUndoable(itemLine, res.tLine.toPointF(), dotStart < dotEnd);
 
                 // 원/호 자르기 (객체 내부의 updateEndpoint 의존)
-                itemCirc->updateEndpoint(res.tCirc.toPointF(), true);
+                moveEndpointUndoable(itemCirc, res.tCirc.toPointF(), true);
             }
 
             auto arc = m_appContext->entityFactory()->createArc(
@@ -545,8 +648,8 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
             if (stack) stack->beginMacro("Fillet Circle-Circle");
 
             if (trimLines) {
-                item1->updateEndpoint(res.t1.toPointF(), true);
-                item2->updateEndpoint(res.t2.toPointF(), true);
+                moveEndpointUndoable(item1, res.t1.toPointF(), true);
+                moveEndpointUndoable(item2, res.t2.toPointF(), true);
             }
 
             auto arcEntity = m_appContext->entityFactory()->createArc(
@@ -644,6 +747,9 @@ void FilletTool::updateHoverPreview(const QPointF &pos) {
         if (span < -180) span += 360;
 
         QPainterPath path = ArcItem::createQtPath(MyArc(C.toPointF(), m_radius, a1, span));
+        // 대칭 편집이 켜진 부품의 정면 외형선이면 거울 자리 R 도 함께 미리 보여 줌 (Shift = 한쪽만)
+        if (!(QApplication::keyboardModifiers() & Qt::ShiftModifier))
+            path = withSymmetryGhost(m_scene, m_firstItem, cadItem, path);
         m_scene->setGhostPath(path, true);
     }
     // 2. Line vs Circle/Arc Preview

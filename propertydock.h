@@ -4,6 +4,7 @@
 #include "scenesymbolregistry.h"
 #include "holesectiongenerator.h"
 #include <QDockWidget>
+#include <QIcon>
 #include <QMap>
 #include <QPointer>
 #include <QTableWidget>
@@ -105,6 +106,8 @@ private:
     void clearTables();
     QString formatValue(const QVariant &val);
     QString translateKey(const QString &key);
+    // 해칭 패턴 미리보기 아이콘 (패턴마다 한 번만 만들어 캐시)
+    static QIcon hatchPatternIcon(class HatchPatternManager *pm, const QString &name);
     // [신규] Hole의 지름에 영향을 주는 속성(Diameter/ThreadSpec/CbDiameter/CsDiameter 및
     // 관련 On-Off 체크박스)이 바뀔 때, HoleTool이 함께 만든 중심선(HOLE_DATA_GROUP_ID로
     // 연결된 독립 LineItem)의 길이도 같이 재계산한다. ci가 연결된 중심선이 없으면 아무 일도 안 한다.

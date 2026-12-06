@@ -5,6 +5,8 @@
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
+#include "drawingsettingscommand.h"
+#include "cylinderpart.h"
 #include "entityfactory.h"
 #include "layer.h"
 #include "layermanager.h"
@@ -24,6 +26,10 @@
 #include "projectionview.h"
 #include "scenesymbolregistry.h"
 #include "partplacement.h"
+#include "partsymmetry.h"
+#include "holesymlink.h"
+#include "hatchitem.h"
+#include "holeitem.h"
 
 #include <QApplication>
 #include <QBrush>
@@ -32,6 +38,7 @@
 #include <QHBoxLayout>
 #include <QGraphicsPathItem>
 #include <QJsonArray>
+#include <QHash>
 #include <QSet>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -238,7 +245,9 @@ void BoolTool::activate(MyGraphicsScene *scene)
 {
     AbstractTool::activate(scene);
     m_a.clear();
+    m_aCylinder = false;
     m_b.clear();
+    m_bSource.clear();
     m_bPlacement = false;
     IAppContext *ctx = getContext();
     if (ctx && ctx->commandDock()) {
@@ -260,9 +269,49 @@ void BoolTool::showPrompt()
     if (!ctx || !ctx->commandDock())
         return;
     if (m_a.isEmpty())
-        ctx->commandDock()->showInteractivePrompt(tr(" 남길 판 A 를 클릭하세요 (겹치지 않은 곳) : "), {});
+        ctx->commandDock()->showInteractivePrompt(tr(" 남길 판 A 를 클릭하세요 (겹치지 않은 곳, 단면 원기둥도 됨) : "), {});
+    else if (m_aCylinder)
+        ctx->commandDock()->showInteractivePrompt(tr(" 원기둥에 합칠 판 배치 B 를 클릭하세요 (원기둥과 겹치지 않은 곳) : "), {});
     else
-        ctx->commandDock()->showInteractivePrompt(tr(" 도구 B 를 클릭하세요 (판 · 배치한 판 부품 · 배치한 원기둥/축, 겹치지 않은 곳) : "), {});
+        ctx->commandDock()->showInteractivePrompt(
+            tr(" 도구 B 를 클릭하세요 (판 · 배치한 판 부품 · 원기둥/축/단면 회전체, 겹치지 않은 곳) : "), {});
+}
+
+// A 의 정면 모양 — 단면 원기둥이면 원기둥 외곽(모따기 포함)
+QPainterPath BoolTool::aShape() const
+{
+    if (!m_aCylinder)
+        return plateShape(m_scene, m_a);
+    const CylinderParams p = CylinderPart::paramsOf(m_scene, m_a);
+    QPainterPath path;
+    const QPainterPath g = CylinderPart::ghostPath(p);   // 외곽 + 중심선 → 첫 닫힌 고리만
+    const QList<QPolygonF> polys = g.toSubpathPolygons();
+    if (!polys.isEmpty())
+        path.addPolygon(polys.first());
+    path.closeSubpath();
+    return path.translated(CylinderPart::axisStart(m_scene, m_a));
+}
+
+// B 배치의 정면 모양 — 아직 배치하지 않은 원본이면 그린 자리에 둔 모양
+QPainterPath BoolTool::bPlacedShape() const
+{
+    if (!m_bSource.isEmpty())
+        return PartPlacement::sourceInPlaceShape(m_scene, m_bSource);
+    return PartPlacement::placedShape(m_scene, m_b);
+}
+
+// B 배치의 깊이 범위 — 아직 배치하지 않은 원본이면 Z 0 ± 최대 반지름
+bool BoolTool::bZRange(double &z0, double &z1) const
+{
+    if (!m_bSource.isEmpty())
+        return PartPlacement::sourceInPlaceZRange(m_scene, m_bSource, z0, z1);
+    return PartPlacement::placedZRange(m_scene, m_b, z0, z1);
+}
+
+// B 가 회전체(배치 또는 원본)인가
+bool BoolTool::bIsRevolve() const
+{
+    return !m_bSource.isEmpty() || PartPlacement::isRevolvePlacement(m_scene, m_b);
 }
 
 void BoolTool::cancelTool()
@@ -293,10 +342,10 @@ void BoolTool::clearPreview()
 void BoolTool::drawPicked()
 {
     if (!m_a.isEmpty())
-        addPath(m_scene, m_preview, plateShape(m_scene, m_a), QColor(240, 130, 20), 3.0, Qt::SolidLine, Qt::NoBrush, 1e9);
-    if (!m_b.isEmpty())
+        addPath(m_scene, m_preview, aShape(), QColor(240, 130, 20), 3.0, Qt::SolidLine, Qt::NoBrush, 1e9);
+    if (!m_b.isEmpty() || !m_bSource.isEmpty())
         addPath(m_scene, m_preview,
-                m_bPlacement ? PartPlacement::placedShape(m_scene, m_b) : plateShape(m_scene, m_b),
+                m_bPlacement ? bPlacedShape() : plateShape(m_scene, m_b),
                 QColor(80, 150, 255), 2.0, Qt::DashLine, Qt::NoBrush, 1e9 + 1);
 }
 
@@ -312,11 +361,42 @@ void BoolTool::mousePress(QPointF pos, Qt::MouseButton button)
         return;
     IAppContext *ctx = getContext();
     // B: 판 부품 배치·회전체(원기둥·축·커버) 배치 안을 눌렀으면 그 배치 (2026-12-03 — 부품 배치 후 합치기). 원본이 A 인 배치는 안 됨
+    // A = 단면 원기둥 (2026-12-05): B 는 판형 배치만
+    if (!m_a.isEmpty() && m_aCylinder) {
+        const QString pid = PartPlacement::prismPlacementAt(m_scene, pos, true);
+        if (pid.isEmpty() || !PartPlacement::isPrism(m_scene, m_scene->symbolRegistry()->symbolInfo(pid).props.value(
+                                                                   QStringLiteral("Source")).toString())) {
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(tr("원기둥에는 판형 부품 배치만 합칠 수 있습니다 (판 배치 안, 원기둥과 겹치지 않은 곳을 클릭)."),
+                                               CommandDock::Warning);
+            return;
+        }
+        m_b = pid;
+        m_bSource.clear();
+        m_bPlacement = true;
+        clearPreview();
+        drawPicked();
+        finish();
+        return;
+    }
     if (!m_a.isEmpty()) {
         const QString pid = PartPlacement::prismPlacementAt(m_scene, pos, true);
         if (!pid.isEmpty() &&
             m_scene->symbolRegistry()->symbolInfo(pid).props.value(QStringLiteral("Source")).toString() != m_a) {
             m_b = pid;
+            m_bSource.clear();
+            m_bPlacement = true;
+            clearPreview();
+            drawPicked();
+            finish();
+            return;
+        }
+        // B: 배치 없이 판 옆에 직접 그린 원본 축·단면 회전체 (사용자 보고 2026-12-04: 회전체 + 판 합치기가 안 됨)
+        //   → 확인하면 그린 자리·Z 0 에 배치를 만들어 회전체 배치 합치기로 처리 (finish)
+        const QString src = PartPlacement::mergeableSourceAt(m_scene, pos);
+        if (!src.isEmpty()) {
+            m_b.clear();
+            m_bSource = src;
             m_bPlacement = true;
             clearPreview();
             drawPicked();
@@ -329,9 +409,31 @@ void BoolTool::mousePress(QPointF pos, Qt::MouseButton button)
     QString id = m_a.isEmpty() ? pickPlate(m_scene, pos) : pickPlate(m_scene, pos, groupMembers(m_scene, m_a));
     if (m_a.isEmpty() && !id.isEmpty())
         id = SectionView::groupOf(m_scene, id);
+    // A: 판이 없는 자리면 단면 원기둥 (2026-12-05) — 판 배치를 원기둥에 합치기·빼기
+    if (m_a.isEmpty() && id.isEmpty()) {
+        const QString cyl = CylinderPart::cylinderAt(m_scene, pos);
+        if (!cyl.isEmpty()) {
+            if (!PartPlacement::isCylinderHousing(m_scene, cyl)) {
+                if (ctx && ctx->commandDock())
+                    ctx->commandDock()->logMessage(
+                        tr("원기둥은 단면(해칭) 표시 · 가로 · 배치하지 않은 원본만 A 로 쓸 수 있습니다 (오른쪽 클릭 [정면 단면으로 보기])."),
+                        CommandDock::Warning);
+                return;
+            }
+            m_a = cyl;
+            m_aCylinder = true;
+            clearPreview();
+            drawPicked();
+            showPrompt();
+            return;
+        }
+    }
     if (id.isEmpty() || id == m_a) {
+        // 회전체를 눌렀는데 못 고르는 경우면 그 까닭을 알림 (2026-12-06)
+        const QString why = id.isEmpty() && !m_a.isEmpty() ? PartPlacement::mergeBlockReason(m_scene, pos) : QString();
         if (ctx && ctx->commandDock())
-            ctx->commandDock()->logMessage(id.isEmpty() ? tr("이 점에 판(단독 돌출)이 없습니다.") : tr("A 와 다른 판을 고르세요."),
+            ctx->commandDock()->logMessage(!why.isEmpty() ? why
+                                           : id.isEmpty() ? tr("이 점에 판(단독 돌출)이 없습니다.") : tr("A 와 다른 판을 고르세요."),
                                            CommandDock::Warning);
         return;
     }
@@ -343,6 +445,7 @@ void BoolTool::mousePress(QPointF pos, Qt::MouseButton button)
         return;
     }
     m_b = id;
+    m_bSource.clear();
     m_bPlacement = false;
     clearPreview();
     drawPicked();
@@ -359,14 +462,33 @@ void BoolTool::updatePreview()
     bool exact = true;
     if (m_bPlacement) {
         // 배치: A 묶음 모양과 놓은 자리 모양으로 미리보기 + 닿았는지 (떨어지면 경고하고 허용)
-        const QPainterPath pa = plateShape(m_scene, m_a), pb = PartPlacement::placedShape(m_scene, m_b);
+        const QPainterPath pa = aShape(), pb = bPlacedShape();
         const bool sub = m_dialog->op() == ExtrudeFeature::BoolSubtract;
         result = sub ? pa.subtracted(pb) : pa.united(pb);
         addPath(m_scene, m_preview, result, QColor(150, 155, 165), 1.0, Qt::SolidLine, QBrush(QColor(139, 144, 153, 150)),
                 1e9 - 1);
         double a0 = 0.0, a1 = 0.0, b0 = 0.0, b1 = 0.0;
-        ExtrudeFeature::groupZRange(m_scene, m_a, a0, a1);
-        PartPlacement::placedZRange(m_scene, m_b, b0, b1);
+        if (m_aCylinder) {
+            const double r = CylinderPart::paramsOf(m_scene, m_a).d * 0.5;
+            a0 = -r;
+            a1 = r;
+        } else {
+            ExtrudeFeature::groupZRange(m_scene, m_a, a0, a1);
+        }
+        bZRange(b0, b1);
+        if (m_aCylinder) {
+            // 원기둥 + 판 배치 (2026-12-05): 단면은 축선 Z 0 에서 자른 모양
+            QString note = tr("A = 단면 원기둥 (축선 Z 0, 깊이 %1 ~ %2), B = 판 배치 (Z %3 ~ %4).").arg(a0).arg(a1).arg(b0).arg(b1);
+            const bool crosses = b0 < 0.0 && b1 > 0.0;
+            if (!crosses)
+                note += tr("\n⚠ 판이 절단면(Z 0)을 지나지 않아 정면 단면에는 %1 이(가) 나타나지 않습니다 (3D 에는 반영).")
+                            .arg(sub ? tr("홈") : tr("합친 판"));
+            note += sub ? tr("\n빼기: 판 모양 그대로 원기둥에 홈을 냅니다 (공차 없음). 3D 는 Blender 불리언.")
+                        : tr("\n합치기: 판이 원기둥 재료가 되어 함께 해칭됩니다. 3D 는 앞쪽 반을 잘라 Blender 로 합칩니다.");
+            m_dialog->setNote(note);
+            drawPicked();
+            return;
+        }
         // 닿음 = 평면 모양이 맞닿거나 겹침(아주 조금 키워 봄) + 깊이 범위가 맞닿거나 겹침
         const QRectF box = pa.boundingRect().united(pb.boundingRect());
         const double tol = std::max(1e-3, 1e-5 * std::max(box.width(), box.height()));
@@ -375,12 +497,18 @@ void BoolTool::updatePreview()
         const bool touchXY = st.createStroke(pa).united(pa).intersects(pb);
         const bool touchZ = b0 <= a1 + tol && b1 >= a0 - tol;
         QString note = tr("B = 배치한 부품 (Z %1 ~ %2). 원본(부품도)을 고치면 합친 모양도 따라갑니다.").arg(b0).arg(b1);
-        if (PartPlacement::isRevolvePlacement(m_scene, m_b)) {
+        if (bIsRevolve()) {
             // 회전체 배치 (원기둥·축 등, 2026-12-03): 하우징 구멍 대신 재료 / 빼기는 공차 없이 부품 모양 그대로
             note = tr("B = 배치한 회전체 (축선 Z %1, 깊이 %2 ~ %3). 원본(부품도)을 고치면 합친 모양도 따라갑니다.")
                        .arg(0.5 * (b0 + b1))
                        .arg(b0)
                        .arg(b1);
+            if (!m_bSource.isEmpty())   // 그린 자리 그대로 합치기 (2026-12-04)
+                note = tr("B = 직접 그린 회전체 (축선 Z %1, 깊이 %2 ~ %3).\n"
+                          "확인하면 그린 자리 그대로 배치를 하나 만들어 합칩니다 — 회전체 선을 고치면 합친 모양도 따라갑니다.")
+                           .arg(0.5 * (b0 + b1))
+                           .arg(b0)
+                           .arg(b1);
             note += sub ? tr("\n빼기: 여유·공차 없이 부품 모양 그대로 구멍을 냅니다.")
                         : tr("\n합치기: 이 자리의 하우징 구멍(H7) 대신 재료가 됩니다. 3D 는 Blender 불리언으로 합칩니다.");
         } else if (std::fabs(b0 - a0) > 1e-6 || std::fabs(b1 - a1) > 1e-6) {
@@ -416,7 +544,15 @@ void BoolTool::finish()
     QWidget *parent = QApplication::activeWindow();
     const QString aName = m_scene->symbolRegistry()->symbolInfo(m_a).name;
     QString bText = plateText(m_scene, m_b);
-    if (m_bPlacement) {
+    if (!m_bSource.isEmpty()) {
+        // 직접 그린 회전체 (아직 배치 없음, 2026-12-04)
+        double b0 = 0.0, b1 = 0.0;
+        bZRange(b0, b1);
+        bText = tr("%1 [그린 자리 그대로] · Z %2 ~ %3")
+                    .arg(m_scene->symbolRegistry()->symbolInfo(m_bSource).name)
+                    .arg(b0)
+                    .arg(b1);
+    } else if (m_bPlacement) {
         double b0 = 0.0, b1 = 0.0;
         PartPlacement::placedZRange(m_scene, m_b, b0, b1);
         const SceneSymbolRegistry *reg = m_scene->symbolRegistry();
@@ -426,7 +562,12 @@ void BoolTool::finish()
                     .arg(b0)
                     .arg(b1);
     }
-    BoolDialog dlg(plateText(m_scene, m_a), bText, aName, parent);
+    QString aText = plateText(m_scene, m_a);
+    if (m_aCylinder) {
+        const CylinderParams cp = CylinderPart::paramsOf(m_scene, m_a);
+        aText = tr("%1 [단면 원기둥] Ø%2 × %3 · Z %4 ~ %5").arg(aName).arg(cp.d).arg(cp.l).arg(-cp.d * 0.5).arg(cp.d * 0.5);
+    }
+    BoolDialog dlg(aText, bText, aName, parent);
     dlg.setPlacementMode(m_bPlacement);
     m_dialog = &dlg;
     connect(&dlg, &BoolDialog::previewChanged, this, &BoolTool::updatePreview);
@@ -439,13 +580,37 @@ void BoolTool::finish()
         return;
     }
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    // A = 단면 원기둥 (2026-12-05): 배치 기록에 CylInto 를 남기고 배치 선·원기둥을 다시 그림 (이름 바꾸기는 없음)
+    if (m_aCylinder) {
+        if (undo)
+            undo->beginMacro(tr("부품 합치기"));
+        QString cerr;
+        const bool cdone =
+            PartPlacement::setCylinderBool(ctx, m_scene, m_b, m_a, dlg.op(), dlg.keepPlacementLines(), &cerr);
+        if (undo)
+            undo->endMacro();
+        if (!cdone)
+            QMessageBox::warning(parent, tr("부품 합치기"), cerr);
+        else if (ctx && ctx->commandDock())
+            ctx->commandDock()->logMessage(
+                tr("부품 합치기 완료 (원기둥 + 판 배치) — 3D 는 부품 3D 보기 [새로고침]. 되돌리려면 원기둥 오른쪽 클릭 [합치기 풀기]."),
+                CommandDock::Info);
+        cancelTool();
+        return;
+    }
     if (undo)
         undo->beginMacro(tr("부품 합치기"));
     // 실행 취소의 마지막 단계에서 스케치선 숨김을 다시 계산 — 합치기 기록이 풀린 뒤라야 B 의 선이 다시 보임
     //   (사용자 보고 2026-11-29: 빼기를 실행 취소해도 빈 공간 사각 선이 숨은 채 남음)
     ProjectionView::pushApplyConcealedOnUndo(undo, m_scene);
     QString err;
-    const bool done = ExtrudeFeature::setBool(m_scene, undo, m_a, m_b, dlg.op(), dlg.partName(), &err);
+    // 직접 그린 회전체: 같은 실행 취소 묶음 안에서 그린 자리·Z 0 에 배치를 먼저 만든다 (2026-12-04)
+    if (!m_bSource.isEmpty()) {
+        m_b = PartPlacement::placeInPlace(ctx, m_scene, m_bSource, &err);
+        if (m_b.isEmpty() && err.isEmpty())
+            err = tr("회전체를 그린 자리에 배치하지 못했습니다.");
+    }
+    const bool done = !m_b.isEmpty() && ExtrudeFeature::setBool(m_scene, undo, m_a, m_b, dlg.op(), dlg.partName(), &err);
     bool sectionOutline = false;
     if (done && m_bPlacement) {
         // 배치: [배치 선] 선택을 기록하고 배치 선을 다시 그림 (흡수면 선 없음, 남김이면 점선)
@@ -478,6 +643,9 @@ void BoolTool::finish()
             //   (사용자 보고 2026-12-03: 합치기를 풀면 스케치선이 다시 켜져, 다시 합치면 외형선 없이 배치가 도면에서 사라졌음)
             BoolMenu::setSketch(ctx, m_scene, m_a, true);
     }
+    // 합치기에 실패했으면 방금 자동으로 만든 배치는 다시 지움 (원본 회전체만 남게)
+    if (!done && !m_bSource.isEmpty() && !m_b.isEmpty())
+        PartPlacement::removePlacement(ctx, m_scene, m_b);
     if (undo)
         undo->endMacro();
     if (!done)
@@ -547,6 +715,32 @@ bool BoolMenu::exec(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos
         frontSec->setCheckable(true);
         frontSec->setChecked(scene->symbolRegistry()->symbolInfo(a).props.value(QStringLiteral("FrontSection")).toBool());
     }
+    // 대칭 편집 (2026-12-05): 켠 대칭면이 있으면 정면 모서리 R 을 거울 자리에도 (Shift = 이번만 한쪽)
+    //   메뉴를 열 때는 판별하지 않음(복잡한 부품은 느림) — 고를 때 판별하고, 대칭이 아니면 이유를 알려 줌
+    QAction *symAct[3] = {nullptr, nullptr, nullptr};
+    QAction *symOff = nullptr;
+    QAction *symPair = nullptr;
+    QList<HoleItem *> lonely;
+    {
+        const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, a);
+        QMenu *sym = menu.addMenu(QObject::tr("대칭 편집"));
+        const char *labels[3] = {QT_TR_NOOP("좌우 대칭 (X)"), QT_TR_NOOP("상하 대칭 (Y)"), QT_TR_NOOP("앞뒤 대칭 (Z)")};
+        const bool on[3] = {pl.x, pl.y, pl.z};
+        for (int k = 0; k < 3; ++k) {
+            symAct[k] = sym->addAction(QObject::tr(labels[k]));
+            symAct[k]->setCheckable(true);
+            symAct[k]->setChecked(on[k]);
+        }
+        sym->addSeparator();
+        // 대칭을 켜기 전에 한쪽에만 뚫어 둔 구멍R·구멍P → 거울 자리에 짝 구멍 (2단계, 2026-12-05)
+        if (pl.any()) {
+            lonely = HoleSymLink::unpaired(scene, a);
+            if (!lonely.isEmpty())
+                symPair = sym->addAction(QObject::tr("짝 없는 구멍 짝 만들기 (%1개)").arg(lonely.size()));
+        }
+        symOff = sym->addAction(QObject::tr("대칭 끄기"));
+        symOff->setEnabled(pl.any());
+    }
     QAction *split = nullptr;                           // 합친 부품만
     if (merged) {
         menu.addSeparator();
@@ -565,6 +759,48 @@ bool BoolMenu::exec(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos
         setFrontSection(ctx, scene, a, frontSec->isChecked());
         return true;
     }
+    for (int k = 0; k < 3; ++k) {
+        if (chosen != symAct[k])
+            continue;
+        const PartSymmetry::Axis axis = static_cast<PartSymmetry::Axis>(k);
+        QString why;
+        const bool turnOn = symAct[k]->isChecked();
+        QString msg;
+        if (PartSymmetry::set(ctx, scene, a, axis, turnOn, &why))
+            msg = turnOn ? QObject::tr("%1 대칭 켬 — 정면 모서리 R 이 거울 자리에도 들어갑니다 (Shift = 이번만 한쪽)")
+                               .arg(PartSymmetry::axisName(axis))
+                         : QObject::tr("%1 대칭 끔").arg(PartSymmetry::axisName(axis));
+        else
+            msg = why.isEmpty() ? QObject::tr("대칭면을 설정하지 못했습니다.") : why;
+        if (ctx && ctx->commandDock())
+            ctx->commandDock()->logMessage(msg, CommandDock::Info);
+        if (ctx)
+            ctx->showStatusText(msg);
+        return true;
+    }
+    if (symPair && chosen == symPair) {
+        QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+        if (undo)
+            undo->beginMacro(QObject::tr("짝 없는 구멍 짝 만들기"));
+        const int n = HoleSymLink::mirrorNew(ctx, scene, lonely);
+        if (undo)
+            undo->endMacro();
+        if (ctx)
+            ctx->showStatusText(QObject::tr("짝 구멍 %1개를 만들었습니다.").arg(n));
+        return true;
+    }
+    if (symOff && chosen == symOff) {
+        QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+        if (undo)
+            undo->beginMacro(QObject::tr("대칭 끄기"));
+        for (int k = 0; k < 3; ++k)
+            PartSymmetry::set(ctx, scene, a, static_cast<PartSymmetry::Axis>(k), false);
+        if (undo)
+            undo->endMacro();
+        if (ctx)
+            ctx->showStatusText(QObject::tr("대칭 편집을 껐습니다."));
+        return true;
+    }
     setSketch(ctx, scene, a, chosen == hide);
     return true;
 }
@@ -576,7 +812,16 @@ QString outlineTag(const QString &a) { return QStringLiteral("boolout:") + a; }
 struct SketchCircle {
     QPointF c;
     double r = 0.0;
+    QString extrudeId;   // 정면 모서리 R 의 원이면 그 R 기록 UUID — 호에 MECH_EXTRUDE_ID 로 붙여 호를 지우면 R 기록도 지움
 };
+
+// 호 항목에 정면 R 기록 표시 (측면도 R 호와 같은 방식 — ERASE 뒤 ProjectionView::syncAfterErase 가 R 기록을 지움)
+QGraphicsItem *tagFilletArc(QGraphicsItem *it, const SketchCircle &sc)
+{
+    if (it && !sc.extrudeId.isEmpty())
+        it->setData(MECH_EXTRUDE_ID, sc.extrudeId);
+    return it;
+}
 
 // 꼭짓점이 원 위인가
 bool onCircle(const QPointF &p, const SketchCircle &sc)
@@ -704,7 +949,8 @@ void drawRing(IAppContext *ctx, MyGraphicsScene *scene, QPolygonF g, const QList
         double span = qRadiansToDegrees(std::atan2(s1.y(), s1.x())) - a0;
         while (span <= 0.0)
             span += 360.0;
-        addOutlineItem(ctx, scene, ctx->entityFactory()->createArc(sc.c, sc.r, a0 < 0.0 ? a0 + 360.0 : a0, span, pen),
+        addOutlineItem(ctx, scene,
+                       tagFilletArc(ctx->entityFactory()->createArc(sc.c, sc.r, a0 < 0.0 ? a0 + 360.0 : a0, span, pen), sc),
                        layer, tag);
         m += len;
     }
@@ -751,7 +997,8 @@ void drawChain(IAppContext *ctx, MyGraphicsScene *scene, QPolygonF g, const QLis
         double span = qRadiansToDegrees(std::atan2(s1.y(), s1.x())) - a0;
         while (span <= 0.0)
             span += 360.0;
-        addOutlineItem(ctx, scene, ctx->entityFactory()->createArc(sc.c, sc.r, a0 < 0.0 ? a0 + 360.0 : a0, span, pen),
+        addOutlineItem(ctx, scene,
+                       tagFilletArc(ctx->entityFactory()->createArc(sc.c, sc.r, a0 < 0.0 ? a0 + 360.0 : a0, span, pen), sc),
                        layer, tag);
         k += len;
     }
@@ -910,6 +1157,7 @@ QList<SketchCircle> frontFilletCircles(MyGraphicsScene *scene, const QString &a)
         SketchCircle sc;
         sc.c = QPointF(fi.filletS + fi.filletDs * fi.filletR, fi.filletZ + fi.filletDz * fi.filletR);
         sc.r = fi.filletR;
+        sc.extrudeId = it.key();                        // 이 R 기록 (호를 지우면 R 기록도 지움)
         out << sc;
     }
     // 앞뒤(Z 방향) 구멍 원 — 단면에서 뺀 구멍 자리 테두리도 원으로 (부품 합치기로 합친 배치의 구멍 등, 2026-12-03)
@@ -984,12 +1232,26 @@ QList<SketchCircle> sketchCircles(MyGraphicsScene *scene, const QRectF &box, boo
 //   먼저 A 가 쓰는 스케치 선을 직접 찾아 그 레이어를 쓴다 — 상자 안 숨김 표시 검사로는 놓치는 경우가 있었음
 QString outlineLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, const QRectF &box)
 {
+    // 스케치를 숨긴 부품(단면 정면도 등): 화면에 보이던 이전 외형선 레이어를 먼저 (2026-12-06 사용자 보고:
+    //   다시 그리면 Default 로 바뀜 — 숨긴 스케치 선의 순서 없는 집합에서 처음 걸린 선의 레이어를 썼는데,
+    //   판 스케치에 Default 선이 섞여 있으면 그때그때 Default 가 됐음)
     QString layer;
-    const QSet<QGraphicsItem *> sketch = ExtrudeFeature::sketchItemsOf(scene, a);
-    for (QSet<QGraphicsItem *>::const_iterator s = sketch.constBegin(); s != sketch.constEnd() && layer.isEmpty(); ++s) {
-        const CadItem *ci = dynamic_cast<const CadItem *>(*s);
-        if (ci)
-            layer = ci->layerName();
+    if (ExtrudeFeature::sketchHidden(scene, a))
+        layer = BoolMenu::rememberedLayer(ctx, scene, a);
+    // 스케치 선 중 가장 많이 쓰인 레이어 (예전: 처음 걸린 선 — QSet 순서라 일정하지 않았음)
+    if (layer.isEmpty()) {
+        QHash<QString, int> votes;
+        const QSet<QGraphicsItem *> sketch = ExtrudeFeature::sketchItemsOf(scene, a);
+        for (QSet<QGraphicsItem *>::const_iterator s = sketch.constBegin(); s != sketch.constEnd(); ++s)
+            if (const CadItem *ci = dynamic_cast<const CadItem *>(*s))
+                if (!dynamic_cast<const HatchItem *>(*s) && !ci->layerName().isEmpty())
+                    ++votes[ci->layerName()];
+        int best = 0;
+        for (QHash<QString, int>::const_iterator v = votes.constBegin(); v != votes.constEnd(); ++v)
+            if (v.value() > best || (v.value() == best && v.key() < layer)) {   // 같은 수면 이름순 (매번 같게)
+                best = v.value();
+                layer = v.key();
+            }
     }
     const QList<QGraphicsItem *> items = scene->items();
     for (int i = 0; i < items.size() && layer.isEmpty(); ++i) {
@@ -997,6 +1259,8 @@ QString outlineLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &a,
         if (ci && items.at(i)->data(MECH_CONCEALED_HOLE).toBool() && box.contains(ci->sceneBoundingRect()))
             layer = ci->layerName();
     }
+    if (layer.isEmpty())
+        layer = BoolMenu::rememberedLayer(ctx, scene, a);   // 다시 그리기 전 선의 레이어 (2026-12-06)
     if (layer.isEmpty() && ctx->layerManager())
         if (Layer *cl = ctx->layerManager()->getCurrentLayer())
             layer = cl->name();
@@ -1111,6 +1375,12 @@ struct Slab {
     double z1 = 0.0;
     bool cutter = false;
     QString revolve;        // 부품 합치기로 합친 회전체 배치 (2026-12-03) — path = 정면 윤곽, 깊이 z 단면은 그때 계산
+    // 평면도·단면 평면에 그린 돌기·파내기의 깊이 띠 (2026-12-05) — 정면 단면에는 띠로 쓰지만, 평면 그리기는
+    //   planFillets 의 정확한 평면 조각으로 그리므로 건너뜀 (띠를 쓰면 빗변이 계단 선으로 보였음)
+    bool planExact = false;
+    // 정면도에서 넣은 안쪽 모서리 R 조각 (2026-12-05, 사용자 요청: 단면 평면도에서 R선 빼기) — 절단면 아래로
+    //   보이는 R 은 접선(R선)이라 단면 평면의 보이는 모서리로 그리지 않음 (절단면이 R 을 지나면 잘린 면에는 넣음)
+    bool filletFoot = false;
 };
 
 // 판 돌기(측면도·보조 투상도에서 붙인 돌출·파내기)를 깊이 Z 띠마다 정면 단면 조각으로 (2026-12-03)
@@ -1219,6 +1489,7 @@ bool partSlabs(MyGraphicsScene *scene, const QString &a, QList<Slab> &out, QRect
         f.z0 = fi.x0;
         f.z1 = fi.x1;
         f.cutter = fi.cut;
+        f.filletFoot = !fi.cut;
         out << f;
     }
     // 이 부품을 지나가는 판 부품 배치 (조립, 2026-12-03) — 빼기 판처럼 단면에서 그 자리를 뺌
@@ -1271,8 +1542,13 @@ bool partSlabs(MyGraphicsScene *scene, const QString &a, QList<Slab> &out, QRect
                 continue;                               // 합치기를 끈 돌기 = 다른 부품
             const int before = out.size();
             bossSlabs(bi, out);
-            for (int k = before; k < out.size(); ++k)
+            // 위아래(Y) 방향 돌기·파내기 = planFillets 가 평면 조각으로 정확히 그리는 것 (같은 판정)
+            const double bang = qDegreesToRadians(bi.angleDeg);
+            const bool planExact = !bi.standalone && std::fabs(std::fabs(std::sin(bang)) - 1.0) <= 1e-6;
+            for (int k = before; k < out.size(); ++k) {
+                out[k].planExact = planExact;
                 all = all.united(out.at(k).path.boundingRect());
+            }
         }
     }
     return true;
@@ -1283,12 +1559,26 @@ QPainterPath cutMaterial(MyGraphicsScene *scene, const QString &a, const QList<S
 {
     const double zTol = 1e-3;
     QPainterPath m;
+    // ① 판 재료 (합친 회전체는 아래 ③에서, 안쪽 모서리 R 조각은 빼기 뒤에)
     for (int i = 0; i < slabs.size(); ++i) {
         const Slab &s = slabs.at(i);
-        if (s.cutter || !(s.z0 < z - zTol && s.z1 > z + zTol))
+        if (s.cutter || s.filletFoot || !s.revolve.isEmpty() || !(s.z0 < z - zTol && s.z1 > z + zTol))
             continue;
-        // 회전체: 이 깊이에서 자른 모양 (축선에서 멀수록 가늚)
-        const QPainterPath sp = s.revolve.isEmpty() ? s.path : PartPlacement::revolveSliceAt(scene, s.revolve, z);
+        m = m.isEmpty() ? s.path : m.united(s.path);
+    }
+    // ② 합친 회전체의 속 빈 공간(구멍)은 같은 묶음의 판도 뚫는다 (2026-12-04, 사용자 요청:
+    //   축 높이까지 그린 갈비살 판이 회전체 구멍 안을 막고 있었음)
+    if (!m.isEmpty()) {
+        const QPainterPath bore = PartPlacement::boreSliceAt(scene, a, z);
+        if (!bore.isEmpty())
+            m = m.subtracted(bore);
+    }
+    // ③ 합친 회전체: 이 깊이에서 자른 모양 (축선에서 멀수록 가늚)
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (s.cutter || s.revolve.isEmpty() || !(s.z0 < z - zTol && s.z1 > z + zTol))
+            continue;
+        const QPainterPath sp = PartPlacement::revolveSliceAt(scene, s.revolve, z);
         if (sp.isEmpty())
             continue;
         m = m.isEmpty() ? sp : m.united(sp);
@@ -1299,6 +1589,13 @@ QPainterPath cutMaterial(MyGraphicsScene *scene, const QString &a, const QList<S
         const Slab &s = slabs.at(i);
         if (s.cutter && s.z0 < z - zTol && s.z1 > z + zTol)
             m = m.subtracted(s.path);
+    }
+    // ④ 정면도에서 넣은 안쪽 모서리 R 조각 — 빼기를 모두 뺀 뒤에 붙인다 (2026-12-05, 투상8.cdb:
+    //   파내기로 생긴 안쪽 모서리의 R 조각이 그 파내기 판 속에 있어 먼저 붙이면 다시 깎여 없어졌음)
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (s.filletFoot && s.z0 < z - zTol && s.z1 > z + zTol)
+            m = m.united(s.path);
     }
     const QPainterPath h = holeCuts(scene, a, z, tol, nullptr);
     if (!h.isEmpty())
@@ -1463,6 +1760,474 @@ bool BoolMenu::drawCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &
     return drew;
 }
 
+// ── 단면 평면 (2026-12-04, 사용자 요청: 정면도에서 단면선을 지정하여 단면 평면 생성) ─────────────────────────────
+//   정면도 높이 y 의 가로 평면으로 자르고 위에서 내려다본 모양. 좌표 = (X, Z) — X = 도면 X, Z = 깊이(+ = 앞)
+namespace {
+// 정면 모양 path 를 가로선 y 가 지나는 X 구간들 (얇은 띠와 겹친 조각의 X 범위를 합침)
+QList<QPair<double, double>> xIntervalsAt(const QPainterPath &path, double y, double tol)
+{
+    QList<QPair<double, double>> out;
+    const QRectF bb = path.boundingRect();
+    if (path.isEmpty() || y <= bb.top() + tol || y >= bb.bottom() - tol)
+        return out;
+    QPainterPath strip;
+    strip.addRect(QRectF(bb.left() - 1.0, y - tol, bb.width() + 2.0, 2.0 * tol));
+    const QList<QPolygonF> polys = path.intersected(strip).toFillPolygons();
+    for (int i = 0; i < polys.size(); ++i) {
+        const QRectF r = polys.at(i).boundingRect();
+        if (r.width() > tol)
+            out << qMakePair(r.left(), r.right());
+    }
+    std::sort(out.begin(), out.end());
+    // 겹치거나 닿은 구간은 하나로
+    QList<QPair<double, double>> merged;
+    for (int i = 0; i < out.size(); ++i) {
+        if (!merged.isEmpty() && out.at(i).first <= merged.last().second + tol)
+            merged.last().second = std::max(merged.last().second, out.at(i).second);
+        else
+            merged << out.at(i);
+    }
+    return merged;
+}
+
+// X 구간들 × 깊이 [z0, z1] 사각들 (평면 좌표)
+QPainterPath intervalRects(const QList<QPair<double, double>> &xs, double z0, double z1)
+{
+    QPainterPath p;
+    for (int i = 0; i < xs.size(); ++i)
+        p.addRect(QRectF(xs.at(i).first, z0, xs.at(i).second - xs.at(i).first, z1 - z0));
+    return p.simplified();
+}
+
+// 정면 모양 path 중 높이 y 아래 부분을 위에서 본 그림자 X 구간들 + 그 부분의 가장 높은 곳
+QList<QPair<double, double>> shadowBelow(const QPainterPath &path, double y, double tol, double &top)
+{
+    QList<QPair<double, double>> out;
+    const QRectF bb = path.boundingRect();
+    top = bb.top();
+    if (path.isEmpty() || y <= bb.top() + tol)
+        return out;
+    QPainterPath below;
+    below.addRect(QRectF(bb.left() - 1.0, bb.top() - 1.0, bb.width() + 2.0, std::min(y, bb.bottom()) - bb.top() + 1.0));
+    const QPainterPath part = path.intersected(below);
+    if (part.isEmpty())
+        return out;
+    top = std::min(y, part.boundingRect().bottom());
+    const QList<QPolygonF> polys = part.toFillPolygons();
+    for (int i = 0; i < polys.size(); ++i) {
+        const QRectF r = polys.at(i).boundingRect();
+        if (r.width() > tol && r.height() > tol)
+            out << qMakePair(r.left(), r.right());
+    }
+    std::sort(out.begin(), out.end());
+    QList<QPair<double, double>> merged;
+    for (int i = 0; i < out.size(); ++i) {
+        if (!merged.isEmpty() && out.at(i).first <= merged.last().second + tol)
+            merged.last().second = std::max(merged.last().second, out.at(i).second);
+        else
+            merged << out.at(i);
+    }
+    return merged;
+}
+
+// 절단면 아래 같은 높이(윗면)의 그림자 모음 — 높은 것부터 그림
+struct PlanLevel {
+    double top = 0.0;
+    QPainterPath shadow;   // 평면 좌표 (X, Z)
+};
+bool planLevelHigher(const PlanLevel &p, const PlanLevel &q) { return p.top > q.top; }
+
+// 합친 회전체 배치의 축선 높이 oy·깊이 oz (Slab 의 z0~z1 = 축선 깊이 ± 최대 반지름)
+double revolveAxisY(MyGraphicsScene *scene, const QString &placement)
+{
+    return scene->symbolRegistry()->symbolInfo(placement).props.value(QStringLiteral("oy")).toDouble();
+}
+
+// 높이 y 평면에 걸린 구멍 자리 (평면 좌표 X, Z) — 구멍 축 방향별로
+//   · 앞·뒤에서 Z 방향으로 판 구멍: X 폭 2·√(r² − dy²) × 구멍 깊이
+//   · 도면 안 가로 방향 구멍: 구멍 길이 × Z 폭 2·√(r² − dy²)
+//   · 도면 안 세로 방향 구멍: 평면이 구멍 길이 안이면 원 (카운터보어 깊이 안이면 큰 원)
+//   (비스듬한 방향 구멍은 아직 빼지 않음)
+QPainterPath planHoleCuts(MyGraphicsScene *scene, const QString &a, double y, double tol)
+{
+    QPainterPath out;
+    const double over = std::max(tol, 1e-3);
+    const QList<PlateHole> holes = PlateView::holes(scene, a);
+    for (int i = 0; i < holes.size(); ++i) {
+        const PlateHole &h = holes.at(i);
+        const double len = h.hole.throughHole ? h.thickness : std::min(h.hole.depth, h.thickness);
+        if (len <= 1e-9)
+            continue;
+        const double rMain = h.hole.diameter * 0.5;
+        const bool hasCb = h.hole.hasCounterbore && h.hole.cbDiameter > h.hole.diameter && h.hole.cbDepth > 0.0;
+        const double rCb = hasCb ? h.hole.cbDiameter * 0.5 : 0.0;
+        const double lenCb = hasCb ? std::min(h.hole.cbDepth, len) : 0.0;
+        QPainterPath p;
+        if (std::fabs(h.dir.z()) > 0.5) {
+            // Z 방향 구멍: 입구 (x, y), 깊이 방향 sgn
+            const double sgn = h.dir.z() > 0.0 ? 1.0 : -1.0;
+            const double dy = y - h.entry.y();
+            for (int part = 0; part < 2; ++part) {
+                const double r = part == 0 ? rMain : rCb, l = part == 0 ? len : lenCb;
+                if (r <= 1e-9 || std::fabs(dy) >= r - 1e-9)
+                    continue;
+                const double hw = std::sqrt(r * r - dy * dy);
+                const double za = h.entry.z() - sgn * over;
+                const double zb = h.entry.z() + sgn * (l + ((part == 0 && h.hole.throughHole) ? over : 0.0));
+                p.addRect(QRectF(h.entry.x() - hw, std::min(za, zb), 2.0 * hw, std::fabs(zb - za)));
+            }
+        } else if (std::fabs(h.dir.z()) <= 1e-6 && std::fabs(h.dir.y()) <= 1e-6) {
+            // 도면 안 가로 구멍 (축선 깊이 entry.z)
+            const double sx = h.dir.x() > 0.0 ? 1.0 : -1.0;
+            const double dy = y - h.entry.y();
+            for (int part = 0; part < 2; ++part) {
+                const double r = part == 0 ? rMain : rCb, l = part == 0 ? len : lenCb;
+                if (r <= 1e-9 || std::fabs(dy) >= r - 1e-9)
+                    continue;
+                const double hw = std::sqrt(r * r - dy * dy);
+                const double xa = h.entry.x() - sx * over;
+                const double xb = h.entry.x() + sx * (l + ((part == 0 && h.hole.throughHole) ? over : 0.0));
+                p.addRect(QRectF(std::min(xa, xb), h.entry.z() - hw, std::fabs(xb - xa), 2.0 * hw));
+            }
+        } else if (std::fabs(h.dir.z()) <= 1e-6 && std::fabs(h.dir.x()) <= 1e-6) {
+            // 도면 안 세로 구멍: 평면이 지나는 깊이 t
+            const double t = (y - h.entry.y()) / (h.dir.y() > 0.0 ? 1.0 : -1.0);
+            double r = 0.0;
+            if (t > -over && t < len + over)
+                r = rMain;
+            if (hasCb && t > -over && t < lenCb)
+                r = rCb;
+            if (r > 1e-9)
+                p.addEllipse(QPointF(h.entry.x(), h.entry.z()), r, r);
+        }
+        if (!p.isEmpty())
+            out = out.isEmpty() ? p : out.united(p);
+    }
+    return out;
+}
+
+// 위아래(Y)로 뻗은 모서리 R (평면도·단면 평면에서 넣은 R, 2026-12-04) — 평면 좌표 조각 + 높이 범위
+struct PlanFillet {
+    QPainterPath piece;      // 평면 좌표 (X, Z) R 조각 (안쪽 = 붙임 / 바깥 = 깎기)
+    double y0 = 0.0, y1 = 0.0;   // 모서리가 뻗은 도면 Y 범위
+    bool cut = false;
+    SketchCircle circle;     // R 호 (평면 좌표) — 외형 꺾은선을 호로 되살림
+};
+
+QList<PlanFillet> planFillets(MyGraphicsScene *scene, const QString &a)
+{
+    QList<PlanFillet> out;
+    const QList<ExtrudeInfo> bs = PlateView::bosses(scene, a);
+    for (int i = 0; i < bs.size(); ++i) {
+        const ExtrudeInfo &b = bs.at(i);
+        // 위아래 방향 모서리 R + 평면도·단면 평면에 그린 돌기·파내기 (2026-12-05, 사용자 요청: 단면 평면에서
+        //   구멍·파내기·돌출) — 돌기·파내기도 같은 평면 좌표 조각 + 높이 범위라 단면 평면에 똑같이 그림
+        const bool fillet = b.edgeFillet && b.filletR > 1e-9;
+        const bool boss = b.plateBoss && !b.edgeFillet;
+        if ((!fillet && !boss) || b.filletPath || b.filletFront || b.plateFront || b.standalone || b.rings.isEmpty())
+            continue;
+        const double ang = qDegreesToRadians(b.angleDeg);
+        if (std::fabs(std::fabs(std::sin(ang)) - 1.0) > 1e-6)
+            continue;                                   // 모서리가 Y 방향이 아님
+        const QPointF n(std::cos(ang), std::sin(ang)), u(-n.y(), n.x());
+        // 조각 점 = a0 + u·s + n·w, 깊이 Z → 평면 좌표 (a0.x + u.x·s, Z)
+        PlanFillet pf;
+        for (int r = 0; r < b.rings.size(); ++r) {
+            QPolygonF g;
+            for (int k = 0; k < b.rings.at(r).size(); ++k)
+                g << QPointF(b.a0.x() + u.x() * b.rings.at(r).at(k).x(), b.rings.at(r).at(k).y());
+            QPainterPath gp;
+            gp.addPolygon(g);
+            gp.closeSubpath();
+            pf.piece = pf.piece.isEmpty() ? gp : pf.piece.united(gp);
+        }
+        const double ya = b.a0.y() + n.y() * b.x0, yb = b.a0.y() + n.y() * b.x1;
+        pf.y0 = std::min(ya, yb);
+        pf.y1 = std::max(ya, yb);
+        pf.cut = b.cut;
+        if (fillet) {                                   // R 호 (돌기·파내기는 없음)
+            pf.circle.c = QPointF(b.a0.x() + u.x() * (b.filletS + b.filletDs * b.filletR), b.filletZ + b.filletDz * b.filletR);
+            pf.circle.r = b.filletR;
+        }
+        out << pf;
+    }
+    return out;
+}
+
+// 높이 y 평면의 재료 (평면 좌표 X, Z): 판·돌기 띠(X 구간 × Z 범위) − 합친 회전체 구멍 + 합친 회전체 단면 − 빼기 − 구멍
+QPainterPath planMaterial(MyGraphicsScene *scene, const QString &a, const QList<Slab> &slabs, double y, double tol)
+{
+    QPainterPath m;
+    // ① 판 재료 (회전체는 ③)
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (s.cutter || s.planExact || !s.revolve.isEmpty() || s.z1 - s.z0 <= tol)
+            continue;
+        const QPainterPath r = intervalRects(xIntervalsAt(s.path, y, tol), s.z0, s.z1);
+        if (!r.isEmpty())
+            m = m.isEmpty() ? r : m.united(r);
+    }
+    // ② 합친 회전체의 속 빈 공간은 같은 묶음 판도 뚫음 (정면·단면도와 같은 규칙)
+    if (!m.isEmpty()) {
+        const QList<PlacedBore> bores = PartPlacement::boresOf(scene, a);
+        QPainterPath bp;
+        for (int i = 0; i < bores.size(); ++i) {
+            const PlacedBore &b = bores.at(i);
+            const double dy = y - b.y;
+            if (std::fabs(dy) >= b.r - 1e-9)
+                continue;
+            const double hw = std::sqrt(b.r * b.r - dy * dy);
+            bp.addRect(QRectF(b.x0, b.z - hw, b.x1 - b.x0, 2.0 * hw));
+        }
+        if (!bp.isEmpty())
+            m = m.subtracted(bp.simplified());
+    }
+    // ③ 합친 회전체: 축 대칭이라 높이 y 단면 = 깊이 oz + (y − oy) 단면을 축선 높이 → 축선 깊이로 옮긴 것
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (s.cutter || s.revolve.isEmpty())
+            continue;
+        // 세로 축 회전체 (2026-12-06): 수평 평면이 축에 수직 → 축 둘레 원·고리
+        if (PartPlacement::isVerticalRevolve(scene, s.revolve)) {
+            const QPainterPath vp = PartPlacement::verticalPlanSliceAt(scene, s.revolve, y, false);
+            if (!vp.isEmpty())
+                m = m.isEmpty() ? vp : m.united(vp);
+            continue;
+        }
+        const double oy = revolveAxisY(scene, s.revolve), oz = 0.5 * (s.z0 + s.z1);
+        const QPainterPath sp = PartPlacement::revolveSliceAt(scene, s.revolve, oz + (y - oy));
+        if (sp.isEmpty())
+            continue;
+        const QPainterPath moved = sp.translated(0.0, oz - oy);
+        m = m.isEmpty() ? moved : m.united(moved);
+    }
+    // ③' 위아래로 뻗은 안쪽 모서리 R 조각 (이 높이를 지나는 것)
+    const QList<PlanFillet> pfs = planFillets(scene, a);
+    for (int i = 0; i < pfs.size(); ++i)
+        if (!pfs.at(i).cut && pfs.at(i).y0 < y - tol && pfs.at(i).y1 > y + tol)
+            m = m.isEmpty() ? pfs.at(i).piece : m.united(pfs.at(i).piece);
+    if (m.isEmpty())
+        return m;
+    // ③'' 바깥 모서리 R (깎기)
+    for (int i = 0; i < pfs.size(); ++i)
+        if (pfs.at(i).cut && pfs.at(i).y0 < y - tol && pfs.at(i).y1 > y + tol)
+            m = m.subtracted(pfs.at(i).piece);
+    // ④ 빼기 판·파내기
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (!s.cutter || s.planExact || s.z1 - s.z0 <= tol)
+            continue;
+        const QPainterPath r = intervalRects(xIntervalsAt(s.path, y, tol), s.z0, s.z1);
+        if (!r.isEmpty())
+            m = m.subtracted(r);
+    }
+    // ⑤ 구멍
+    const QPainterPath h = planHoleCuts(scene, a, y, tol);
+    if (!h.isEmpty())
+        m = m.subtracted(h);
+    return m.simplified();
+}
+} // namespace
+
+QString BoolMenu::frontPartAt(MyGraphicsScene *scene, const QPointF &pos)
+{
+    if (!scene)
+        return QString();
+    QString id = anyPlateAt(scene, pos, true);
+    if (id.isEmpty())
+        id = pickPlate(scene, pos);
+    if (id.isEmpty())
+        return QString();
+    // 합친 배치 자리면 그 배치가 합쳐진 판
+    const QString target = PartPlacement::boolTargetOf(scene, id);
+    if (!target.isEmpty())
+        id = target;
+    if (!scene->symbolRegistry()->hasSymbol(id) ||
+        scene->symbolRegistry()->symbolInfo(id).type != QLatin1String("MechExtrude"))
+        return QString();
+    const QString into = scene->symbolRegistry()->symbolInfo(id).props.value(QStringLiteral("BoolInto")).toString();
+    return (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into)) ? into : id;
+}
+
+bool BoolMenu::frontBox(MyGraphicsScene *scene, const QString &a, QRectF &box)
+{
+    PartPlacement::CacheScope cache(scene);
+    QList<Slab> slabs;
+    return partSlabs(scene, a, slabs, box) && !box.isEmpty();
+}
+
+bool BoolMenu::planCutRegion(MyGraphicsScene *scene, const QString &a, double y, QPainterPath &region, double *yLo,
+                             double *yHi)
+{
+    PartPlacement::CacheScope cache(scene);
+    QList<Slab> slabs;
+    QRectF all;
+    if (!partSlabs(scene, a, slabs, all))
+        return false;
+    if (yLo)
+        *yLo = all.top();
+    if (yHi)
+        *yHi = all.bottom();
+    const double tol = std::max(1e-3, 1e-5 * std::max(all.width(), all.height()));
+    region = planMaterial(scene, a, slabs, y, tol);
+    return !region.isEmpty();
+}
+
+bool BoolMenu::drawPlanCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double y, const QTransform &map,
+                           const QString &tag, const QString &layerHint)
+{
+    g_outlineKeys.clear();                              // 같은 선 거르기 — 이번 그리기부터
+    if (!ctx || !scene || !ctx->entityFactory())
+        return false;
+    PartPlacement::CacheScope cache(scene);
+    QList<Slab> slabs;
+    QRectF all;
+    if (!partSlabs(scene, a, slabs, all))
+        return false;
+    const double tol = std::max(1e-3, 1e-5 * std::max(all.width(), all.height()));
+    const QRectF box = all.adjusted(-1.0, -1.0, 1.0, 1.0);
+    // 다시 그리기(반쪽 보기 바꾸기 등)면 이전 선의 레이어 — 예전엔 스케치를 숨긴 부품이라 현재 레이어(Default 등)로 바뀌었음
+    const bool hintOk = !layerHint.isEmpty() && ctx->layerManager() && ctx->layerManager()->getLayer(layerHint);
+    const QString layer = hintOk ? layerHint : outlineLayer(ctx, scene, a, box);
+    const QPen pen = AbstractTool::layerPenFor(ctx, layer);
+    // 호 되살리기: 위아래로 뻗은 모서리 R 의 호만 (스케치 원은 자리가 달라 쓰지 않음)
+    const QList<PlanFillet> pfs = planFillets(scene, a);
+    QList<SketchCircle> planCircles;
+    for (int i = 0; i < pfs.size(); ++i) {
+        SketchCircle sc = pfs.at(i).circle;
+        if (sc.r <= 1e-9)
+            continue;                                   // 돌기·파내기 조각 (호 없음)
+        sc.c = map.map(sc.c);
+        planCircles << sc;
+    }
+
+    // ① 잘린 면 = 외형 + 해칭 (가장 위)
+    QPainterPath shown;
+    QList<QPolygonF> shownRings;
+    bool drew = false;
+    const QPainterPath cut = planMaterial(scene, a, slabs, y, tol);
+    if (!cut.isEmpty()) {
+        shown = map.map(cut);
+        shownRings = pathRings(shown, tol);
+        for (int r = 0; r < shownRings.size(); ++r)
+            drawRing(ctx, scene, shownRings.at(r), planCircles, pen, layer, tag);
+        addSectionHatch(ctx, scene, shownRings, layer, tag);
+        drew = !shownRings.isEmpty();
+        // 합친 회전체 속 빈 곳 아래로 보이는 턱 면 선 (축선이 절단면 높이이거나 위일 때). 잘린 재료 위 조각은 뺌
+        for (int i = 0; i < slabs.size(); ++i) {
+            const Slab &s = slabs.at(i);
+            if (s.cutter || s.revolve.isEmpty() || revolveAxisY(scene, s.revolve) < y - std::max(tol, 1e-3))
+                continue;
+            const QList<QLineF> steps = PartPlacement::revolvePlanStepLines(scene, s.revolve, y);
+            for (int k = 0; k < steps.size(); ++k) {
+                const QLineF ln = map.map(steps.at(k));
+                // 선을 잘게 나눠 잘린 면 밖(빈 곳) 조각만
+                const int n = 24;
+                int runStart = -1;
+                for (int j = 0; j <= n; ++j) {
+                    bool free = false;
+                    if (j < n) {
+                        const QPointF m = ln.pointAt((j + 0.5) / n);
+                        free = !shown.contains(m) && !onRings(shownRings, m, tol);
+                    }
+                    if (free && runStart < 0)
+                        runStart = j;
+                    if (!free && runStart >= 0) {
+                        const QLineF piece(ln.pointAt(double(runStart) / n), ln.pointAt(double(j) / n));
+                        if (piece.length() > tol)
+                            addOutlineItem(ctx, scene, ctx->entityFactory()->createLine(piece, pen), layer, tag);
+                        runStart = -1;
+                    }
+                }
+            }
+        }
+    }
+    // ② 절단면 아래 재료를 위에서 본 모서리: 높은 것부터, 위(앞)에 그린 모양에 가리지 않은 부분만 실선
+    QList<PlanLevel> levels;
+    const double yTol = std::max(tol, 1e-3);
+    for (int i = 0; i < slabs.size(); ++i) {
+        const Slab &s = slabs.at(i);
+        if (s.cutter || s.planExact || s.filletFoot || s.z1 - s.z0 <= tol)
+            continue;
+        QPainterPath sh;
+        double top = 0.0;
+        if (s.revolve.isEmpty()) {
+            sh = intervalRects(shadowBelow(s.path, y, tol, top), s.z0, s.z1);
+        } else if (PartPlacement::isVerticalRevolve(scene, s.revolve)) {
+            // 세로 축 회전체 (2026-12-06): 절단면 아래 부분을 위에서 본 가장 큰 원
+            sh = PartPlacement::verticalPlanShadow(scene, s.revolve, y, top);
+        } else {
+            // 회전체: 축선이 절단면 아래면 가장 넓은 곳(축선 높이)이 보임 — 정면 윤곽(속 구멍 메움)을 축선 깊이로 옮긴 모양
+            const double oy = revolveAxisY(scene, s.revolve), oz = 0.5 * (s.z0 + s.z1);
+            if (oy >= y - yTol) {
+                // 축선이 절단면 높이이거나 위 → 가장 넓은 곳은 잘린 면 자체. 다만 잘린 면의 속 빈 곳(구멍·홈) 아래에는
+                //   회전체 아래쪽 면이 있어 그 밑의 판 모서리를 가린다 (2026-12-04 점검: 갈비살·다리 판 선이 구멍 안에 보였음)
+                //   → 속을 메운 단면을 절단면 높이의 가림 모양으로 (속 빈 곳 끝 = 턱 모서리 선)
+                const QPainterPath sp = PartPlacement::revolveFilledSliceAt(scene, s.revolve, oz + (y - oy));
+                if (sp.isEmpty())
+                    continue;
+                sh = sp.translated(0.0, oz - oy);
+                top = y;
+            } else {
+                sh = PartPlacement::placedShape(scene, s.revolve).translated(0.0, oz - oy);
+                top = oy;
+            }
+        }
+        if (sh.isEmpty())
+            continue;
+        bool merged = false;
+        for (int k = 0; k < levels.size() && !merged; ++k)
+            if (std::fabs(levels.at(k).top - top) <= yTol) {
+                levels[k].shadow = levels.at(k).shadow.united(sh);
+                merged = true;
+            }
+        if (!merged) {
+            PlanLevel lv;
+            lv.top = top;
+            lv.shadow = sh;
+            levels << lv;
+        }
+    }
+    // 위아래로 뻗은 모서리 R: 안쪽(붙임)은 그 윗면 높이의 그림자에 더하고, 바깥(깎기)은 그 높이 범위의 그림자에서 뺌
+    for (int i = 0; i < pfs.size(); ++i) {
+        const PlanFillet &pf = pfs.at(i);
+        if (pf.cut || pf.y0 >= y - yTol)
+            continue;
+        const double top = std::min(y, pf.y1);
+        bool merged = false;
+        for (int k = 0; k < levels.size() && !merged; ++k)
+            if (std::fabs(levels.at(k).top - top) <= yTol) {
+                levels[k].shadow = levels.at(k).shadow.united(pf.piece);
+                merged = true;
+            }
+        if (!merged) {
+            PlanLevel lv;
+            lv.top = top;
+            lv.shadow = pf.piece;
+            levels << lv;
+        }
+    }
+    for (int k = 0; k < levels.size(); ++k)
+        for (int i = 0; i < pfs.size(); ++i)
+            // 아래 끝(y0)에 윗면이 닿는 그림자는 R 이 끝나는 바닥 쪽 부품(예: 다리 아래 바닥판) — 깎지 않음
+            //   (예전엔 바닥판 그림자에도 R 조각을 빼서 모서리 밖에 0.05 짜리 작은 사각 선이 남았음 — 2026-12-04)
+            if (pfs.at(i).cut && levels.at(k).top > pfs.at(i).y0 + yTol && levels.at(k).top <= pfs.at(i).y1 + yTol)
+                levels[k].shadow = levels.at(k).shadow.subtracted(pfs.at(i).piece);
+    std::sort(levels.begin(), levels.end(), planLevelHigher);
+    for (int t = 0; t < levels.size(); ++t) {
+        const QPainterPath level = map.map(levels.at(t).shadow.simplified());
+        const QList<QPolygonF> rings = pathRings(level, tol);
+        if (rings.isEmpty())
+            continue;
+        drawInnerEdges(ctx, scene, rings, shown, shownRings, false, QList<QPolygonF>(), planCircles, pen, layer, tag, tol,
+                       true);
+        shown = shown.isEmpty() ? level : shown.united(level);
+        shownRings = pathRings(shown, tol);
+        drew = true;
+    }
+    return drew;
+}
+
 void BoolMenu::removeOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a)
 {
     const QString tag = outlineTag(a);
@@ -1552,16 +2317,41 @@ void BoolMenu::drawOutline(IAppContext *ctx, MyGraphicsScene *scene, const QStri
     //   다른 깊이에서 자른 단면은 [단면도 만들기] (SectionViewTool → drawCut)
     bool zHoles = false;
     QPainterPath holePath;
+    const QList<PlacedBore> bs = PartPlacement::boresOf(scene, a);
     if (section) {
         holePath = holeCuts(scene, a, 0.0, tol, &zHoles);
+        // 원기둥 배치의 하우징 빼기(2026-12-05)가 Z = 0 평면을 지나도 조립 단면 — 예전 H7 구멍일 때와 같게
+        for (int i = 0; i < bs.size() && !zHoles; ++i)
+            zHoles = bs.at(i).cutter && std::fabs(bs.at(i).z) < bs.at(i).r - 1e-6;
         section = zHoles;                               // 조립 단면 (부품 배치 구멍) — Z = 0 에서 자른 단면
     }
     // 보는 쪽(+Z)에서 본 바깥 외형: 합침은 더하고, A 의 두께를 통째로 뚫는 빼기는 뺀다
     //   (단면이면 Z = 0 을 지나는 빼기를 뺀다)
-    QPainterPath outerPath = aPath;
+    // 합친 회전체의 구멍 자리 (2026-12-04): 판(A·합친 판 B)에서 먼저 빼고 회전체 모양을 더한다
+    //   — 갈비살 판을 축 높이까지 그려 합치면 회전체 구멍 안에 판 선이 남았음. 단면이면 Z = 0 에서 자른 구멍,
+    //   단면이 아니면 정면에서 보이는 구멍 띠 전체(축선 ± 반지름)
+    QPainterPath borePath;
+    {
+        for (int i = 0; i < bs.size(); ++i) {
+            // 지나가는 원기둥(하우징 빼기)은 단면일 때만 — 정면도에서는 원기둥이 그 자리를 채워 외형이 그대로
+            if (bs.at(i).cutter && !section)
+                continue;
+            const double dz = section ? -bs.at(i).z : 0.0;
+            if (std::fabs(dz) >= bs.at(i).r)
+                continue;
+            const double h = std::sqrt(bs.at(i).r * bs.at(i).r - dz * dz);
+            QPainterPath r;
+            r.addRect(QRectF(QPointF(bs.at(i).x0, bs.at(i).y - h), QPointF(bs.at(i).x1, bs.at(i).y + h)));
+            borePath = borePath.isEmpty() ? r : borePath.united(r);
+        }
+    }
+    QPainterPath outerPath = borePath.isEmpty() ? aPath : aPath.subtracted(borePath);
     for (int i = 0; i < others.size(); ++i) {
         const ExtrudeInfo &b = others.at(i);
-        const QPainterPath bp = ExtrudeFeature::ringsPath(b.rings);
+        QPainterPath bp = ExtrudeFeature::ringsPath(b.rings);
+        // 판 B 는 구멍 자리를 뺌 (합친 회전체 배치 자신은 그대로 — 자기 구멍은 이미 비어 있음)
+        if (!borePath.isEmpty() && b.boolRole == ExtrudeInfo::BoolMerged && !PartPlacement::isRevolvePlacement(scene, b.uuid))
+            bp = bp.subtracted(borePath);
         if (b.boolRole == ExtrudeInfo::BoolMerged)
             outerPath = outerPath.united(bp);
         else if (b.edgeFillet || (section ? (b.x0 < -zTol && b.x1 > zTol) : (b.x0 <= ei.x0 + zTol && b.x1 >= ei.x1 - zTol)))
@@ -1600,7 +2390,22 @@ void BoolMenu::drawOutline(IAppContext *ctx, MyGraphicsScene *scene, const QStri
             if (std::fabs(b.x1 - ei.x1) <= zTol)
                 continue;
             const bool bHigher = b.x1 > ei.x1;
-            drawInnerEdges(ctx, scene, bHigher ? b.rings : ei.rings, bHigher ? aPath : bp,
+            // 더 높은(앞쪽) 판의 윤곽에 같은 앞면 높이까지 오는 정면 안쪽 R 조각을 합쳐 그 윤곽으로 단차 모서리를 그림
+            //   (2026-12-05, 사용자 보고: 가운데 리브 아래에 정면 R 을 넣어도 정면도에 R 선이 없고 3D 에만 보였음 —
+            //   그 모서리는 바깥 외형이 아니라 리브 판 위의 단차 모서리라 외형 합치기만으로는 안 나타남)
+            const QPainterPath hiPath = bHigher ? ExtrudeFeature::ringsPath(b.rings) : aPath;
+            const double hiTop = bHigher ? b.x1 : ei.x1;
+            QPainterPath hiWith = hiPath;
+            for (int f = 0; f < others.size(); ++f) {
+                const ExtrudeInfo &fi = others.at(f);
+                if (!fi.edgeFillet || !fi.filletFront || fi.cut || fi.rings.isEmpty() || std::fabs(fi.x1 - hiTop) > zTol)
+                    continue;
+                const QPainterPath fp = ExtrudeFeature::ringsPath(fi.rings);
+                if (fp.intersects(hiPath))
+                    hiWith = hiWith.united(fp);
+            }
+            const QList<QPolygonF> hiRings = hiWith == hiPath ? (bHigher ? b.rings : ei.rings) : pathRings(hiWith.simplified(), tol);
+            drawInnerEdges(ctx, scene, hiRings, bHigher ? aPath : bp,
                            bHigher ? ei.rings : b.rings, true, outerRings, circles, pen, layer, tag, tol);
         } else {
             // 빼기: A 윗면까지 열린 포켓이면 그 윤곽 중 A 안쪽 부분 (통째로 뚫는 빼기는 이미 바깥 외형에 들어감)
@@ -1698,10 +2503,84 @@ void BoolMenu::setFrontSection(IAppContext *ctx, MyGraphicsScene *scene, const Q
         undo->endMacro();
 }
 
+namespace {
+// 묶음 A UUID → 다시 그리기 전 부품 선의 레이어 (도면 사이에서 UUID 가 겹치지 않으므로 하나로)
+QHash<QString, QString> g_layerMemo;
+
+// 부품의 묶음 A (BoolInto 가 있으면 그 판)
+QString layerGroupOf(MyGraphicsScene *scene, const QString &uuid)
+{
+    const QString into = scene->symbolRegistry()->symbolInfo(uuid).props.value(QStringLiteral("BoolInto")).toString();
+    return (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into)) ? into : uuid;
+}
+} // namespace
+
+void BoolMenu::rememberLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid)
+{
+    if (!ctx || !scene || uuid.isEmpty() || !scene->symbolRegistry()->hasSymbol(uuid))
+        return;
+    const QString a = layerGroupOf(scene, uuid);
+    // 이 묶음의 선 태그: 결과 외형 boolout:<A>, 단면도 sect:<A>:…, 묶음 안 부품들의 투상도 id
+    QSet<QString> viewIds;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.key() != a && layerGroupOf(scene, it.key()) != a)
+            continue;
+        const QJsonArray vs =
+            QJsonDocument::fromJson(it.value().props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+        for (int i = 0; i < vs.size(); ++i)
+            viewIds.insert(vs.at(i).toObject().value(QStringLiteral("id")).toString());
+    }
+    viewIds.remove(QString());
+    const QString outTag = outlineTag(a), sectPrefix = QStringLiteral("sect:") + a + QLatin1Char(':');
+    // 외형선이 아닌 레이어 (중심선·숨은선·치수선)
+    QSet<QString> skip;
+    skip << QStringLiteral("숨은선") << scene->dimensionStyle().dimLineLayer;
+    {
+        const QString c = DrawingSettingsCommand::s_centerLineLayer;
+        skip << (c.isEmpty() ? QStringLiteral("중심선") : c);
+    }
+    QHash<QString, int> votes;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const QString t = items.at(i)->data(MECH_VIEW_ID).toString();
+        if (t.isEmpty() || !(t == outTag || t.startsWith(sectPrefix) || viewIds.contains(t)))
+            continue;
+        const CadItem *ci = dynamic_cast<const CadItem *>(items.at(i));
+        const MyEntity *ent = ci ? ci->getEntityData() : nullptr;
+        if (!ent || (ent->type() != EntityType::Line && ent->type() != EntityType::Arc &&
+                     ent->type() != EntityType::Circle))
+            continue;
+        const QString l = ci->layerName();
+        if (!l.isEmpty() && !skip.contains(l))
+            ++votes[l];
+    }
+    QString best;
+    int bestN = 0;
+    for (QHash<QString, int>::const_iterator v = votes.constBegin(); v != votes.constEnd(); ++v)
+        if (v.value() > bestN) {
+            best = v.key();
+            bestN = v.value();
+        }
+    if (!best.isEmpty())
+        g_layerMemo.insert(a, best);                    // 선이 하나도 없으면 이전 기억을 그대로 둠
+}
+
+QString BoolMenu::rememberedLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid)
+{
+    if (!ctx || !scene || uuid.isEmpty())
+        return QString();
+    const QString l = g_layerMemo.value(layerGroupOf(scene, uuid));
+    if (l.isEmpty() || !ctx->layerManager() || !ctx->layerManager()->getLayer(l))
+        return QString();                               // 레이어를 지웠으면 쓰지 않음
+    return l;
+}
+
 void BoolMenu::refreshOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a)
 {
     if (!ctx || !scene || !ExtrudeFeature::sketchHidden(scene, a))
         return;
+    rememberLayer(ctx, scene, a);                       // 지우기 전 결과 외형선의 레이어
     removeOutline(ctx, scene, a);
     drawOutline(ctx, scene, a);
 }

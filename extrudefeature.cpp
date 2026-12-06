@@ -633,7 +633,13 @@ QString ExtrudeFeature::registerStandalone(MyGraphicsScene *scene, QUndoStack *u
         return QString();
     }
     // 같은 자리에 다시 그린 경우: 지운 옛 판의 기록이 새 공간을 똑같이 찾아 겹쳐 보이므로 그 기록은 지운다 (undo 가능)
+    //   지우기 전 기록을 복사해 두고, 지운 판이 합치기에 쓰였으면 아래에서 그 연결을 새 판으로 옮긴다
+    const QMap<QString, SymbolInfo> before = scene->symbolRegistry()->allSymbols();
     removeSameStandalone(scene, undo, region);
+    QStringList removedIds;
+    for (QMap<QString, SymbolInfo>::const_iterator it = before.constBegin(); it != before.constEnd(); ++it)
+        if (!scene->symbolRegistry()->hasSymbol(it.key()))
+            removedIds << it.key();
     QMap<QString, QVariant> props;
     props[QStringLiteral("Name")] = name;
     props[QStringLiteral("Host")] = QString();
@@ -654,6 +660,8 @@ QString ExtrudeFeature::registerStandalone(MyGraphicsScene *scene, QUndoStack *u
                                                    ref, 0.0, &ref);
     if (uuid.isEmpty() && error)
         *error = QStringLiteral("부품 등록에 실패했습니다.");
+    if (!uuid.isEmpty() && !removedIds.isEmpty())
+        relinkBool(scene, undo, before, removedIds, uuid);
     return uuid;
 }
 
@@ -1791,6 +1799,50 @@ MyGraphicsScene *g_resolveScene = nullptr;
 QHash<QString, ResolveEntry> g_resolveCache;
 }
 
+namespace {
+// 판 고리 중 글자(주석) 윤곽에서 생긴 섬 고리를 뺀다 (사용자 보고 2026-12-04)
+//   판 안에 써 넣은 글자 "A"·"B" 의 글꼴 윤곽이 예전 공간 찾기에서 섬(구멍 고리)으로 잡혀 저장된 모양(Region)에 남아 있다.
+//   → 고리 사각이 보이는 글자 도형의 사각 안에 통째로 들면 글자 윤곽으로 보고 뺀다 (바깥 고리는 글자보다 커서 남음).
+//   새로 찾는 공간은 RevolveProfile::areaRegion 이 글자를 처음부터 빼므로, 이것은 스케치선을 끈 판의 저장 모양용이다.
+QPainterPath dropTextIslands(MyGraphicsScene *scene, const QPainterPath &region)
+{
+    if (!scene || region.isEmpty())
+        return region;
+    const QRectF rb = region.boundingRect();
+    QList<QRectF> textBoxes;
+    const QList<QGraphicsItem *> gi = scene->items(rb, Qt::IntersectsItemBoundingRect);
+    for (int i = 0; i < gi.size(); ++i) {
+        const CadItem *ci = dynamic_cast<const CadItem *>(gi.at(i));
+        if (!ci || !gi.at(i)->isVisible())
+            continue;
+        const MyEntity *en = ci->getEntityData();
+        if (en && en->type() == EntityType::Text)
+            textBoxes << gi.at(i)->sceneBoundingRect();
+    }
+    if (textBoxes.isEmpty())
+        return region;
+    const QList<QPolygonF> polys = region.toSubpathPolygons();
+    QPainterPath out;
+    out.setFillRule(Qt::OddEvenFill);
+    bool changed = false;
+    for (int r = 0; r < polys.size(); ++r) {
+        const QRectF pb = polys.at(r).boundingRect();
+        bool inText = false;
+        for (int t = 0; t < textBoxes.size() && !inText; ++t) {
+            const QRectF tb = textBoxes.at(t).adjusted(-1e-3, -1e-3, 1e-3, 1e-3);
+            inText = tb.contains(pb) && tb.width() * tb.height() < 0.5 * rb.width() * rb.height();
+        }
+        if (inText) {
+            changed = true;
+            continue;
+        }
+        out.addPolygon(polys.at(r));
+        out.closeSubpath();
+    }
+    return changed ? out : region;
+}
+} // namespace
+
 bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info)
 {
     if (!PartPlacement::calcCacheActive(scene))
@@ -1953,6 +2005,7 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
         // 단독 돌출은 저장된 모양으로 대신하지 않는다: 경계선을 지우면 판도 없어진 것 (3D·투상도에서 빠짐, 선을 되살리면 다시 나타남)
         if (region.isEmpty())
             return false;
+        region = dropTextIslands(scene, region);   // 예전에 섬으로 잡혀 저장된 글자 윤곽 고리 빼기 (2026-12-04)
         info.rings = orientRings(cleanRings(region));
         // 정면 파내기 스케치(판 공간 안의 닫힌 모양)는 관통 구멍 섬이 아님 → 판 고리에서 뺌
         //   다른 단독 돌출이 된 섬(판 안쪽에 그려 따로 돌출한 모양)도 판의 관통 구멍이 아님 → 뺌
@@ -2520,4 +2573,122 @@ int ExtrudeFeature::refreshHiddenRegions(MyGraphicsScene *scene)
         reg->registerSymbol(ids.at(i), info);
     }
     return n;
+}
+
+// ── 합치기 연결 옮기기·정리 (2026-12-06) ──
+void ExtrudeFeature::relinkBool(MyGraphicsScene *scene, QUndoStack *undo, const QMap<QString, SymbolInfo> &before,
+                                const QStringList &oldIds, const QString &newId)
+{
+    if (!scene || oldIds.isEmpty() || newId.isEmpty())
+        return;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    // 1) 새 판: 지운 옛 판 중 합치기에 쓰인 것의 Bool(A 쪽 항목)·BoolInto(B 쪽)·SketchHidden 을 물려받음
+    {
+        const SymbolInfo oldInfo = reg->symbolInfo(newId);
+        SymbolInfo info = oldInfo;
+        bool changed = false;
+        for (int i = 0; i < oldIds.size(); ++i) {
+            const QMap<QString, QVariant> &op = before.value(oldIds.at(i)).props;
+            const QString into = op.value(QStringLiteral("BoolInto")).toString();
+            if (!into.isEmpty() && !oldIds.contains(into) && info.props.value(QStringLiteral("BoolInto")).toString().isEmpty()) {
+                info.props[QStringLiteral("BoolInto")] = into;
+                changed = true;
+            }
+            const QJsonArray entries = boolEntries(op);
+            if (!entries.isEmpty() && info.props.value(QStringLiteral("Bool")).toString().isEmpty()) {
+                QJsonArray kept;
+                for (int k = 0; k < entries.size(); ++k) {
+                    const QString with = entries.at(k).toObject().value(QStringLiteral("with")).toString();
+                    if (!oldIds.contains(with) && with != newId)
+                        kept.append(entries.at(k));
+                }
+                if (!kept.isEmpty()) {
+                    info.props[QStringLiteral("Bool")] = QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact));
+                    if (op.value(QStringLiteral("SketchHidden")).toBool())
+                        info.props[QStringLiteral("SketchHidden")] = true;
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            if (undo)
+                undo->push(new UpdateRegistryCommand(reg, newId, oldInfo, info));
+            else
+                reg->registerSymbol(newId, info);
+        }
+    }
+    // 2) 다른 기록: 옛 판을 가리키던 BoolInto·Bool 항목(with)을 새 판으로
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 고침)
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.key() == newId)
+            continue;
+        SymbolInfo info = it.value();
+        bool changed = false;
+        if (oldIds.contains(info.props.value(QStringLiteral("BoolInto")).toString())) {
+            info.props[QStringLiteral("BoolInto")] = newId;
+            changed = true;
+        }
+        QJsonArray entries = boolEntries(info.props);
+        bool entryChanged = false;
+        for (int k = 0; k < entries.size(); ++k) {
+            QJsonObject e = entries.at(k).toObject();
+            if (oldIds.contains(e.value(QStringLiteral("with")).toString())) {
+                e[QStringLiteral("with")] = newId;
+                entries[k] = e;
+                entryChanged = true;
+            }
+        }
+        if (entryChanged) {
+            info.props[QStringLiteral("Bool")] = QString::fromUtf8(QJsonDocument(entries).toJson(QJsonDocument::Compact));
+            changed = true;
+        }
+        if (!changed)
+            continue;
+        if (undo)
+            undo->push(new UpdateRegistryCommand(reg, it.key(), it.value(), info));
+        else
+            reg->registerSymbol(it.key(), info);
+    }
+}
+
+int ExtrudeFeature::purgeDanglingBool(MyGraphicsScene *scene, QUndoStack *undo)
+{
+    if (!scene)
+        return 0;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 고침)
+    int fixed = 0;
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        SymbolInfo info = it.value();
+        bool changed = false;
+        // B 쪽: 묶인 A 가 없으면 풀린 부품으로
+        const QString into = info.props.value(QStringLiteral("BoolInto")).toString();
+        if (!into.isEmpty() && !reg->hasSymbol(into)) {
+            info.props.remove(QStringLiteral("BoolInto"));
+            changed = true;
+        }
+        // A 쪽: 없는 B 를 가리키는 항목은 뺌 (다 빠지면 Bool 자체를 지움)
+        const QJsonArray entries = boolEntries(info.props);
+        if (!entries.isEmpty()) {
+            QJsonArray kept;
+            for (int k = 0; k < entries.size(); ++k)
+                if (reg->hasSymbol(entries.at(k).toObject().value(QStringLiteral("with")).toString()))
+                    kept.append(entries.at(k));
+            if (kept.size() != entries.size()) {
+                if (kept.isEmpty())
+                    info.props.remove(QStringLiteral("Bool"));
+                else
+                    info.props[QStringLiteral("Bool")] = QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact));
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (undo)
+                undo->push(new UpdateRegistryCommand(reg, it.key(), it.value(), info));
+            else
+                reg->registerSymbol(it.key(), info);
+            ++fixed;
+        }
+    }
+    return fixed;
 }

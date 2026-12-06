@@ -4,6 +4,7 @@
 #include "holedata.h"
 #include "holepdialog.h"
 #include "holeitem.h"
+#include "holesymlink.h"
 #include "projectionview.h"
 #include "cadcommands.h"
 #include "commanddock.h"
@@ -250,7 +251,7 @@ void HolePTool::mouseMove(QPointF pos) {
     MyHole tmp = m_pendingData;
     tmp.position = MyVector(finalPos);
     HoleItem tmpItem(tmp);
-    updateGhostPreview(tmpItem.geometryPath(), currentLayerName());
+    updateGhostPreview(HoleSymLink::withMirrors(m_scene, tmpItem.geometryPath(), finalPos), currentLayerName());
 }
 
 // anchor(기준점)에서 distance만큼 떨어진 위치에 0도부터 시작해서 count개의 구멍을
@@ -271,17 +272,16 @@ void HolePTool::placeArrayAndReset(const MyVector &anchor, double distance) {
                                                  : m_arrayRange / (count - 1);
     }
 
-    auto placeAll = [&]() {
+    if (ctx && ctx->undoStack()) {
+        ctx->undoStack()->beginMacro(QObject::tr("구멍 생성 (P)"));
+        QList<HoleItem *> made;
         for (int i = 0; i < count; ++i) {
             double rad = qDegreesToRadians(i * step);
             MyVector pos = anchor + MyVector(distance * qCos(rad), distance * qSin(rad));
-            createHoleAt(pos, anchor);
+            made << createHoleAt(pos, anchor);
         }
-    };
-
-    if (ctx && ctx->undoStack()) {
-        ctx->undoStack()->beginMacro(QObject::tr("구멍 생성 (P)"));
-        placeAll();
+        // 대칭 편집이 켜진 부품이면 거울 자리에도 짝 구멍 (볼트서클이 대칭면 위면 자기 자신과 겹쳐 안 만듦)
+        HoleSymLink::mirrorNew(ctx, m_scene, made);
         // [3D 기계용] 단면 회전체 측면도에 뚫은 구멍 → 3D·다른 투상도·정면 구멍 단면 갱신
         //   구멍을 놓은 자리(원형 배열 범위)와 겹치는 부품만 다시 그림
         {
@@ -290,7 +290,11 @@ void HolePTool::placeArrayAndReset(const MyVector &anchor, double distance) {
         }
         ctx->undoStack()->endMacro();
     } else {
-        placeAll();
+        for (int i = 0; i < count; ++i) {
+            double rad = qDegreesToRadians(i * step);
+            MyVector pos = anchor + MyVector(distance * qCos(rad), distance * qSin(rad));
+            createHoleAt(pos, anchor);
+        }
     }
 
     // 연속 배치: 같은 스펙으로 다음 배치를 계속 지정 가능 (ESC/우클릭으로 종료)
@@ -299,7 +303,7 @@ void HolePTool::placeArrayAndReset(const MyVector &anchor, double distance) {
 
 // 지정된 위치 하나에 구멍(+ 중심선) 하나를 생성. undo 매크로 경계는 호출부(placeArrayAndReset)에서 관리.
 // anchor: 이 구멍이 배치된 기준점 — 중심선을 기준점 방향(반경 방향)으로 축정렬하는 데 사용.
-void HolePTool::createHoleAt(const MyVector &pos, const MyVector &anchor) {
+HoleItem *HolePTool::createHoleAt(const MyVector &pos, const MyVector &anchor) {
     MyHole data = m_pendingData;
     data.position = pos;
     HoleItem *item = new HoleItem(data);
@@ -334,6 +338,7 @@ void HolePTool::createHoleAt(const MyVector &pos, const MyVector &anchor) {
     }
 
     if (data.showCenterLine) addCenterLines(pos, data.outerRadius() * 2.0, anchor, groupId);
+    return item;
 }
 
 // CircleCenterTool::addCenterLines를 기반으로 하되, 중심선을 항상 수평/수직이 아니라

@@ -750,13 +750,26 @@ QVector<QPointF> earClipRing(QPolygonF ring)
 // 삼각형 묶음을 Z ≤ zc 쪽만 남기고 자른 뒤 잘린 면을 뚜껑으로 막는다.
 //   watertight = true 면 뚜껑을 고리마다 귀 자르기로 나눠 옆면과 꼭짓점이 딱 맞게 (Blender 불리언에 넣는 합침용).
 //   고리가 서로 포개진(구멍 있는) 경우는 귀 자르기를 못 하므로 원래 띠 분할을 씀
-QVector<QVector3D> clipTrisBelowZ(const QVector<QVector3D> &tris, double zc, bool watertight = false)
+//   snapEps > 0 (2026-12-05, 단면 원기둥): 평면에서 snapEps 안의 꼭짓점은 평면 위로 붙여 "안쪽"으로 치고,
+//     넓이 0 삼각형·길이 0 선분은 버린다 — 축선 평면(Z 0)에 꼭짓점이 놓인 회전체(끝면 부채꼴 중심)를 바로 그 평면에서
+//     자를 때 씀. 평면 조금 앞에서 자르면 부채꼴 중심 옆에 아주 촘촘한 점이 생겨 float 에서 겹치고 닫힌 입체가 깨짐
+QVector<QVector3D> clipTrisBelowZ(const QVector<QVector3D> &tris, double zc, bool watertight = false, double snapEps = 0.0)
 {
     QVector<QVector3D> out;
     QList<QPair<QPointF, QPointF>> segs;               // 잘린 선분 (평면 위)
     bool cut = false;
     for (int i = 0; i + 2 < tris.size(); i += 3) {
-        const QVector3D v[3] = {tris.at(i), tris.at(i + 1), tris.at(i + 2)};
+        QVector3D v[3] = {tris.at(i), tris.at(i + 1), tris.at(i + 2)};
+        if (snapEps > 0.0) {
+            for (int k = 0; k < 3; ++k)
+                if (std::abs(v[k].z() - zc) <= snapEps)
+                    v[k].setZ(float(zc));
+            // 넓이 0 삼각형 (축 위 변을 돌린 것 등) 은 버림
+            if (QVector3D::crossProduct(v[1] - v[0], v[2] - v[0]).lengthSquared() < 1e-14f) {
+                cut = true;
+                continue;
+            }
+        }
         const bool in[3] = {v[0].z() <= zc, v[1].z() <= zc, v[2].z() <= zc};
         const int nIn = int(in[0]) + int(in[1]) + int(in[2]);
         if (nIn == 3) {
@@ -780,10 +793,18 @@ QVector<QVector3D> clipTrisBelowZ(const QVector<QVector3D> &tris, double zc, boo
                 onPlane << x;
             }
         }
-        for (int k = 1; k + 1 < poly.size(); ++k)
+        for (int k = 1; k + 1 < poly.size(); ++k) {
+            if (snapEps > 0.0 &&
+                QVector3D::crossProduct(poly.at(k) - poly.at(0), poly.at(k + 1) - poly.at(0)).lengthSquared() < 1e-14f)
+                continue;                               // 평면 위 꼭짓점에서 잘려 납작해진 조각
             out << poly.at(0) << poly.at(k) << poly.at(k + 1);
-        if (onPlane.size() == 2)
-            segs << qMakePair(QPointF(onPlane.at(0).x(), onPlane.at(0).y()), QPointF(onPlane.at(1).x(), onPlane.at(1).y()));
+        }
+        if (onPlane.size() == 2) {
+            const QPointF s0(onPlane.at(0).x(), onPlane.at(0).y()), s1(onPlane.at(1).x(), onPlane.at(1).y());
+            if (snapEps > 0.0 && clipKey(s0) == clipKey(s1))
+                continue;                               // 길이 0 선분 (평면 위 꼭짓점 하나만 닿음)
+            segs << qMakePair(s0, s1);
+        }
     }
     if (!cut)
         return tris;
@@ -841,7 +862,9 @@ QVector<QVector3D> clipTrisBelowZ(const QVector<QVector3D> &tris, double zc, boo
 }
 
 // 배치 자리(왼쪽 끝 at, 길이 L)가 [정면 단면으로 보기] 하우징 안이면 그 절단면 Z
-bool placedSectionZ(MyGraphicsScene *scene, const QPointF &at, double L, double &zc)
+//   withCylinders = false: 단면 원기둥 하우징은 보지 않음 — 판형 배치는 원기둥과 합치기 전까지 단면으로 자르지 않음
+//   (2D 에서도 원기둥 하우징 안의 판 배치 선은 해칭하지 않음, 2026-12-05 사용자 지적)
+bool placedSectionZ(MyGraphicsScene *scene, const QPointF &at, double L, double &zc, bool withCylinders = true)
 {
     const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
@@ -871,7 +894,39 @@ bool placedSectionZ(MyGraphicsScene *scene, const QPointF &at, double L, double 
         zc = zMid;
         return true;
     }
+    // 단면(해칭) 원기둥 하우징 (2026-12-05) — 축선 높이 Z 0 에서 앞쪽 반을 잘라 보이므로 그 안의 베어링·커버도 Z 0 에서 자름
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && withCylinders; ++it) {
+        if (it.value().type != QLatin1String("MechRevolve") || !PartPlacement::isCylinderHousing(scene, it.key()))
+            continue;
+        const CylinderParams cp = CylinderPart::paramsOf(scene, it.key());
+        const QPointF a0 = CylinderPart::axisStart(scene, it.key());
+        // 원기둥 상자 (길이 L × 지름 D) — 배치 축선이 그 안이고 길이 방향으로 겹치면
+        if (at.y() < a0.y() - cp.d * 0.5 - 1e-6 || at.y() > a0.y() + cp.d * 0.5 + 1e-6)
+            continue;
+        if (std::min(a0.x() + cp.l, at.x() + L) - std::max(a0.x(), at.x()) <= 1e-6)
+            continue;
+        zc = 0.0;
+        return true;
+    }
     return false;
+}
+
+// 메시 묶음을 zc 보다 앞쪽(+Z)을 잘라 냄 (커터는 그대로) — 다 잘린 묶음·부품은 뺌
+//   watertight = 자른 면에 뚜껑을 붙여 닫힌 입체로 (Blender 부피·불리언용)
+void clipPartsAboveZ(QList<Model3DMeshPart> &parts, int first, double zc, bool watertight, double snapEps = 0.0)
+{
+    for (int p = parts.size() - 1; p >= first; --p) {
+        Model3DMeshPart &mp = parts[p];
+        if (!mp.cutterFor.isEmpty())
+            continue;
+        for (int g = mp.groups.size() - 1; g >= 0; --g) {
+            mp.groups[g].tris = clipTrisBelowZ(mp.groups.at(g).tris, zc, watertight, snapEps);
+            if (mp.groups.at(g).tris.isEmpty())
+                mp.groups.removeAt(g);
+        }
+        if (mp.groups.isEmpty())
+            parts.removeAt(p);
+    }
 }
 
 // 배치한 베어링·커버 메시를 절단면에서 자름 (축·커터는 그대로)
@@ -881,7 +936,8 @@ void sectionPlacedParts(MyGraphicsScene *scene, QList<Model3DMeshPart> &parts, c
     if (srcType == QLatin1String("MechShaft"))
         return;                                         // 축은 2D 단면에서도 자르지 않음
     double zc = 0.0;
-    if (!placedSectionZ(scene, at, L, zc))
+    // 판형 배치(MechExtrude)는 원기둥 하우징 안이어도 자르지 않음 (합치기 전에는 별개 부품)
+    if (!placedSectionZ(scene, at, L, zc, srcType != QLatin1String("MechExtrude")))
         return;
     // 축선 위 점(Z = zc)에 꼭짓점이 놓이는 회전체가 많아 아주 조금 앞에서 자른다 (같은 자리 꼭짓점 피함)
     zc += 1e-3;
@@ -956,7 +1012,9 @@ bool mergePlacedRevolve(MyGraphicsScene *scene, QList<Model3DMeshPart> &pp, cons
     if (op != ExtrudeFeature::BoolUnion)
         return false;
     const QString aName = scene->symbolRegistry()->symbolInfo(a).name;
-    const QString mname = aName + QStringLiteral("_합침") + QString::number(++mergeCount[aName]);
+    // 이름 "<A>_회전합침N": Blender 에서 판 합치기("_합침")·모서리 R 깎기("_R깎기") 뒤에 더함 — 판 모서리 R 커터가
+    //   합친 하우징까지 깎지 않게 (2026-12-05, 사용자 보고: 가운데 판 세로 모서리 R 커터가 하우징에 홈을 냈음)
+    const QString mname = aName + QStringLiteral("_회전합침") + QString::number(++mergeCount[aName]);
     for (int i = 0; i < pp.size(); ++i) {
         Model3DMeshPart &m = pp[i];
         if (m.name.startsWith(placementName))
@@ -1001,6 +1059,7 @@ void placePrismParts(MyGraphicsScene *scene, Model3D &model, bool forView, const
     const QStringList ids = PartPlacement::placements(scene);
     QHash<QString, QList<Model3DMeshPart>> srcParts;   // 원본 → 뺀 메시
     QHash<QString, QRectF> srcBox;
+    QHash<QString, int> cylMergeCount;                 // 원기둥별 "_합침N"·"_파내기N" 번호 (2026-12-05)
     for (int p = 0; p < ids.size(); ++p) {
         const QString src = reg->symbolInfo(ids.at(p)).props.value(QStringLiteral("Source")).toString();
         if (srcParts.contains(src) || !PartPlacement::isPrism(scene, src))
@@ -1037,6 +1096,36 @@ void placePrismParts(MyGraphicsScene *scene, Model3D &model, bool forView, const
         QList<Model3DMeshPart> pp = placeParts(srcParts.value(src), reg->symbolInfo(src).name, pinfo.name,
                                                QPointF(box.left(), box.top()), box.width(), at,
                                                pinfo.props.value(QStringLiteral("Flip")).toBool(), ids.at(p));
+        // 원기둥에 합친 · 뺀 판 배치 (2026-12-05, 부품 합치기 A = 단면 원기둥)
+        //   합치기: 본체 이름 "<원기둥>_합침N" (Blender 가 원기둥에 Union) — 원기둥이 축선(Z 0) 앞쪽 반을 잘라 보이므로
+        //     판도 같이 자름. 원기둥 절단면과 같은 높이면 Blender 불리언이 겹친 면에서 실패하므로 아주 조금 뒤(−1e-3)에서
+        //   빼기: 본체를 "<원기둥>_파내기N" 커터로 (3D 보기에는 그리지 않음, Blender 가 원기둥에서 뺌). 판 자신의 구멍 커터는 버림
+        int cop = ExtrudeFeature::BoolUnion;
+        const QString cyl = PartPlacement::cylinderTargetOf(scene, ids.at(p), &cop);
+        if (!cyl.isEmpty()) {
+            const QString cname = reg->symbolInfo(cyl).name;
+            const bool sub = cop == ExtrudeFeature::BoolSubtract;
+            const QString mname = cname + (sub ? QStringLiteral("_파내기") : QStringLiteral("_합침")) +
+                                  QString::number(++cylMergeCount[cname + (sub ? QStringLiteral("-") : QStringLiteral("+"))]);
+            for (int i = pp.size() - 1; i >= 0; --i) {
+                Model3DMeshPart &m = pp[i];
+                if (sub && !m.cutterFor.isEmpty()) {
+                    pp.removeAt(i);                     // 뺄 판의 구멍 커터 — 의미 없음
+                    continue;
+                }
+                if (m.name.startsWith(pinfo.name))
+                    m.name = mname + m.name.mid(pinfo.name.size());
+                if (m.cutterFor.startsWith(pinfo.name))
+                    m.cutterFor = mname + m.cutterFor.mid(pinfo.name.size());
+                if (sub)
+                    m.cutterFor = cname;
+                m.partId = cyl;
+            }
+            if (!sub && CylinderPart::paramsOf(scene, cyl).section)
+                clipPartsAboveZ(pp, 0, -1e-3, true);
+            model.meshes << pp;
+            continue;
+        }
         // 하우징 안인지는 상자 높이 가운데 가로선으로 판단
         sectionPlacedParts(scene, pp, QStringLiteral("MechExtrude"), QPointF(at.x(), at.y() + box.height() * 0.5),
                            box.width());
@@ -1565,6 +1654,277 @@ QList<QPolygonF> orientedRings(const QPainterPath &path)
     }
     return out;
 }
+
+// ── 측면·평면·단면 평면에서 넣은 바깥 모서리 R (깎기) — 3D 보기 창용 (2026-12-05) ──
+//   3D 보기 창은 커터를 빼지 않으므로, 판 묶음 Z 구간 모양에서 R 사각을 빼고 남는 살을 따로 세운다.
+//   좌표: 판 기준점 a0, 모서리 방향 n = (cos θ, sin θ) (θ = FilletAngle), u = n 을 반시계 90°
+//         도면 점 = a0 + u·s + n·w, 깊이 Z (extrudePart 의 판 돌기 좌표와 같음)
+
+// 기록이 측면·평면 바깥 R 인가 (정면 R·둘레 R 은 아님)
+bool isSideCutFillet(const QMap<QString, QVariant> &p)
+{
+    return p.value(QStringLiteral("EdgeFillet")).toBool() && p.value(QStringLiteral("Cut")).toBool() &&
+           !p.value(QStringLiteral("FilletFront")).toBool() && !p.value(QStringLiteral("FilletPath")).toBool();
+}
+
+// 모서리 방향 n 과 가로 방향 u
+void sideFilletAxes(const ExtrudeInfo &fi, QPointF &n, QPointF &u)
+{
+    const double a = qDegreesToRadians(fi.angleDeg);
+    n = QPointF(std::cos(a), std::sin(a));
+    u = QPointF(-n.y(), n.x());
+}
+
+// R 이 들어가는 r×r 사각 (s, Z) — 원래는 전부 재료 (바깥 모서리)
+QPainterPath sideFilletBox(const ExtrudeInfo &fi)
+{
+    const double r = fi.filletR;
+    QPainterPath box;
+    box.addRect(QRectF(QPointF(fi.filletS, fi.filletZ), QPointF(fi.filletS + fi.filletDs * r, fi.filletZ + fi.filletDz * r))
+                    .normalized());
+    return box;
+}
+
+// R 사각의 Z 범위
+void sideFilletZRange(const ExtrudeInfo &fi, double &z0, double &z1)
+{
+    z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+    z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+}
+
+// R 사각이 판 위에서 차지하는 자리 (도면 X, Y) = s 범위 × w 범위(x0~x1)
+QPainterPath sideFilletFootprint(const ExtrudeInfo &fi)
+{
+    QPointF n, u;
+    sideFilletAxes(fi, n, u);
+    // 바깥 면 쪽(filletS)은 판 밖으로 조금 내밂 (2026-12-06): 기록 위치가 84.99999 처럼 면에서 아주 조금 안쪽이면
+    //   Z 구간 모양에서 이 자리를 뺀 뒤 두께 0 에 가까운 얇은 판이 남아 3D 보기에 날개처럼 보였음
+    const double s0 = fi.filletS - fi.filletDs * 0.05, s1 = fi.filletS + fi.filletDs * fi.filletR;
+    QPolygonF poly;
+    poly << fi.a0 + u * s0 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x1
+         << fi.a0 + u * s0 + n * fi.x1;
+    QPainterPath p;
+    p.addPolygon(poly);
+    p.closeSubpath();
+    return p;
+}
+
+// 다른 바깥 R(fi)이 깊이 z 에서 남기는 살 (도면 X, Y) — R 사각 자리(footprint) 중 실제로 남는 부분
+//   (2026-12-05, 사용자 보고: 받침판 윗모서리 R3 막대가 단면 평면 R13 둥근 모서리 밖까지 튀어나왔음)
+//   남는 살 단면 (s, Z) = r×r 사각 − R 조각 을 깊이 z 의 얇은 띠로 잘라 s 구간을 얻고, w = x0~x1 로 펼침
+QPainterPath sideFilletRestAt(const ExtrudeInfo &fi, double z)
+{
+    QPainterPath out;
+    const QPainterPath rest = sideFilletBox(fi).subtracted(ExtrudeFeature::ringsPath(fi.rings));
+    const double h = 1e-3;
+    QPainterPath band;
+    band.addRect(QRectF(QPointF(-1e7, z - h), QPointF(1e7, z + h)));
+    const QList<QPolygonF> pieces = rest.intersected(band).toSubpathPolygons();
+    QPointF n, u;
+    sideFilletAxes(fi, n, u);
+    for (int i = 0; i < pieces.size(); ++i) {
+        if (pieces.at(i).size() < 3)
+            continue;
+        double s0 = 1e300, s1 = -1e300;
+        for (int k = 0; k < pieces.at(i).size(); ++k) {
+            s0 = std::min(s0, pieces.at(i).at(k).x());
+            s1 = std::max(s1, pieces.at(i).at(k).x());
+        }
+        if (s1 - s0 <= 1e-9)
+            continue;
+        QPolygonF poly;
+        poly << fi.a0 + u * s0 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x1
+             << fi.a0 + u * s0 + n * fi.x1;
+        QPainterPath pp;
+        pp.addPolygon(poly);
+        pp.closeSubpath();
+        out = out.isEmpty() ? pp : out.united(pp);
+    }
+    return out;
+}
+
+// 남는 살을 세울 w 구간들: R 사각 가운데(s)를 지나 n 방향으로 뻗은 선이 재료 mat(도면 X, Y) 안에 있는 곳 ∩ [x0, x1]
+//   spans = [a0, b0, a1, b1, …]
+void sideFilletSpansAt(const ExtrudeInfo &fi, const QPainterPath &mat, double sm, QList<double> &spans);
+void sideFilletSpans(const ExtrudeInfo &fi, const QPainterPath &mat, QList<double> &spans)
+{
+    sideFilletSpansAt(fi, mat, fi.filletS + fi.filletDs * fi.filletR * 0.5, spans);
+}
+
+// 같은 계산을 가로 위치 sm 에서 (2026-12-06: 기둥을 s 띠로 나눠 띠마다 끝을 잼)
+void sideFilletSpansAt(const ExtrudeInfo &fi, const QPainterPath &mat, double sm, QList<double> &spans)
+{
+    spans.clear();
+    if (mat.isEmpty())
+        return;
+    QPointF n, u;
+    sideFilletAxes(fi, n, u);
+    const double h = 1e-3;                             // 선 대신 아주 얇은 띠로 잘라 봄
+    const double wa = fi.x0 - 1.0, wb = fi.x1 + 1.0;
+    QPolygonF strip;
+    strip << fi.a0 + u * (sm - h) + n * wa << fi.a0 + u * (sm + h) + n * wa << fi.a0 + u * (sm + h) + n * wb
+          << fi.a0 + u * (sm - h) + n * wb;
+    QPainterPath sp;
+    sp.addPolygon(strip);
+    sp.closeSubpath();
+    const QList<QPolygonF> pieces = mat.intersected(sp).toSubpathPolygons();
+    QList<double> raw;
+    for (int i = 0; i < pieces.size(); ++i) {
+        if (pieces.at(i).size() < 3)
+            continue;
+        double lo = 1e300, hi = -1e300;
+        for (int k = 0; k < pieces.at(i).size(); ++k) {
+            const QPointF d = pieces.at(i).at(k) - fi.a0;
+            const double w = d.x() * n.x() + d.y() * n.y();
+            lo = std::min(lo, w);
+            hi = std::max(hi, w);
+        }
+        lo = std::max(lo, fi.x0);
+        hi = std::min(hi, fi.x1);
+        if (hi - lo > 1e-6)
+            raw << lo << hi;
+    }
+    // 겹치거나 맞닿은 조각은 하나로 (얇은 띠가 판 경계에서 여러 조각으로 나뉠 수 있음)
+    QList<QPair<double, double>> iv;
+    for (int i = 0; i + 1 < raw.size(); i += 2)
+        iv << qMakePair(raw.at(i), raw.at(i + 1));
+    std::sort(iv.begin(), iv.end());
+    for (int i = 0; i < iv.size(); ++i) {
+        if (!spans.isEmpty() && iv.at(i).first <= spans.last() + 1e-6)
+            spans.last() = std::max(spans.last(), iv.at(i).second);
+        else
+            spans << iv.at(i).first << iv.at(i).second;
+    }
+}
+} // namespace
+
+// ── 합친 회전체의 구멍이 같은 묶음의 판을 뚫음 (2026-12-04, 사용자 요청) ──
+//   회전체 아래 갈비살 판을 축 높이까지 그려 합치면 판이 회전체 구멍 안을 막았음.
+//   Blender: 구멍 토막마다 원통 커터 "<A>_파내기N" (합친 뒤 뺌 — 회전체 자기 구멍은 이미 비어 있어 영향 없음).
+//   3D 보기 창(불리언 없음): 구멍을 지나는 판 메시를 직접 나눠 구멍 자리를 비운다 (판 Z 기둥 + 축 방향 기둥 조각)
+namespace {
+// extrudePart 가 만든 (a, b, c) 꼭짓점을 (X = c, Y = a, Z = b) 로 — 고리를 도면 (Y, Z) 로 주고 X 방향으로 세운 기둥.
+//   좌표를 돌려 바꾸는(순환) 것이라 삼각형 감김 방향(바깥 법선)이 그대로
+QVector<QVector3D> alongX(const QVector<QVector3D> &tris)
+{
+    QVector<QVector3D> out;
+    out.reserve(tris.size());
+    for (int i = 0; i < tris.size(); ++i)
+        out << QVector3D(tris.at(i).z(), tris.at(i).x(), tris.at(i).y());
+    return out;
+}
+
+// (Y, Z) 고리들을 X 구간 [x0, x1] 로 세운 기둥 삼각형
+QVector<QVector3D> prismAlongX(const QList<QPolygonF> &ringsYZ, double x0, double x1)
+{
+    ExtrudeInfo t;
+    t.standalone = true;
+    t.rings = ringsYZ;
+    t.x0 = x0;
+    t.x1 = x1;
+    const Model3DMeshPart mp = MechModel3D::extrudePart(t, QString());
+    QVector<QVector3D> tris;
+    for (int g = 0; g < mp.groups.size(); ++g)
+        tris += mp.groups.at(g).tris;
+    return alongX(tris);
+}
+
+// 구멍 원 (Y, Z) — 반지름 r, 3D 원 분할 수와 같게
+QPainterPath boreDisc(const PlacedBore &b, double r)
+{
+    const int n = std::max(24, MechModel3D::radialSteps());
+    QPolygonF g;
+    for (int k = 0; k < n; ++k) {
+        const double a = 2.0 * M_PI * k / n;
+        g << QPointF(b.y + r * std::cos(a), b.z + r * std::sin(a));
+    }
+    QPainterPath p;
+    p.addPolygon(g);
+    p.closeSubpath();
+    return p;
+}
+
+// Blender 용 구멍 커터 (반지름을 아주 조금 줄여 회전체 안쪽 면과 겹치지 않게 — 불리언 안정)
+QVector<QVector3D> boreCutterTris(const PlacedBore &b)
+{
+    const double r = std::max(1e-3, b.r - 5e-3);
+    return prismAlongX(orientedRings(boreDisc(b, r)), b.x0, b.x1);
+}
+
+// 화면용: 판 기둥(도면 X, Y 고리 × Z 범위)에서 구멍 자리를 뺀 삼각형. 구멍을 지나지 않으면 changed = false
+//   구멍 띠(X 구간 × 축선 ± r) 안의 판 = X 조각마다 세로선으로 자른 Y 구간 × Z 범위 − 구멍 원 → X 방향 기둥
+//   (띠 안 판 변이 X 와 나란하면 정확, 비스듬하면 조각 가운데 단면으로 근사). 띠 밖 판 = 원래처럼 Z 기둥
+QVector<QVector3D> prismMinusBores(const ExtrudeInfo &solid, const QList<PlacedBore> &bores, bool &changed)
+{
+    changed = false;
+    QVector<QVector3D> out;
+    QPainterPath rest = ExtrudeFeature::ringsPath(solid.rings);
+    for (int i = 0; i < bores.size(); ++i) {
+        const PlacedBore &b = bores.at(i);
+        if (solid.x1 <= b.z - b.r + 1e-9 || solid.x0 >= b.z + b.r - 1e-9)
+            continue;                                   // 깊이가 겹치지 않음
+        QPainterPath band;
+        band.addRect(QRectF(QPointF(b.x0, b.y - b.r), QPointF(b.x1, b.y + b.r)));
+        const QPainterPath in = rest.intersected(band);
+        const QRectF ib = in.boundingRect();
+        if (ib.width() < 1e-9 || ib.height() < 1e-9)
+            continue;                                   // 판이 이 구멍 띠를 지나지 않음
+        changed = true;
+        rest = rest.subtracted(band);
+        // 띠 안 판을 X 조각으로: 꼭짓점 X 마다 나눔
+        const QList<QPolygonF> polys = in.simplified().toSubpathPolygons();
+        QList<double> xs;
+        for (int p = 0; p < polys.size(); ++p)
+            for (int k = 0; k < polys.at(p).size(); ++k)
+                xs << polys.at(p).at(k).x();
+        std::sort(xs.begin(), xs.end());
+        QList<double> cuts;
+        for (int k = 0; k < xs.size(); ++k)
+            if (cuts.isEmpty() || xs.at(k) - cuts.last() > 1e-9)
+                cuts << xs.at(k);
+        const QPainterPath disc = boreDisc(b, b.r);
+        for (int k = 0; k + 1 < cuts.size(); ++k) {
+            const double xa = cuts.at(k), xb = cuts.at(k + 1), xm = 0.5 * (xa + xb);
+            // 가운데 세로선이 판과 만나는 Y 구간
+            QList<double> ys;
+            for (int p = 0; p < polys.size(); ++p) {
+                const QPolygonF &g = polys.at(p);
+                for (int e = 0; e < g.size(); ++e) {
+                    const QPointF u = g.at(e), v = g.at((e + 1) % g.size());
+                    if ((u.x() > xm) == (v.x() > xm))
+                        continue;
+                    ys << u.y() + (xm - u.x()) * (v.y() - u.y()) / (v.x() - u.x());
+                }
+            }
+            std::sort(ys.begin(), ys.end());
+            QPainterPath sec;                           // (Y, Z) 단면
+            for (int y = 0; y + 1 < ys.size(); y += 2) {
+                if (ys.at(y + 1) - ys.at(y) < 1e-9)
+                    continue;
+                QPainterPath r;
+                r.addRect(QRectF(QPointF(ys.at(y), solid.x0), QPointF(ys.at(y + 1), solid.x1)));
+                sec = sec.isEmpty() ? r : sec.united(r);
+            }
+            if (sec.isEmpty())
+                continue;
+            sec = sec.subtracted(disc);
+            const QList<QPolygonF> rr = orientedRings(sec);
+            if (!rr.isEmpty())
+                out += prismAlongX(rr, xa, xb);
+        }
+    }
+    if (!changed)
+        return out;
+    // 띠 밖에 남은 판 = 원래처럼 Z 기둥
+    ExtrudeInfo r = solid;
+    r.rings = orientedRings(rest);
+    if (!r.rings.isEmpty()) {
+        const Model3DMeshPart mp = MechModel3D::extrudePart(r, QString());
+        for (int g = 0; g < mp.groups.size(); ++g)
+            out += mp.groups.at(g).tris;
+    }
+    return out;
+}
 } // namespace
 
 namespace {
@@ -1651,12 +2011,50 @@ struct Fillet3 {
     QVector3D e1, e2;   // 조각 사분면 방향 (안쪽 = 빈 곳, 바깥 = 재료)
     double r = 0.0, t0 = 0.0, t1 = 0.0;
     bool concave = false;
+    bool free = false;                 // 원호–직선 R (살 붙이기): 단면이 사분면 R 이 아님
+    QVector<QVector3D> sec;            // 조각 단면 고리 (모서리 방향 성분 없이 — B 와 같은 평면)
+    QVector3D cc, tA, tB;              // R 호 중심·두 접점 (B 와 같은 평면) — 연결 조각 단면을 같은 짜임으로 만들 때
 };
 
 bool fillet3Of(const ExtrudeInfo &ei, const QString &uuid, Fillet3 &f)
 {
-    if (!ei.edgeFillet || ei.filletPath || ei.filletR <= 1e-9)
-        return false;                                   // 둘레 R 은 곧은 모서리가 아님
+    if (!ei.edgeFillet || ei.filletPath || ei.filletR <= 1e-9 || ei.rings.isEmpty())
+        return false;                                   // 둘레 R 은 사분면 모서리가 아님 (연결 조각 없음)
+    if (ei.filletFree) {
+        // 원호–직선 R (살 붙이기, 2026-12-05): 꼭짓점 = 직선과 원이 만나던 각진 점 P, 조각 쪽 = P → R 호 중심 방향
+        //   (사용자 보고: 리브 위 하우징과 잇는 원호 R 이 리브의 둥근 세로 모서리 밖으로 삐져나와 Blender 에서 깨져 보였음
+        //    — 사분면 R 처럼 세로 R 접점에서 멈추고 연결 조각으로 돌려 잇는다)
+        if (ei.cut || ei.filletFront)
+            return false;
+        const double a = qDegreesToRadians(ei.angleDeg);
+        const QPointF n(std::cos(a), std::sin(a)), u(-n.y(), n.x());
+        const double ds = ei.filletS - ei.filletP.x(), dz = ei.filletZ - ei.filletP.y();
+        if (std::fabs(ds) < 1e-6 || std::fabs(dz) < 1e-6)
+            return false;
+        f.uuid = uuid;
+        f.host = ei.host;
+        f.r = ei.filletR;
+        f.t0 = ei.x0;
+        f.t1 = ei.x1;
+        f.concave = true;
+        f.free = true;
+        f.B = QVector3D(float(ei.a0.x() + u.x() * ei.filletP.x()), float(ei.a0.y() + u.y() * ei.filletP.x()),
+                        float(ei.filletP.y()));
+        f.d = QVector3D(float(n.x()), float(n.y()), 0.0f);
+        const float sgS = ds > 0.0 ? 1.0f : -1.0f, sgZ = dz > 0.0 ? 1.0f : -1.0f;
+        f.e1 = QVector3D(float(u.x()) * sgS, float(u.y()) * sgS, 0.0f);
+        f.e2 = QVector3D(0.0f, 0.0f, sgZ);
+        f.cc = QVector3D(float(ei.a0.x() + u.x() * ei.filletS), float(ei.a0.y() + u.y() * ei.filletS), float(ei.filletZ));
+        f.tA = QVector3D(float(ei.a0.x() + u.x() * ei.filletT1.x()), float(ei.a0.y() + u.y() * ei.filletT1.x()),
+                         float(ei.filletT1.y()));
+        f.tB = QVector3D(float(ei.a0.x() + u.x() * ei.filletT2.x()), float(ei.a0.y() + u.y() * ei.filletT2.x()),
+                         float(ei.filletT2.y()));
+        const QPolygonF &g = ei.rings.first();
+        for (int k = 0; k < g.size(); ++k)
+            f.sec << QVector3D(float(ei.a0.x() + u.x() * g.at(k).x()), float(ei.a0.y() + u.y() * g.at(k).x()),
+                               float(g.at(k).y()));
+        return true;
+    }
     f.uuid = uuid;
     f.host = ei.host;
     f.r = ei.filletR;
@@ -1676,6 +2074,22 @@ bool fillet3Of(const ExtrudeInfo &ei, const QString &uuid, Fillet3 &f)
         f.e1 = QVector3D(float(u.x() * ei.filletDs), float(u.y() * ei.filletDs), 0.0f);
         f.e2 = QVector3D(0.0f, 0.0f, float(ei.filletDz));
     }
+    // 사분면 R: 호 중심 = 꼭짓점 + (e1 + e2)·r, 접점 = 꼭짓점 + e1·r / e2·r
+    f.cc = f.B + (f.e1 + f.e2) * float(f.r);
+    f.tA = f.B + f.e1 * float(f.r);
+    f.tB = f.B + f.e2 * float(f.r);
+    // 단면 고리 (도면 (s, Z) → 3D, 모서리 방향 성분 없이)
+    const QPolygonF &g = ei.rings.first();
+    for (int k = 0; k < g.size(); ++k) {
+        if (ei.filletFront) {
+            f.sec << QVector3D(float(g.at(k).x()), float(g.at(k).y()), 0.0f);
+        } else {
+            const double a = qDegreesToRadians(ei.angleDeg);
+            const QPointF n(std::cos(a), std::sin(a)), u(-n.y(), n.x());
+            f.sec << QVector3D(float(ei.a0.x() + u.x() * g.at(k).x()), float(ei.a0.y() + u.y() * g.at(k).x()),
+                               float(g.at(k).y()));
+        }
+    }
     return true;
 }
 
@@ -1685,6 +2099,12 @@ struct FilletBlend {
     QVector3D A, up, r0, r1;
     double rv = 0.0, rc = 0.0;
     bool cut = false;   // true = 바깥 R(깎기) 테두리를 세로 R 둘레로 돌린 커터 (2026-12-02)
+    // 테두리 감김(cut)일 때 세로 R(V)·테두리 R(C) 기록 — 3D 보기 창(커터를 못 뺌)이 같은 판정으로 모양을 만들게
+    //   (2026-12-05, 사용자 요청: 도면마다 다르게 나오지 않게 — Blender 와 3D 보기가 같은 규칙)
+    QString vUuid, cUuid;
+    // 단면이 사분면 R 이 아닌 안쪽 R(원호–직선 R)이 낀 연결 조각: 0° 단면 prof0 → 90° 단면 prof1 로 바뀌며 돎
+    //   (ρ = 축에서 거리, h = up 방향 높이). 비어 있으면 rc 사분면 R 단면 (2026-12-05)
+    QPolygonF prof0, prof1;
 };
 
 // 바깥 R 세 개(서로 수직)가 만나는 꼭짓점: 정육면체 − 구 커터 (꼭짓점 P, 재료 쪽 방향 s = 각 축 ±1)
@@ -1767,6 +2187,15 @@ void filletCorners(MyGraphicsScene *scene, QHash<QString, QPair<double, double>>
                    QList<FilletBall> &balls)
 {
     QList<Fillet3> fs;
+    // 안쪽 R 연결 조각 후보 (같은 꼭짓점에서 만나는 두 안쪽 R 을 하나로 묶으려고 모아 둠)
+    struct BlendCand {
+        QString key;        // 세로 R + 높이
+        FilletBlend b;
+        QPolygonF prof;     // 이 안쪽 R 의 단면 (ρ, h) — h 는 이 R 꼭짓점 높이 기준
+        double hOff = 0.0;  // 이 R 꼭짓점 높이 (up 방향, V.B 기준) — 두 단면을 한 축 높이로 맞출 때
+        bool free = false;
+    };
+    QList<BlendCand> cands;
     const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
         if (it.value().type != QLatin1String("MechExtrude") || !it.value().props.value(QStringLiteral("EdgeFillet")).toBool())
@@ -1808,9 +2237,10 @@ void filletCorners(MyGraphicsScene *scene, QHash<QString, QPair<double, double>>
             }
             if (std::fabs(QVector3D::dotProduct(C.B - V.B, f)) > 1e-2 || std::fabs(QVector3D::dotProduct(C.d, g)) < 0.999)
                 continue;
-            // C 높이가 V 범위 안 (보통 V 아래 끝 = 받침 윗면)
+            // C 높이가 V 범위 안 (보통 V 아래 끝 = 받침 윗면). 원호–직선 R 은 꼭짓점이 곡면 위라 R 만큼 벗어날 수 있음
             const double h = QVector3D::dotProduct(C.B - V.B, V.d);
-            if (h < V.t0 - 0.2 || h > V.t1 + 0.2)
+            const double hTol = C.free ? C.r + 0.2 : 0.2;
+            if (h < V.t0 - hTol || h > V.t1 + hTol)
                 continue;
             // C 의 끝이 V 모서리에 닿나
             const double ts = QVector3D::dotProduct(V.B - C.B, C.d);
@@ -1834,6 +2264,86 @@ void filletCorners(MyGraphicsScene *scene, QHash<QString, QPair<double, double>>
             b.r1 = -g;
             b.rv = V.r;
             b.rc = C.r;
+            // C 의 단면 (ρ = 축에서 거리 = V.r + 면에서 바깥으로 거리, h = up 방향 높이)
+            BlendCand bc;
+            // 같은 세로 R 의 같은 끝(위/아래)에서 만나는 것끼리 (원호–직선 R 꼭짓점 높이는 조금 다름)
+            bc.key = V.uuid + (std::fabs(h - V.t1) < std::fabs(h - V.t0) ? QStringLiteral("|hi") : QStringLiteral("|lo"));
+            bc.hOff = QVector3D::dotProduct(C.B - V.B, up);
+            bc.b = b;
+            bc.free = C.free;
+            // 단면 짜임 (두 단면이 점마다 대응하게 같은 순서·같은 점 수):
+            //   재료 속 꼭짓점 → 면(ρ = V.r) 위 접점 → R 호 → 다른 면 접점 → 그 면 속으로 조금
+            {
+                const float ov = 0.05f;
+                const QVector3D nf = -f;
+                QPointF pc(QVector3D::dotProduct(C.cc - C.B, nf), QVector3D::dotProduct(C.cc - C.B, up));
+                QPointF pa(QVector3D::dotProduct(C.tA - C.B, nf), QVector3D::dotProduct(C.tA - C.B, up));
+                QPointF pb(QVector3D::dotProduct(C.tB - C.B, nf), QVector3D::dotProduct(C.tB - C.B, up));
+                if (std::fabs(pb.x()) < std::fabs(pa.x()))
+                    std::swap(pa, pb);                  // pa = 면(ρ 쪽 a = 0) 위 접점, pb = 다른 면 접점
+                double a0 = std::atan2(pa.y() - pc.y(), pa.x() - pc.x());
+                double a1 = std::atan2(pb.y() - pc.y(), pb.x() - pc.x());
+                double sw = a1 - a0;
+                while (sw > M_PI)
+                    sw -= 2.0 * M_PI;
+                while (sw <= -M_PI)
+                    sw += 2.0 * M_PI;
+                const double rr = QLineF(pc, pa).length();
+                QPolygonF pr;
+                pr << QPointF(-ov, -ov) << QPointF(-ov, pa.y());
+                const int m = 24;
+                for (int k = 0; k <= m; ++k) {
+                    const double t = a0 + sw * double(k) / m;
+                    pr << QPointF(pc.x() + rr * std::cos(t), pc.y() + rr * std::sin(t));
+                }
+                pr << QPointF(pb.x(), pb.y() - ov);
+                for (int k = 0; k < pr.size(); ++k)
+                    bc.prof << QPointF(V.r + pr.at(k).x(), pr.at(k).y());
+            }
+            cands << bc;
+        }
+    }
+    // 같은 세로 R 모서리에서 만나는 두 안쪽 R → 연결 조각 하나 (원호–직선 R 이 끼면 두 단면 사이를 바꿔 가며 돎)
+    //   사분면 R 끼리는 예전 그대로 (각자 조각 — 같은 모양이라 겹쳐도 같음)
+    {
+        QSet<int> used;
+        for (int i = 0; i < cands.size(); ++i) {
+            if (used.contains(i))
+                continue;
+            used.insert(i);
+            int j = -1;
+            for (int k = i + 1; k < cands.size() && j < 0; ++k)
+                if (!used.contains(k) && cands.at(k).key == cands.at(i).key)
+                    j = k;
+            const bool anyFree = cands.at(i).free || (j >= 0 && cands.at(j).free);
+            if (!anyFree) {
+                blends << cands.at(i).b;
+                if (j >= 0) {
+                    used.insert(j);
+                    blends << cands.at(j).b;
+                }
+                continue;
+            }
+            int bi = i, bj = j;
+            if (j >= 0) {
+                used.insert(j);
+                // 기준(0° 쪽) = 90° 방향(r1)이 상대의 0° 방향(r0)인 쪽
+                if ((cands.at(j).b.r0 - cands.at(i).b.r1).length() >= 1e-3) {
+                    bi = j;
+                    bj = i;
+                }
+            }
+            FilletBlend b = cands.at(bi).b;
+            b.prof0 = cands.at(bi).prof;
+            b.prof1 = b.prof0;
+            if (bj >= 0) {
+                // 상대 단면을 기준 축 높이로 옮김
+                const double dh = cands.at(bj).hOff - cands.at(bi).hOff;
+                QPolygonF p1 = cands.at(bj).prof;
+                for (int k = 0; k < p1.size(); ++k)
+                    p1[k].ry() += dh;
+                b.prof1 = p1;
+            }
             blends << b;
         }
     }
@@ -1923,6 +2433,8 @@ void filletCorners(MyGraphicsScene *scene, QHash<QString, QPair<double, double>>
                 b.rv = V.r;
                 b.rc = C.r;
                 b.cut = true;
+                b.vUuid = V.uuid;
+                b.cUuid = C.uuid;
                 blends << b;
             }
         }
@@ -2086,6 +2598,61 @@ QVector<QVector3D> ballTris(const FilletBall &b)
     return tris;
 }
 
+// 삼각형 하나를 넣되 법선이 want 쪽을 보게
+void putFacing(QVector<QVector3D> &out, const QVector3D &p, const QVector3D &q, const QVector3D &r, const QVector3D &want)
+{
+    const QVector3D n = QVector3D::crossProduct(q - p, r - p);
+    if (QVector3D::dotProduct(n, want) >= 0.0f)
+        out << p << q << r;
+    else
+        out << p << r << q;
+}
+
+// 3D 보기 창용 구 모서리 살 (2026-12-06, 사용자 보고: Blender 는 예쁜데 3D 보기는 바깥 R 세 개가 만나는 꼭짓점이
+//   둥글지 않고 각진 덩어리·날개처럼 튀어나왔음 — 3D 보기 창은 ballTris 커터를 빼지 못함)
+//   = 중심 C = P + R·s 에서 꼭짓점 쪽 1/8 구 입체 (곡면 + 세 축 평면의 1/4 원판). 격자는 ballTris 와 같음
+//   쓰는 곳: Z 구간 모양에서 꼭짓점 정육면체(R×R×R)를 뺀 뒤 이 살을 넣음 → Blender(정육면체 − 구 커터)와 같은 결과
+QVector<QVector3D> ballSolidTris(const FilletBall &b)
+{
+    const double R = b.r;
+    const QVector3D C = b.P + b.s * float(R);
+    const int N = 16;
+    const QVector3D ax[3] = {QVector3D(-b.s.x(), 0.0f, 0.0f), QVector3D(0.0f, -b.s.y(), 0.0f),
+                             QVector3D(0.0f, 0.0f, -b.s.z())};
+    QVector<QVector3D> pts;
+    QVector<int> index((N + 1) * (N + 1), -1);
+    for (int i = 0; i <= N; ++i)
+        for (int j = 0; j <= N - i; ++j) {
+            const double h = M_PI / (2.0 * N);
+            QVector3D w(float(std::sin(i * h)), float(std::sin(j * h)), float(std::sin((N - i - j) * h)));
+            w.normalize();
+            index[i * (N + 1) + j] = pts.size();
+            pts << C + (ax[0] * w.x() + ax[1] * w.y() + ax[2] * w.z()) * float(R);
+        }
+    QVector<QVector3D> tris;
+    // 곡면: 바깥 법선 = 중심 반대쪽
+    for (int i = 0; i < N; ++i)
+        for (int j = 0; j < N - i; ++j) {
+            const int p0 = index[i * (N + 1) + j], p1 = index[(i + 1) * (N + 1) + j], p2 = index[i * (N + 1) + j + 1];
+            putFacing(tris, pts[p0], pts[p1], pts[p2], (pts[p0] + pts[p1] + pts[p2]) / 3.0f - C);
+            if (j + 1 <= N - i - 1) {
+                const int p3 = index[(i + 1) * (N + 1) + j + 1];
+                putFacing(tris, pts[p1], pts[p2], pts[p3], (pts[p1] + pts[p2] + pts[p3]) / 3.0f - C);
+            }
+        }
+    // 평면 세 장: 중심 C 에서 경계 호로 부채꼴, 바깥 법선 = −그 축
+    QVector<QVector<int>> edges(3);
+    for (int t = 0; t <= N; ++t) {
+        edges[0] << index[0 * (N + 1) + t];          // i = 0 → ω.x = 0
+        edges[1] << index[t * (N + 1) + 0];          // j = 0 → ω.y = 0
+        edges[2] << index[(N - t) * (N + 1) + t];    // k = 0 → ω.z = 0
+    }
+    for (int e = 0; e < 3; ++e)
+        for (int t = 0; t < N; ++t)
+            putFacing(tris, C, pts[edges[e][t]], pts[edges[e][t + 1]], -ax[e]);
+    return tris;
+}
+
 // 둘레 R 커터: 경로(판 외곽 고리 순서, 반시계 = 바깥 법선이 오른쪽)를 따라 R 단면(바깥 o, 위 h)을 쓸어 만든 입체
 //   꼭짓점마다 앞뒤 변 법선의 이등분 방향으로 (1/cos 늘여) 단면을 놓아 이음매가 붙게. 열린 경로는 양 끝 뚜껑
 // 다각형 넓이 부호 (반시계 +)
@@ -2181,21 +2748,167 @@ QVector<QVector3D> pathSweepTris(const QList<QPointF> &pts, bool closed, double 
 }
 
 // 연결 조각 메시: 안쪽 R 단면 (ρ, h) 을 축 둘레로 r0 → r1 (90°) 돌림 + 양 끝 뚜껑
+// 단면 prof (ρ, h) 를 축 A 둘레로 r0 → r1 방향 90° 돌린 닫힌 입체 (h = up 방향)
+QVector<QVector3D> revolveQuarterTris(const QVector3D &A, const QVector3D &up, const QVector3D &r0, const QVector3D &r1,
+                                      const QPolygonF &prof);
+
+QVector<QVector3D> revolveMorphTris(const QVector3D &A, const QVector3D &up, const QVector3D &r0, const QVector3D &r1,
+                                    const QPolygonF &prof0, const QPolygonF &prof1);
+
 QVector<QVector3D> blendTris(const FilletBlend &b)
 {
-    QVector<QVector3D> tris;
+    if (!b.cut && !b.prof0.isEmpty() && !b.prof1.isEmpty())
+        return revolveMorphTris(b.A, b.up, b.r0, b.r1, b.prof0, b.prof1);
     // 살 붙이기: ρ 바깥·h 위 사분면 / 깎기(테두리 R 커터): 꼭짓점 (ρ = rv, h = 0) 에서 재료 쪽(ρ 안·h 아래) 사분면,
     //   바깥(빈 곳) 두 직선 변은 넉넉히 내밂
     const QPolygonF prof = b.cut ? PlateView::filletRing(b.rv, 0.0, -1, -1, b.rc, 0.05 + 0.25 * b.rc)
                                  : PlateView::filletRing(b.rv, 0.0, 1, 1, b.rc, 0.05);
+    return revolveQuarterTris(b.A, b.up, b.r0, b.r1, prof);
+}
+
+// 3D 보기 창용 둥근 모서리 윗단 (2026-12-05): 세로 R(rv) 로 둥글린 모서리의 윗면 테두리를 rc 로 둥글린 살
+//   단면 (ρ, h): ρ 0~rv, h −rc~0 에서 바깥 위 모서리를 rc 로 둥글림 → 축 둘레 90° (Blender 의 테두리 감김 커터를 뺀 결과와 같음)
+QVector<QVector3D> rimCornerTris(const FilletBlend &b)
+{
+    QPolygonF prof;
+    prof << QPointF(0.0, -b.rc) << QPointF(b.rv, -b.rc);
+    const int steps = 16;
+    for (int k = 0; k <= steps; ++k) {
+        const double t = (M_PI / 2.0) * double(k) / steps;
+        prof << QPointF(b.rv - b.rc + b.rc * std::cos(t), -b.rc + b.rc * std::sin(t));
+    }
+    prof << QPointF(0.0, 0.0);
+    return revolveQuarterTris(b.A, b.up, b.r0, b.r1, prof);
+}
+
+// 닫힌 고리를 둘레 길이로 n 점에 고르게 다시 찍음 — 시작 = start 에 가장 가까운 꼭짓점, 반시계
+QPolygonF resampleRing(QPolygonF g, int n, const QPointF &start)
+{
+    if (g.size() > 1 && QLineF(g.first(), g.last()).length() < 1e-9)
+        g.removeLast();
+    if (g.size() < 3)
+        return g;
+    double area = 0.0;
+    for (int i = 0; i < g.size(); ++i) {
+        const QPointF &a = g.at(i), &b = g.at((i + 1) % g.size());
+        area += a.x() * b.y() - b.x() * a.y();
+    }
+    if (area < 0.0)
+        std::reverse(g.begin(), g.end());
+    int s0 = 0;
+    for (int i = 1; i < g.size(); ++i)
+        if (QLineF(g.at(i), start).length() < QLineF(g.at(s0), start).length())
+            s0 = i;
+    QPolygonF r;
+    for (int i = 0; i < g.size(); ++i)
+        r << g.at((s0 + i) % g.size());
+    QVector<double> acc{0.0};
+    for (int i = 0; i < r.size(); ++i)
+        acc << acc.last() + QLineF(r.at(i), r.at((i + 1) % r.size())).length();
+    const double L = acc.last();
+    QPolygonF out;
+    int seg = 0;
+    for (int k = 0; k < n; ++k) {
+        const double t = L * double(k) / n;
+        while (seg + 1 < acc.size() - 1 && acc.at(seg + 1) < t)
+            ++seg;
+        const double l = acc.at(seg + 1) - acc.at(seg);
+        const double f = l > 1e-12 ? (t - acc.at(seg)) / l : 0.0;
+        out << r.at(seg) + (r.at((seg + 1) % r.size()) - r.at(seg)) * f;
+    }
+    return out;
+}
+
+// 단면 prof0(0°) → prof1(90°) 로 점마다 옮겨 가며 축 A 둘레로 돌린 닫힌 입체 (두 안쪽 R 의 단면이 다를 때)
+QVector<QVector3D> revolveMorphTris(const QVector3D &A, const QVector3D &up, const QVector3D &r0, const QVector3D &r1,
+                                    const QPolygonF &prof0, const QPolygonF &prof1)
+{
+    // 두 단면을 같은 점 수로, 시작점 = 각진 꼭짓점 쪽(ρ 가장 작고 h 가장 작은 곳)으로 맞춤
+    double rmin = 1e300, hmin = 1e300;
+    for (int i = 0; i < prof0.size(); ++i) {
+        rmin = std::min(rmin, prof0.at(i).x());
+        hmin = std::min(hmin, prof0.at(i).y());
+    }
+    // 같은 짜임(같은 점 수)이면 점마다 그대로 대응, 아니면 둘레 길이로 다시 찍음
+    const bool same = prof0.size() == prof1.size();
+    const int n = same ? int(prof0.size()) : 96;
+    QPolygonF p0 = same ? prof0 : resampleRing(prof0, n, QPointF(rmin, hmin));
+    QPolygonF p1 = same ? prof1 : resampleRing(prof1, n, QPointF(rmin, hmin));
+    // 끝 뚜껑 삼각형 나누기(earClip)는 반시계 고리를 받음 — 시계면 두 단면을 같이 뒤집어 대응은 그대로
+    //   (뒤집지 않으면 뚜껑이 빠진 열린 조각이 되어 Blender 합치기가 판 전체를 지웠음, 2026-12-05)
+    {
+        double area = 0.0;
+        for (int i = 0; i < p0.size(); ++i) {
+            const QPointF &a = p0.at(i), &b = p0.at((i + 1) % p0.size());
+            area += a.x() * b.y() - b.x() * a.y();
+        }
+        if (area < 0.0) {
+            std::reverse(p0.begin(), p0.end());
+            std::reverse(p1.begin(), p1.end());
+        }
+    }
+    if (p0.size() != n || p1.size() != n)
+        return revolveQuarterTris(A, up, r0, r1, prof0);
+    QVector<QVector3D> tris;
+    const int steps = std::max(8, MechModel3D::radialSteps() / 8);
+    QVector<QVector<QVector3D>> rings;
+    for (int k = 0; k <= steps; ++k) {
+        const double u = double(k) / steps;
+        const double th = (M_PI / 2.0) * u;
+        // 단면 바뀜은 매끈하게 (양 끝에서 기울기 0)
+        const double w = 0.5 - 0.5 * std::cos(M_PI * u);
+        const QVector3D rd = r0 * float(std::cos(th)) + r1 * float(std::sin(th));
+        QVector<QVector3D> row;
+        for (int i = 0; i < n; ++i) {
+            const QPointF q = p0.at(i) * (1.0 - w) + p1.at(i) * w;
+            row << A + rd * float(q.x()) + up * float(q.y());
+        }
+        rings << row;
+    }
+    for (int k = 0; k < steps; ++k)
+        for (int i = 0; i < n; ++i) {
+            const int j = (i + 1) % n;
+            tris << rings[k][i] << rings[k][j] << rings[k + 1][j];
+            tris << rings[k][i] << rings[k + 1][j] << rings[k + 1][i];
+        }
+    // 끝 뚜껑: 각 끝 단면을 따로 삼각형으로
+    const QPolygonF *ends[2] = {&p0, &p1};
+    for (int e = 0; e < 2; ++e) {
+        const QVector<QPointF> cap = earClip(*ends[e]);
+        const QVector<QVector3D> &row = rings[e == 0 ? 0 : steps];
+        for (int i = 0; i + 2 < cap.size(); i += 3) {
+            int idx[3] = {0, 0, 0};
+            for (int q = 0; q < 3; ++q)
+                for (int m = 0; m < n; ++m)
+                    if (QLineF(cap.at(i + q), ends[e]->at(m)).length() < 1e-9)
+                        idx[q] = m;
+            if (e == 0)
+                tris << row[idx[0]] << row[idx[2]] << row[idx[1]];
+            else
+                tris << row[idx[0]] << row[idx[1]] << row[idx[2]];
+        }
+    }
+    double vol = 0.0;
+    for (int i = 0; i + 2 < tris.size(); i += 3)
+        vol += QVector3D::dotProduct(tris.at(i), QVector3D::crossProduct(tris.at(i + 1), tris.at(i + 2)));
+    if (vol < 0.0)
+        for (int i = 0; i + 2 < tris.size(); i += 3)
+            std::swap(tris[i + 1], tris[i + 2]);
+    return tris;
+}
+
+QVector<QVector3D> revolveQuarterTris(const QVector3D &A, const QVector3D &up, const QVector3D &r0, const QVector3D &r1,
+                                      const QPolygonF &prof)
+{
+    QVector<QVector3D> tris;
     const int steps = std::max(8, MechModel3D::radialSteps() / 8);
     QVector<QVector<QVector3D>> rings;
     for (int k = 0; k <= steps; ++k) {
         const double th = (M_PI / 2.0) * double(k) / steps;
-        const QVector3D rd = b.r0 * float(std::cos(th)) + b.r1 * float(std::sin(th));
+        const QVector3D rd = r0 * float(std::cos(th)) + r1 * float(std::sin(th));
         QVector<QVector3D> row;
         for (int i = 0; i < prof.size(); ++i)
-            row << b.A + rd * float(prof.at(i).x()) + b.up * float(prof.at(i).y());
+            row << A + rd * float(prof.at(i).x()) + up * float(prof.at(i).y());
         rings << row;
     }
     const int n = prof.size();
@@ -2224,6 +2937,161 @@ QVector<QVector3D> blendTris(const FilletBlend &b)
         for (int i = 0; i + 2 < tris.size(); i += 3)
             std::swap(tris[i + 1], tris[i + 2]);
     return tris;
+}
+// ── 측면·평면 바깥 R 남는 살 기둥의 끝을 재료 윤곽에 맞춤 (2026-12-06, 사용자 보고: Blender 는 예쁜데 3D 보기는
+//    윗모서리 R 끝(정면 R10 둥근 모서리 자리)에 작은 혹이 튀어나왔음) ──
+//   예전: R 사각 가운데(s)에서 잰 w 구간 하나로 단면 전체를 세움 → 모서리가 둥글면 바깥쪽 s 에서는 재료보다 길어 튀어나옴.
+//   지금: 단면을 (s, Z) 격자 칸으로 나누고, 격자 노드마다 그 깊이의 재료 윤곽에서 w 구간을 재 끝을 쌍선형으로 맞춤
+//        (깊이도 나누는 까닭: 다른 바깥 R 과 만나는 꼭짓점에서는 그 R 의 윤곽이 깊이마다 달라짐)
+
+// 테두리 감김 자리(V = fi): 남는 살 기둥을 테두리 R 높이(rc)만큼 줄임
+void trimSpansForRimBlends(const ExtrudeInfo &fi, const QList<FilletBlend> &blends, QList<double> &spans)
+{
+    QPointF vn, vu;
+    sideFilletAxes(fi, vn, vu);
+    for (int q = 0; q < blends.size(); ++q) {
+        const FilletBlend &b = blends.at(q);
+        if (!b.cut || b.vUuid != fi.uuid)
+            continue;
+        const QPointF ad = QPointF(b.A.x(), b.A.y()) - fi.a0;
+        const double wb = ad.x() * vn.x() + ad.y() * vn.y();          // 테두리 높이 (w)
+        const bool top = b.up.x() * vn.x() + b.up.y() * vn.y() > 0.0; // 위 = w 큰 쪽
+        for (int k = 0; k + 1 < spans.size(); k += 2) {
+            if (top && std::fabs(spans.at(k + 1) - wb) < 0.2)
+                spans[k + 1] = wb - b.rc;
+            else if (!top && std::fabs(spans.at(k) - wb) < 0.2)
+                spans[k] = wb + b.rc;
+        }
+    }
+}
+
+// 가로 위치 s 의 w 구간들 중 [lo, hi] 와 가장 많이 겹치는 것 (없으면 false)
+bool matchSpan(const QList<double> &spans, double lo, double hi, double &outLo, double &outHi)
+{
+    double best = 0.0;
+    bool found = false;
+    for (int k = 0; k + 1 < spans.size(); k += 2) {
+        const double ov = std::min(hi, spans.at(k + 1)) - std::max(lo, spans.at(k));
+        if (ov > best) {
+            best = ov;
+            outLo = spans.at(k);
+            outHi = spans.at(k + 1);
+            found = true;
+        }
+    }
+    return found;
+}
+
+// 격자 칸 수 (s·Z 각각): R 1.25mm 마다 한 칸, 4~8
+int sideRestGridCount(const ExtrudeInfo &fi)
+{
+    return std::clamp(int(std::ceil(fi.filletR / 1.25)), 4, 8);
+}
+
+// 칸 [sa, sb] × [za, zb] 의 단면 rings (s, Z) 를 w 방향으로 세우되, 앞끝·뒤끝 w 는 칸 네 귀퉁이 값의 쌍선형 보간
+//   lo[0..3] / hi[0..3] = (sa,za) (sb,za) (sa,zb) (sb,zb). extrudePart 로 w = 0~1 기둥을 만든 뒤 꼭짓점의 w 만 옮김
+//   (이웃 칸과 경계 값이 같아 계단 없이 이어짐 — 둥근 윤곽을 꺾은 면으로 근사)
+Model3DMeshPart gridColumn(const ExtrudeInfo &fi, const QList<QPolygonF> &rings, double sa, double sb, double za,
+                           double zb, const double lo[4], const double hi[4], const QString &name)
+{
+    ExtrudeInfo s = fi;
+    s.rings = rings;
+    s.x0 = 0.0;
+    s.x1 = 1.0;
+    s.cut = false;
+    Model3DMeshPart ep = MechModel3D::extrudePart(s, name);
+    QPointF n, u;
+    sideFilletAxes(fi, n, u);
+    const double ds = sb - sa, dz = zb - za;
+    for (int g = 0; g < ep.groups.size(); ++g) {
+        QVector<QVector3D> &tris = ep.groups[g].tris;
+        for (int i = 0; i < tris.size(); ++i) {
+            const QPointF d = QPointF(tris.at(i).x(), tris.at(i).y()) - fi.a0;
+            const double w = d.x() * n.x() + d.y() * n.y();             // 0 또는 1
+            const double sv = d.x() * u.x() + d.y() * u.y();
+            const double ts = std::fabs(ds) > 1e-12 ? std::clamp((sv - sa) / ds, 0.0, 1.0) : 0.5;
+            const double tz = std::fabs(dz) > 1e-12 ? std::clamp((tris.at(i).z() - za) / dz, 0.0, 1.0) : 0.5;
+            const double *v = w < 0.5 ? lo : hi;
+            const double nw = (v[0] * (1.0 - ts) + v[1] * ts) * (1.0 - tz) + (v[2] * (1.0 - ts) + v[3] * ts) * tz;
+            const QPointF p = fi.a0 + u * sv + n * nw;
+            tris[i] = QVector3D(float(p.x()), float(p.y()), tris.at(i).z());
+        }
+    }
+    return ep;
+}
+
+// 남는 살 기둥들: 단면 rest (s, Z), 깊이 zNodes[q] 의 재료 mats[q] (도면 X, Y) — 마지막 항목 = 가운데 깊이.
+//   구간 끝이 s·Z 에 따라 안 변하면 기둥 하나씩 (예전과 같음), 변하면 (s, Z) 격자 칸마다 끝을 맞춘 기둥
+void sideRestColumns(const ExtrudeInfo &fi, const QPainterPath &rest, const QList<double> &zNodes,
+                     const QList<QPainterPath> &mats, const QList<FilletBlend> &blends, const QString &name,
+                     QList<Model3DMeshPart> &out)
+{
+    const QList<QPolygonF> rr = orientedRings(rest);
+    if (rr.isEmpty() || mats.size() != zNodes.size() || zNodes.size() < 3)
+        return;
+    const int nZ = zNodes.size() - 2;                  // Z 칸 수 (노드 nZ+1 개 + 가운데)
+    QList<double> mid;
+    sideFilletSpans(fi, mats.last(), mid);
+    trimSpansForRimBlends(fi, blends, mid);
+    if (mid.isEmpty())
+        return;
+    // s 경계: R 사각 s 범위를 nS 등분, 맨 바깥 경계는 판 면에 딱 붙어 재료가 안 잡힐 수 있어 살짝 안쪽에서 잼
+    const double s0 = std::min(fi.filletS, fi.filletS + fi.filletDs * fi.filletR);
+    const double s1 = std::max(fi.filletS, fi.filletS + fi.filletDs * fi.filletR);
+    const double z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+    const double z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+    const int nS = sideRestGridCount(fi);
+    const double eps = std::min(1e-2, (s1 - s0) * 1e-3);
+    QList<QList<double>> at;   // 노드 (q, k) → at[q * (nS + 1) + k] 의 구간
+    bool varies = false;
+    for (int q = 0; q <= nZ; ++q)
+        for (int k = 0; k <= nS; ++k) {
+            const double sv = std::clamp(s0 + (s1 - s0) * k / nS, s0 + eps, s1 - eps);
+            QList<double> sp;
+            sideFilletSpansAt(fi, mats.at(q), sv, sp);
+            trimSpansForRimBlends(fi, blends, sp);
+            if (sp.size() != mid.size())
+                varies = true;
+            for (int j = 0; j < sp.size() && !varies; ++j)
+                varies = std::fabs(sp.at(j) - mid.at(j)) > 1e-4;
+            at << sp;
+        }
+    for (int m = 0; m + 1 < mid.size(); m += 2) {
+        if (!varies) {
+            const double lo[4] = {mid.at(m), mid.at(m), mid.at(m), mid.at(m)};
+            const double hi[4] = {mid.at(m + 1), mid.at(m + 1), mid.at(m + 1), mid.at(m + 1)};
+            out << gridColumn(fi, rr, s0, s1, z0, z1, lo, hi, name);
+            continue;
+        }
+        // 노드마다 이 구간에 대응하는 끝 (못 찾으면 구간 없음 = 길이 0 으로 봄 → 그 쪽으로 갈수록 기둥이 줄어듦)
+        QList<double> los, his;
+        const double cm = 0.5 * (mid.at(m) + mid.at(m + 1));
+        for (int q = 0; q < at.size(); ++q) {
+            double lo = cm, hi = cm;
+            matchSpan(at.at(q), mid.at(m), mid.at(m + 1), lo, hi);
+            los << lo;
+            his << hi;
+        }
+        for (int q = 0; q < nZ; ++q)
+            for (int k = 0; k < nS; ++k) {
+                const double sa = s0 + (s1 - s0) * k / nS, sb = s0 + (s1 - s0) * (k + 1) / nS;
+                const double za = z0 + (z1 - z0) * q / nZ, zb = z0 + (z1 - z0) * (q + 1) / nZ;
+                const int i00 = q * (nS + 1) + k, i10 = i00 + 1, i01 = i00 + nS + 1, i11 = i01 + 1;
+                const double lo[4] = {los.at(i00), los.at(i10), los.at(i01), los.at(i11)};
+                const double hi[4] = {his.at(i00), his.at(i10), his.at(i01), his.at(i11)};
+                bool any = false;
+                for (int c = 0; c < 4 && !any; ++c)
+                    any = hi[c] - lo[c] > 1e-6;
+                if (!any)
+                    continue;
+                QPainterPath cell;
+                cell.addRect(QRectF(QPointF(sa, za), QPointF(sb, zb)));
+                const QList<QPolygonF> cr = orientedRings(rest.intersected(cell));
+                if (cr.isEmpty())
+                    continue;
+                out << gridColumn(fi, cr, sa, sb, za, zb, lo, hi, name);
+            }
+    }
 }
 } // namespace
 
@@ -2356,10 +3224,16 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             appendRevolve(model, scene, it.key(), it.value(), nameCount);
             for (int m = firstMesh; m < model.meshes.size(); ++m)
                 model.meshes[m].partId = it.key();
+            // 단면(해칭) 원기둥은 사각판 [정면 단면으로 보기] 처럼 축선(Z 0) 앞쪽 반을 잘라 낸다 (2026-12-05)
+            //   축선 위 꼭짓점(Z 0)을 피해 아주 조금 앞(1e-3)에서 자르고, 뚜껑을 붙여 닫힌 입체로
+            //   배치가 있는 원본은 아래에서 배치본마다 자름 (원본 메시는 배치본으로 옮겨 가므로)
+            if (CylinderPart::isCylinder(scene, it.key()) && CylinderPart::paramsOf(scene, it.key()).section &&
+                !PartPlacement::hasPlacements(scene, it.key()))
+                clipPartsAboveZ(model.meshes, firstMesh, 0.0, true, 1e-4);
             // 배치가 있는 단면 회전체(커버 등, 조립 3단계): 원본 메시를 빼서 배치본마다 옮겨 넣는다
             PlacedSource src;
             if (model.meshes.size() > firstMesh && PartPlacement::hasPlacements(scene, it.key()) &&
-                PartPlacement::sourceFrame(scene, it.key(), src.origin, src.length)) {
+                PartPlacement::sourceFrame(scene, it.key(), src.origin, src.length, nullptr, true)) {
                 src.parts = model.meshes.mid(firstMesh);
                 QString nm = it.value().name;
                 const int n = nameCount.value(nm);
@@ -2395,6 +3269,11 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
                                    ? QStringLiteral("MechShaft")
                                    : reg->symbolInfo(src).type,
                                at, s.length);
+            // 단면(해칭) 원기둥 배치본: 판 하우징 밖이어도 그 배치 축선 높이에서 앞쪽 반을 잘라 냄 (2026-12-05)
+            double zcSec = 0.0;
+            if (CylinderPart::isCylinder(scene, src) && CylinderPart::paramsOf(scene, src).section &&
+                !placedSectionZ(scene, at, s.length, zcSec))
+                clipPartsAboveZ(pp, 0, PartPlacement::placementZ(scene, ids.at(p)), true, 1e-4);
             model.meshes << pp;
         }
     }
@@ -2410,6 +3289,7 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
     QHash<QString, Model3DMeshGroup> cutMarks;     // 호스트별 파낸 입구 표시 (3D 보기 창은 커터를 빼지 않음)
     // 화면용: 부품 합치기 빼기(Cutter)가 있는 묶음 A — 아래 루프에서는 건너뛰고 끝에서 Z 구간별 모양으로 만든다
     QSet<QString> slicedGroups;
+    QHash<QString, QList<PlacedBore>> boreCache;   // 판 묶음 A → 합친 회전체 구멍 토막 (화면용 판 나누기)
     if (forView) {
         for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
             if (it.value().type != QLatin1String("MechExtrude"))
@@ -2420,7 +3300,9 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
                 slicedGroups.insert(bi.boolTarget);
             // 정면도(단면 외형)에서 넣은 모서리 R 도 묶음 모양에 계산 — 3D 보기 창은 커터를 빼지 않아
             //   Blender 에만 R 이 보였음 (2026-12-01)
-            if (it.value().props.value(QStringLiteral("FilletFront")).toBool()) {
+            //   측면·평면·단면 평면에서 넣은 바깥 R(깎기)도 같은 이유로 묶음 모양에 계산 (2026-12-05, 사용자 보고:
+            //   단면 평면에서 넣은 받침판 모서리 R13 이 3D 보기에 안 보였음)
+            if (it.value().props.value(QStringLiteral("FilletFront")).toBool() || isSideCutFillet(it.value().props)) {
                 QString host = it.value().props.value(QStringLiteral("Host")).toString();
                 const QString into = reg->hasSymbol(host)
                                          ? reg->symbolInfo(host).props.value(QStringLiteral("BoolInto")).toString()
@@ -2495,7 +3377,17 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             //   커터가 되어 Blender 빼기가 하우징 전체를 지웠음 (R 조각만 남음, 2026-12-01)
             if (ei.plateBoss && !ei.edgeFillet)
                 openCutterAtOuterFaces(scene, ei, c);
-            Model3DMeshPart cp = extrudePart(c, hostName + QStringLiteral("_파내기") + QString::number(++cutCount[hostName]));
+            // 바깥 모서리 R 커터: 바깥(빈 곳) 두 변을 0.3 내밂 (합친 판 겹침 0.1 보다 넉넉히, 이웃 재료는 안 닿게 작게)
+            //   (2026-12-05, 사용자 보고: Blender 모서리에 작은 홈 — 합친 받침판은 윗면이 위 리브와 겹치게 0.1 올라가
+            //    있어, 0.05 만 내민 곧은 커터는 0.05 두께 턱을 남기고 0.8 내민 감김 커터와 만나는 곳에 단차가 생겼음)
+            if (ei.edgeFillet && !ei.filletPath && !ei.filletFree && ei.filletR > 1e-9)
+                c.rings = QList<QPolygonF>{PlateView::filletRing(ei.filletS, ei.filletZ, ei.filletDs, ei.filletDz,
+                                                                 ei.filletR, 0.3)};
+            // 측면·평면에서 넣은 바깥 모서리 R(깎기)은 "<호스트>_R깎기N" — Blender 에서 판들을 합친 뒤, 합친 회전체(하우징)를
+            //   더하기 전에 뺀다. 판 모서리를 둥글게 하는 커터가 그 모서리 끝에 붙은 하우징까지 파지 않게 (3D 보기와 같은 결과)
+            const bool plateEdgeR = ei.edgeFillet && !ei.filletFront && !ei.filletPath && !ei.filletFree;
+            Model3DMeshPart cp = extrudePart(c, hostName + (plateEdgeR ? QStringLiteral("_R깎기") : QStringLiteral("_파내기")) +
+                                                    QString::number(++cutCount[hostName]));
             cp.type = QStringLiteral("Cutter");
             cp.cutterFor = hostName;
             cp.partId = ei.host;
@@ -2651,6 +3543,21 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             }
         }
         Model3DMeshPart ep = extrudePart(solid, pname);
+        // 화면용: 합친 회전체의 구멍을 지나는 판(A·합친 판 B)은 구멍 자리를 비운 모양으로 (2026-12-04)
+        if (forView && ei.standalone && !ei.cut && !ei.plateBoss && !ei.plateFront && !ei.edgeFillet &&
+            !ep.groups.isEmpty()) {
+            const QString grp = (ei.boolRole == ExtrudeInfo::BoolMerged && reg->hasSymbol(ei.boolTarget)) ? ei.boolTarget
+                                                                                                           : it.key();
+            if (!boreCache.contains(grp))
+                boreCache.insert(grp, PartPlacement::boresOf(scene, grp));
+            const QList<PlacedBore> bores = boreCache.value(grp);
+            if (!bores.isEmpty()) {
+                bool changed = false;
+                const QVector<QVector3D> tris = prismMinusBores(solid, bores, changed);
+                if (changed)
+                    ep.groups[0].tris = tris;
+            }
+        }
         ep.partId = (ei.merge && reg->hasSymbol(ei.host)) ? ei.host : it.key();   // 합침은 호스트를 따라감
         QList<Model3DMeshPart> cutters;
         if (ei.standalone) {
@@ -2680,7 +3587,7 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
     for (QHash<QString, Model3DMeshGroup>::const_iterator mk = cutMarks.constBegin(); mk != cutMarks.constEnd(); ++mk)
         for (int m = 0; m < model.meshes.size(); ++m)
             if (model.meshes.at(m).partId == mk.key() && model.meshes.at(m).cutterFor.isEmpty() &&
-                !model.meshes.at(m).name.contains(QStringLiteral("_합침")) &&
+                !model.meshes.at(m).name.contains(QStringLiteral("합침")) &&     // _합침·_회전합침
                 !model.meshes.at(m).name.contains(QStringLiteral("_덧붙임"))) {
                 model.meshes[m].groups << mk.value();
                 break;
@@ -2694,6 +3601,11 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             QPainterPath path;
             double z0, z1;
             bool cutter;
+            bool sideCut = false;   // 측면·평면 바깥 R 자리(r×r 사각)를 빼는 조각 — 남는 살 찾기에서는 빼고 봄
+            // 정면도에서 넣은 안쪽 모서리 R(붙이는 조각) — 빼기 판을 모두 뺀 뒤에 붙인다 (2026-12-05, 투상8.cdb:
+            //   파내기로 생긴 안쪽 모서리의 R 조각이 그 파내기 판 속에 있어 먼저 붙이면 다시 깎여 없어졌음)
+            bool filletAdd = false;
+            bool ball = false;      // 구 모서리 꼭짓점 정육면체 (1/8 구 살을 따로 넣음) — 모서리 R 기둥 윤곽에서도 뺌
         };
         QList<Slab> slabs;
         slabs << Slab{ExtrudeFeature::ringsPath(ea.rings), ea.x0, ea.x1, false};
@@ -2719,7 +3631,9 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             ExtrudeInfo fi;
             if (!ExtrudeFeature::resolve(scene, it.key(), fi) || fi.rings.isEmpty())
                 continue;
-            slabs << Slab{ExtrudeFeature::ringsPath(fi.rings), fi.x0, fi.x1, fi.cut};
+            Slab fs{ExtrudeFeature::ringsPath(fi.rings), fi.x0, fi.x1, fi.cut};
+            fs.filletAdd = !fi.cut;
+            slabs << fs;
         }
         // 이 판을 지나가는 판 부품 배치 = 빼기
         {
@@ -2735,6 +3649,173 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             if (BoolMenu::frontSectionDepth(scene, *g, zMid))
                 zTop = zMid;
         }
+        // 측면·평면·단면 평면에서 넣은 바깥 R(깎기) — 모서리가 Z 방향이 아니라 Z 구간 모양으로는 둥글게 못 깎음
+        //   (2026-12-05). R 이 들어가는 r×r 사각(재료 속)을 Z 구간 재료에서 빼고(아래 Z 구간 계산),
+        //   남는 살(사각 − R 조각)은 모서리 방향 기둥으로 따로 세운다. 기둥 길이는 그 자리에 재료가 있는 구간만
+        QList<ExtrudeInfo> sideCuts;
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude") || !isSideCutFillet(it.value().props))
+                continue;
+            const QString host = it.value().props.value(QStringLiteral("Host")).toString();
+            if (host != *g && !(reg->hasSymbol(host) &&
+                                reg->symbolInfo(host).props.value(QStringLiteral("BoolInto")).toString() == *g))
+                continue;
+            ExtrudeInfo fi;
+            if (!ExtrudeFeature::resolve(scene, it.key(), fi) || fi.rings.isEmpty() || !fi.cut || fi.filletR <= 1e-9)
+                continue;
+            Slab sb{sideFilletFootprint(fi), 0.0, 0.0, true};
+            sideFilletZRange(fi, sb.z0, sb.z1);
+            sb.sideCut = true;
+            slabs << sb;
+            sideCuts << fi;
+        }
+        // 바깥 R 세 개가 만나는 꼭짓점(구 모서리, filletCorners 의 FilletBall — Blender 는 정육면체 − 1/8 구 커터로 뺌)
+        //   (2026-12-06) Z 구간 모양에서 꼭짓점 정육면체(R×R×R)를 빼고 1/8 구 살을 따로 넣음.
+        //   예전엔 이 정육면체가 그대로 남아(모서리 R 기둥은 기록 범위 x0~x1 까지만) 꼭짓점이 각진 날개처럼 튀어나왔음
+        for (int i = 0; i < filletBalls.size(); ++i) {
+            const FilletBall &b = filletBalls.at(i);
+            if (!reg->hasSymbol(b.host))
+                continue;
+            QString grp = b.host;
+            const QString into = reg->symbolInfo(grp).props.value(QStringLiteral("BoolInto")).toString();
+            if (!into.isEmpty() && reg->hasSymbol(into))
+                grp = into;
+            if (grp != *g)
+                continue;
+            const QVector3D Q = b.P + b.s * float(b.r);   // 정육면체 맞은편 꼭짓점 (= 구 중심)
+            const QVector3D Po = b.P - b.s * 0.05f;      // 바깥 면 쪽은 조금 내밂 (기록 위치 오차로 얇은 판이 남지 않게)
+            QPainterPath cube;
+            cube.addRect(QRectF(QPointF(Po.x(), Po.y()), QPointF(Q.x(), Q.y())).normalized());
+            Slab cs{cube, std::min(b.P.z(), Q.z()), std::max(b.P.z(), Q.z()), true};
+            cs.sideCut = true;                  // 모서리 R 기둥 윤곽에서는 아래에서 따로 뺌
+            cs.ball = true;
+            slabs << cs;
+            if (std::min(b.P.z(), Q.z()) > zTop - 1e-4)
+                continue;                       // 정면 단면: 절단면 앞 꼭짓점은 살도 없음
+            QVector<QVector3D> tris = ballSolidTris(b);
+            bool front = false;
+            for (int k = 0; k < tris.size() && !front; ++k)
+                front = tris.at(k).z() > zTop + 1e-4;
+            if (front)
+                continue;
+            Model3DMeshPart bp;
+            bp.name = reg->symbolInfo(*g).name;
+            bp.type = QStringLiteral("MechExtrude");
+            bp.partId = *g;
+            Model3DMeshGroup mg;
+            mg.material = QStringLiteral("Steel");
+            mg.tris = tris;
+            bp.groups << mg;
+            model.meshes << bp;
+        }
+        for (int i = 0; i < sideCuts.size(); ++i) {
+            const ExtrudeInfo &fi = sideCuts.at(i);
+            // 남는 살을 세울 구간: 모서리 방향으로 재료(합친 판 − 빼기 판)가 있는 곳
+            //   R 사각 Z 범위를 여러 깊이(zq)로 나눠 깊이마다 재료 윤곽을 잼 (2026-12-06: 예전엔 가운데 깊이 하나만 봐서
+            //   다른 바깥 R 과 만나는 모서리에서 기둥이 그 R 의 깊이별 윤곽보다 길게 남아 혹처럼 튀어나왔음)
+            double zc0 = 0.0, zc1 = 0.0;
+            sideFilletZRange(fi, zc0, zc1);
+            const double zm = 0.5 * (zc0 + zc1);
+            const int nZ = sideRestGridCount(fi);
+            const double zEps = std::min(1e-2, (zc1 - zc0) * 1e-3);
+            QList<double> zNodes;   // 마지막 = 가운데 깊이 (구간 대응 기준)
+            for (int q = 0; q <= nZ; ++q)
+                zNodes << std::clamp(zc0 + (zc1 - zc0) * q / nZ, zc0 + zEps, zc1 - zEps);
+            zNodes << zm;
+            QList<QPainterPath> mats;
+            for (int zi = 0; zi < zNodes.size(); ++zi) {
+                const double zq = zNodes.at(zi);
+                QPainterPath mat;
+                for (int k = 0; k < slabs.size(); ++k)
+                    if (!slabs.at(k).cutter && !slabs.at(k).filletAdd && slabs.at(k).z0 < zq && slabs.at(k).z1 > zq)
+                        mat = mat.isEmpty() ? slabs.at(k).path : mat.united(slabs.at(k).path);
+                for (int k = 0; k < slabs.size(); ++k)
+                    if (slabs.at(k).cutter && !slabs.at(k).sideCut && slabs.at(k).z0 < zq && slabs.at(k).z1 > zq)
+                        mat = mat.subtracted(slabs.at(k).path);
+                for (int k = 0; k < slabs.size() && !mat.isEmpty(); ++k)   // 안쪽 R 은 빼기 뒤에
+                    if (slabs.at(k).filletAdd && slabs.at(k).z0 < zq && slabs.at(k).z1 > zq)
+                        mat = mat.united(slabs.at(k).path);
+                const QPainterPath base = mat;   // 다른 바깥 R 을 빼기 전 윤곽 (그 R 의 남는 살도 이 안에서만)
+                // 다른 바깥 R(예: 단면 평면 R13 둥근 모서리)이 이 깊이에서 깎은 자리는 실제로 남는 살만 재료로
+                //   (R 사각 전체를 재료로 보면 막대가 둥근 모서리 밖까지 뻗어 튀어나옴)
+                for (int j = 0; j < sideCuts.size(); ++j) {
+                    if (j == i)
+                        continue;
+                    double oz0 = 0.0, oz1 = 0.0;
+                    sideFilletZRange(sideCuts.at(j), oz0, oz1);
+                    if (!(oz0 < zq && oz1 > zq))
+                        continue;
+                    mat = mat.subtracted(sideFilletFootprint(sideCuts.at(j)));
+                    // 테두리 감김 짝(V = 이 R, C = fi)이면 모서리 자리는 아래 감김 살이 채우므로 접점에서 멈춤
+                    //   감김은 모서리마다 한 번만 기록되고(그 모서리에서 만나는 두 테두리 R 중 먼저 찾은 것), 기록 순서는
+                    //   uuid 순이라 모서리마다 다름 → 기록된 C 가 아니라 "fi 의 꼭짓점 선이 감김 높이(A)를 지나는가"로 판정
+                    //   (2026-12-05, 사용자 보고: 3D 보기에서 왼쪽 모서리는 괜찮은데 오른쪽이 이상했음)
+                    bool rimPair = false;
+                    {
+                        QPointF cn, cu;
+                        sideFilletAxes(fi, cn, cu);
+                        for (int q = 0; q < filletBlends.size() && !rimPair; ++q) {
+                            const FilletBlend &b = filletBlends.at(q);
+                            if (!b.cut || b.vUuid != sideCuts.at(j).uuid)
+                                continue;
+                            const QPointF ad = QPointF(b.A.x(), b.A.y()) - fi.a0;
+                            rimPair = std::fabs(ad.x() * cu.x() + ad.y() * cu.y() - fi.filletS) < 0.2;
+                        }
+                    }
+                    if (rimPair)
+                        continue;
+                    // 남는 살은 윤곽(base) 안에서만 — 그 R 의 기록 범위(x0~x1)가 정면 R 로 둥글린 모서리까지 걸치면
+                    //   사각 그대로 붙여 둥근 모서리가 다시 각졌음 (2026-12-06)
+                    const QPainterPath keep = sideFilletRestAt(sideCuts.at(j), zq).intersected(base);
+                    if (!keep.isEmpty())
+                        mat = mat.united(keep);
+                }
+                // 구 모서리 정육면체는 1/8 구 살이 채우므로 기둥은 그 앞에서 멈춤 (2026-12-06)
+                for (int k = 0; k < slabs.size(); ++k)
+                    if (slabs.at(k).ball && slabs.at(k).z0 < zq && slabs.at(k).z1 > zq)
+                        mat = mat.subtracted(slabs.at(k).path);
+                mats << mat;
+            }
+            // 이 R 이 세로 R(V)이고 윗면 테두리 R 이 감겨 도는 곳(filletCorners 의 테두리 감김 — Blender 커터와 같은 판정):
+            //   남는 살 기둥은 테두리 R 높이(rc)만큼 줄이고, 그 자리에 테두리를 둥글린 살을 축 둘레로 돌려 세움
+            {
+                for (int q = 0; q < filletBlends.size(); ++q) {
+                    const FilletBlend &b = filletBlends.at(q);
+                    if (!b.cut || b.vUuid != fi.uuid)
+                        continue;
+                    // 기둥 줄이기(rc)는 sideRestColumns → trimSpansForRimBlends 에서
+                    const QVector<QVector3D> tris = rimCornerTris(b);
+                    bool front = false;
+                    for (int k = 0; k < tris.size() && !front; ++k)
+                        front = tris.at(k).z() > zTop + 1e-4;
+                    if (front || tris.isEmpty())
+                        continue;                       // 정면 단면: 절단면 앞 모서리는 뺌
+                    Model3DMeshPart cp;
+                    cp.name = reg->symbolInfo(*g).name;
+                    cp.type = QStringLiteral("MechExtrude");
+                    cp.partId = *g;
+                    Model3DMeshGroup mg;
+                    mg.material = QStringLiteral("Steel");
+                    mg.tris = tris;
+                    cp.groups << mg;
+                    model.meshes << cp;
+                }
+            }
+            // 남는 살 단면 (s, Z) = r×r 사각 − R 조각, 정면 단면이면 절단면 앞쪽은 잘라 냄
+            QPainterPath rest = sideFilletBox(fi).subtracted(ExtrudeFeature::ringsPath(fi.rings));
+            if (zTop < 1e299) {
+                QPainterPath keep;
+                keep.addRect(QRectF(-1e7, -1e7, 2e7, zTop + 1e7));   // 고리 좌표 y = Z ≤ zTop
+                rest = rest.intersected(keep);
+            }
+            // 기둥 끝은 (s, Z) 격자마다 재료 윤곽에 맞춤 (2026-12-06)
+            QList<Model3DMeshPart> cols;
+            sideRestColumns(fi, rest, zNodes, mats, filletBlends, reg->symbolInfo(*g).name, cols);
+            for (int k = 0; k < cols.size(); ++k) {
+                cols[k].partId = *g;
+                model.meshes << cols.at(k);
+            }
+        }
         QList<double> zs;
         for (int i = 0; i < slabs.size(); ++i)
             zs << std::min(slabs.at(i).z0, zTop) << std::min(slabs.at(i).z1, zTop);
@@ -2747,13 +3828,17 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             const double zm = 0.5 * (za + zb);
             QPainterPath mat;
             for (int i = 0; i < slabs.size(); ++i)
-                if (!slabs.at(i).cutter && slabs.at(i).z0 < zm && slabs.at(i).z1 > zm)
+                if (!slabs.at(i).cutter && !slabs.at(i).filletAdd && slabs.at(i).z0 < zm && slabs.at(i).z1 > zm)
                     mat = mat.isEmpty() ? slabs.at(i).path : mat.united(slabs.at(i).path);
             if (mat.isEmpty())
                 continue;
             for (int i = 0; i < slabs.size(); ++i)
                 if (slabs.at(i).cutter && slabs.at(i).z0 < zm && slabs.at(i).z1 > zm)
                     mat = mat.subtracted(slabs.at(i).path);
+            // 안쪽 모서리 R 조각은 빼기를 모두 뺀 뒤에 붙임 (파내기로 생긴 안쪽 모서리도 둥글게)
+            for (int i = 0; i < slabs.size(); ++i)
+                if (slabs.at(i).filletAdd && slabs.at(i).z0 < zm && slabs.at(i).z1 > zm)
+                    mat = mat.united(slabs.at(i).path);
             ExtrudeInfo s = ea;
             s.rings = orientedRings(mat);
             if (s.rings.isEmpty())
@@ -2761,8 +3846,41 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             s.x0 = za;
             s.x1 = zb;
             Model3DMeshPart ep = extrudePart(s, pname);
+            // 합친 회전체의 구멍 자리를 비움 (2026-12-04)
+            if (!boreCache.contains(*g))
+                boreCache.insert(*g, PartPlacement::boresOf(scene, *g));
+            if (!boreCache.value(*g).isEmpty() && !ep.groups.isEmpty()) {
+                bool changed = false;
+                const QVector<QVector3D> tris = prismMinusBores(s, boreCache.value(*g), changed);
+                if (changed)
+                    ep.groups[0].tris = tris;
+            }
             ep.partId = *g;
             model.meshes << ep;
+        }
+        // 구멍 입구 표시 (2026-12-05, 사용자 보고: 단면 평면에 놓은 구멍이 3D 보기에 안 보였음)
+        //   Z 구간 모양으로 만든 묶음은 위 본 루프에서 건너뛰어 plateHoleCutters 의 입구 원판이 빠졌었다
+        //   → 묶음 A 와 A 에 합친 판마다 입구 원판(Keyway 재질)만 따로 붙임 (보기 창은 커터를 빼지 않음)
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude"))
+                continue;
+            ExtrudeInfo mi;
+            if (!ExtrudeFeature::resolve(scene, it.key(), mi) || !mi.standalone || mi.cut || mi.rings.isEmpty())
+                continue;
+            const bool member = mi.boolRole == ExtrudeInfo::BoolMerged || mi.boolRole == ExtrudeInfo::BoolConsumed;
+            if (it.key() != *g && !(member && mi.boolTarget == *g))
+                continue;
+            Model3DMeshGroup mark;
+            mark.material = QStringLiteral("Keyway");
+            plateHoleCutters(scene, it.key(), mi, pname, mark);   // 커터는 쓰지 않음 (화면용)
+            if (mark.tris.isEmpty())
+                continue;
+            Model3DMeshPart mp;
+            mp.name = pname;
+            mp.type = QStringLiteral("MechExtrude");
+            mp.partId = *g;
+            mp.groups << mark;
+            model.meshes << mp;
         }
     }
     // 바깥 R 세 개 꼭짓점: 정육면체 − 1/8 구 커터 (세 원기둥이 겹친 각진 꼭짓점 → 구 모서리)
@@ -2912,6 +4030,33 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             }
         }
     }
+    // Blender: 합친 회전체의 구멍 토막마다 원통 커터 → 합친 판 묶음 A 에서 뺌 (2026-12-04)
+    //   (화면용은 위에서 판 메시를 직접 나눔 — 3D 보기 창은 커터를 빼지 않음)
+    if (!forView) {
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude") ||
+                !it.value().props.value(QStringLiteral("Standalone")).toBool() ||
+                !it.value().props.value(QStringLiteral("BoolInto")).toString().isEmpty())
+                continue;                               // 묶음 A 만 (합친 판 B 는 A 를 따라감)
+            const QList<PlacedBore> bores = PartPlacement::boresOf(scene, it.key());
+            if (bores.isEmpty())
+                continue;
+            const QString aName = it.value().name;
+            for (int b = 0; b < bores.size(); ++b) {
+                Model3DMeshPart cp;
+                cp.name = aName + QStringLiteral("_파내기") + QString::number(++cutCount[aName]);
+                cp.type = QStringLiteral("Cutter");
+                cp.cutterFor = aName;
+                cp.partId = it.key();
+                Model3DMeshGroup g;
+                g.material = QStringLiteral("Cutter");
+                g.tris = boreCutterTris(bores.at(b));
+                cp.groups << g;
+                if (!g.tris.isEmpty())
+                    cutParts << cp;
+            }
+        }
+    }
     model.meshes << cutParts;
     placePrismParts(scene, model, forView, mergedNames);   // 판형 부품 배치본 (원본 판 묶음은 빠짐)
     model.standUp = standUp(scene);
@@ -2931,7 +4076,7 @@ QList<MechModel3D::PartEntry> MechModel3D::partList(const Model3D &model)
             const Model3DMeshPart &p = model.meshes.at(i);
             if (p.partId.isEmpty() || seen.contains(p.partId))
                 continue;
-            const bool tool = !p.cutterFor.isEmpty() || p.name.contains(QStringLiteral("_합침")) ||
+            const bool tool = !p.cutterFor.isEmpty() || p.name.contains(QStringLiteral("합침")) ||   // _합침·_회전합침
                               p.name.contains(QStringLiteral("_덧붙임"));
             if (pass == 0 && tool)
                 continue;
@@ -3132,6 +4277,13 @@ bool MechModel3D::revolveSection(MyGraphicsScene *scene, const QString &uuid, QL
         const double ang = qDegreesToRadians(angleDeg);
         loops = RevolveProfile::sectionLoops(paths, origin, origin + QPointF(std::cos(ang), std::sin(ang)) * 100.0,
                                              pr.value(QStringLiteral("Side")).toInt());
+        // 원기둥(cyl3d) 은 선에서 찾지 않고 값(Ø·L·C)에서 바로 단면 고리를 만든다 (2026-12-05)
+        //   — 단면 원기둥 하우징에 축을 배치했으면 그 구멍(틈새·H7)을 뺀 고리가 된다 (판 하우징과 같은 결과)
+        if (CylinderPart::isCylinder(scene, uuid)) {
+            QList<RevolveLoop> cl;
+            if (CylinderPart::sectionLoops(scene, uuid, origin, cl))
+                loops = cl;
+        }
         return !loops.isEmpty();
     }
 

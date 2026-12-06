@@ -1,3 +1,4 @@
+#include "holesymlink.h"
 #include "holecallouttool.h"
 #include "holeitem.h"
 #include "holecalloutformatter.h"
@@ -202,6 +203,19 @@ void HoleCalloutTool::finalizeLeader() {
 
     IAppContext *ctx = getContext();
 
+    // 대칭 짝 구멍도 같은 콜아웃에 세어 넣음 (한쪽만 골라도 "2-Ø9", 2026-12-05 목업 결정)
+    {
+        const QList<HoleItem *> picked = m_pickedItems;
+        for (int i = 0; i < picked.size(); ++i) {
+            const QList<HoleItem *> mates = HoleSymLink::partners(picked.at(i));
+            for (int k = 0; k < mates.size(); ++k) {
+                if (m_pickedItems.contains(mates.at(k)))
+                    continue;
+                m_pickedItems.append(mates.at(k));
+                m_selectedHoles.append(mates.at(k)->holeData());
+            }
+        }
+    }
     bool ok = false;
     QString text = HoleCalloutFormatter::formatGrouped(m_selectedHoles, ok);
     if (!ok) {

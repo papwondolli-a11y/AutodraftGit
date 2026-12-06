@@ -26,7 +26,9 @@ try:
     runpy.run_path(SCRIPT, run_name="__main__")
 except SystemExit:
     pass
-TOOL = re.compile(r"_(키홈커터|구멍커터|나사커터|합침|덧붙임|파내기)\d*$")
+# 도구 객체(커터·합침·덧붙임)는 본체 수정자로 이미 들어감 — 따로 그리지 않음.
+#   "_회전합침"(합친 하우징)·"_R깎기"(판 모서리 R 커터)도 (2026-12-05: 빠져 있어 등각도에 커터 상자·하우징이 따로 그려졌음)
+TOOL = re.compile(r"_(키홈커터|구멍커터|나사커터|합침|회전합침|덧붙임|R깎기|파내기)\d*$")
 for o in bpy.data.objects:
     if o.type == 'MESH':
         for md in o.modifiers:
@@ -498,6 +500,86 @@ bool sameEllipse(const ProjEllipse &a, const ProjEllipse &b)
 }
 
 // 겹친 타원 지우기 (예: 위에서 본 원기둥의 위·아래 둘레). 실선과 겹친 숨은선도 지움
+// 떨어진 짧은 선 조각 지우기 (2026-12-05, 사용자 요청: 등각도에서 R 끼리 만나는 이음매에 점·짧은 선이 남았음)
+//   끝점으로 이어진 선 묶음마다 길이 합이 minLen 보다 짧고, 다른 선(묶음 밖)·타원호 끝에 닿지 않으면 버림
+//   — 불리언 이음매에서 생긴 작은 꺾임(가짜 모서리)이 따로 떠 있는 것. 다른 선에 붙은 짧은 선은 남김
+void pruneFragments(QList<QLineF> &lines, const QList<ProjEllipse> &ells, double minLen, double tol)
+{
+    const int n = lines.size();
+    if (n == 0)
+        return;
+    QVector<int> parent(n);
+    for (int i = 0; i < n; ++i)
+        parent[i] = i;
+    struct Find {
+        static int root(QVector<int> &p, int i)
+        {
+            while (p[i] != i) {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            return i;
+        }
+    };
+    // 끝점끼리 닿은 선을 한 묶음으로
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) {
+            const QLineF &a = lines.at(i), &b = lines.at(j);
+            if (QLineF(a.p1(), b.p1()).length() < tol || QLineF(a.p1(), b.p2()).length() < tol ||
+                QLineF(a.p2(), b.p1()).length() < tol || QLineF(a.p2(), b.p2()).length() < tol) {
+                const int ri = Find::root(parent, i), rj = Find::root(parent, j);
+                if (ri != rj)
+                    parent[ri] = rj;
+            }
+        }
+    QHash<int, double> total;
+    for (int i = 0; i < n; ++i)
+        total[Find::root(parent, i)] += lines.at(i).length();
+    // 점 p 가 선분 ln 위(끝 포함)인가
+    struct Seg {
+        static double dist(const QPointF &p, const QLineF &ln)
+        {
+            const QPointF d = ln.p2() - ln.p1();
+            const double L2 = d.x() * d.x() + d.y() * d.y();
+            double t = L2 > 1e-18 ? ((p.x() - ln.x1()) * d.x() + (p.y() - ln.y1()) * d.y()) / L2 : 0.0;
+            t = std::max(0.0, std::min(1.0, t));
+            return QLineF(p, ln.p1() + d * t).length();
+        }
+    };
+    QList<QPointF> ellEnds;
+    for (int k = 0; k < ells.size(); ++k)
+        if (!ells.at(k).full)
+            ellEnds << ells.at(k).pointAt(ells.at(k).t0) << ells.at(k).pointAt(ells.at(k).t1);
+    QSet<int> drop;
+    for (QHash<int, double>::const_iterator it = total.constBegin(); it != total.constEnd(); ++it) {
+        if (it.value() >= minLen)
+            continue;
+        bool touch = false;
+        for (int i = 0; i < n && !touch; ++i) {
+            if (Find::root(parent, i) != it.key())
+                continue;
+            const QPointF ends[2] = {lines.at(i).p1(), lines.at(i).p2()};
+            for (int e = 0; e < 2 && !touch; ++e) {
+                for (int j = 0; j < n && !touch; ++j)
+                    if (Find::root(parent, j) != it.key() && Seg::dist(ends[e], lines.at(j)) < tol)
+                        touch = true;
+                for (int k = 0; k < ellEnds.size() && !touch; ++k)
+                    if (QLineF(ends[e], ellEnds.at(k)).length() < tol)
+                        touch = true;
+            }
+        }
+        if (!touch)
+            drop.insert(it.key());
+    }
+    if (drop.isEmpty())
+        return;
+    QList<QLineF> kept;
+    for (int i = 0; i < n; ++i)
+        if (!drop.contains(Find::root(parent, i)))
+            kept << lines.at(i);
+    lines = kept;
+}
+
 void dedupEllipses(QList<ProjEllipse> &vis, QList<ProjEllipse> &hid)
 {
     QList<ProjEllipse> v;
@@ -854,5 +936,8 @@ ProjDrawing IsoDrawing::build(const QList<IsoMesh> &meshes, const QVector3D &vie
             emitEllipses(circles.at(k), ha, full, r, u, d, scale, c, out.hiddenEllipses);
     }
     dedupEllipses(out.visibleEllipses, out.hiddenEllipses);
+    // 떨어진 짧은 조각 (그림 크기의 2.5% 보다 짧은 묶음)
+    pruneFragments(out.visible, out.visibleEllipses, size * 0.025, std::max(1e-6, size * 2e-4));
+    pruneFragments(out.hidden, out.hiddenEllipses, size * 0.025, std::max(1e-6, size * 2e-4));
     return out;
 }

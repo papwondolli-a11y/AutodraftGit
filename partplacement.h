@@ -17,6 +17,7 @@ class IAppContext;
 class MyGraphicsScene;
 class QGraphicsItem;
 class QUndoStack;
+struct CylinderParams;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PartPlacement — 부품 배치(조립) (메뉴 3D 기계용 > 부품 배치, 명령 place3d)
@@ -41,6 +42,21 @@ class QUndoStack;
 struct PlacementDepthSpec {
     QString mode = QStringLiteral("mid");   // mid | front | back | abs
     double value = 0.0;
+};
+
+// 부품 합치기로 판 묶음에 합친(union) 회전체 배치의 속 빈 공간(구멍) 한 토막 (2026-12-04, 사용자 요청:
+//   회전체 아래 갈비살 판을 축 높이까지 그려 합치면 판이 회전체 구멍 안을 막았음 → 구멍이 같은 묶음의 판도 뚫음)
+//   반지름이 일정한 원통 한 토막. 테이퍼·모따기 구간은 잘게 나눠 짧은 쪽 반지름으로 (구멍보다 크게 깎지 않게)
+struct PlacedBore {
+    QString placement;   // 회전체 배치 UUID
+    double x0 = 0.0;     // 도면 X 범위 (축 방향)
+    double x1 = 0.0;
+    double y = 0.0;      // 축선 도면 Y
+    double z = 0.0;      // 축선 깊이 Z
+    double r = 0.0;      // 구멍 반지름
+    // true = 하우징을 지나가는 원기둥 배치의 바깥 모양 (하우징 빼기, 2026-12-05 — 판형 배치의 하우징 빼기와 같은 규칙).
+    //   원기둥 자신이 그 자리를 채우므로 정면도(단면 아님) 외형에서는 빼지 않는다
+    bool cutter = false;
 };
 
 class PartPlacement {
@@ -93,8 +109,9 @@ public:
     // pos 에 있는 배치할 수 있는 원본 부품(축·베어링·단면 회전체)의 UUID. 없으면 빈 문자열
     static QString partAt(MyGraphicsScene *scene, const QPointF &pos);
     // 원본 부품의 틀: 원본 도면에서 왼쪽 끝 축 위 점 + 길이 (수평 축이 아니거나 못 읽으면 false, why = 이유)
+    //   allowVertical = 세로 축 회전체도 받음 (left = 축 시작 점, 2026-12-06 — 부품 합치기로 판에 묶는 경로만)
     static bool sourceFrame(MyGraphicsScene *scene, const QString &sourceUuid, QPointF &left, double &length,
-                            QString *why = nullptr);
+                            QString *why = nullptr, bool allowVertical = false);
     // 원본 부품 길이 (틀 길이)
     static double partLength(MyGraphicsScene *scene, const QString &sourceUuid);
     // 배치 기준점 후보 = 구간마다 중앙점. centers = 왼쪽 끝(뒤집지 않은 상태)에서 구간 중앙까지 거리,
@@ -150,8 +167,11 @@ public:
     //   평면도 = 축 방향 띠(외형·턱·모따기 선, 하우징 재료에 가려지는 곳은 생략 — 하우징 구멍 숨은선이 대신) + 중심선,
     //   측면도 = 보는 쪽 끝면이 하우징 밖으로 나와 있으면 원(가장 큰 지름 + 끝면 지름) + 중심선. 보조 투상도는 아직
     //   partLayer = 하우징 외형선 레이어 — 부품 합치기로 이 판에 합친(흡수) 회전체 배치는 이 레이어로 (2026-12-03)
+    //   preview 를 주면 도형을 만들지 않고 그 경로에 선·원만 모은다 (투상도 놓기 미리보기, 2026-12-04 — 합친 회전체 원이
+    //   미리보기에 안 나오던 문제). 이때 ctx·viewId 는 없어도 된다.
     static void drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, const QString &plateUuid,
-                                  const QString &viewId, int kind, double param, const QString &partLayer = QString());
+                                  const QString &viewId, int kind, double param, const QString &partLayer = QString(),
+                                  QPainterPath *preview = nullptr);
     // 배치가 놓인 자리의 바깥 외형 (도면 X, Y — 속 구멍은 메움).
     //   판 부품 배치 = 놓은 판 외형, 회전체 배치(축·단면 회전체, 2026-12-03) = 정면 윤곽(축선 위·아래 대칭)
     static QPainterPath placedShape(MyGraphicsScene *scene, const QString &placementUuid);
@@ -164,10 +184,81 @@ public:
     static QList<ExtrudeInfo> revolveMembers(MyGraphicsScene *scene, const QString &plateUuid);
     // 회전체 배치를 깊이 z 평면(정면 기준 Z)에서 자른 도면 (X, Y) 모양 — 반지름 r 인 곳의 반폭 √(r² − (z − 축선 깊이)²)
     static QPainterPath revolveSliceAt(MyGraphicsScene *scene, const QString &placementUuid, double z);
+    // revolveSliceAt 과 같되 속 빈 곳(구멍·안쪽 홈)을 메운 모양 — 바깥 둘레 안 전체 (단면 평면의 가림 모양, 2026-12-04)
+    static QPainterPath revolveFilledSliceAt(MyGraphicsScene *scene, const QString &placementUuid, double z);
+    // 단면 평면(높이 y 가로 절단)에서 회전체 속 빈 곳 아래로 보이는 턱 면 선 (평면 좌표 X, Z) — 안쪽 턱·끝면 구멍 입구.
+    //   축선이 절단면 높이이거나 위일 때 쓴다 (2026-12-04)
+    static QList<QLineF> revolvePlanStepLines(MyGraphicsScene *scene, const QString &placementUuid, double y);
     // 합치기 B 로 고를 수 있는 회전체 배치인가 (원본이 축·단면 회전체 — 베어링은 제외)
     static bool isMergeableRevolve(MyGraphicsScene *scene, const QString &placementUuid);
+    // ── 합친 회전체의 구멍이 같은 묶음의 판도 뚫음 (2026-12-04) ──
+    // 판 묶음 A 에 합친(union) 회전체 배치들의 구멍 토막 (축 방향으로 이어진 같은 반지름은 한 토막)
+    //   + 하우징 빼기 (2026-12-05): 원기둥 배치(합치지 않음·빼기 합치기)가 이 묶음 판을 지나가면 그 바깥 모양 토막
+    //     (cutter = true). 판형 배치의 하우징 빼기처럼 축선 H7 구멍 대신 부품 모양 그대로 판을 깎는다.
+    //     배치가 있는 원본 판(부품도)은 하우징이 아니므로 깎지 않음
+    static QList<PlacedBore> boresOf(MyGraphicsScene *scene, const QString &plateUuid);
+    // 하우징 빼기를 하는 원기둥 배치인가 (원본이 원기둥, 부품 합치기 union 이 아님) — 이런 배치는 H7 구멍을 내지 않음
+    static bool isCylinderCutter(MyGraphicsScene *scene, const QString &placementUuid);
+    // ── 원기둥 하우징 (2026-12-05, 사용자 요청: 단면 원기둥에 축을 배치하면 사각 돌출 하우징과 같은 방법으로) ──
+    //   단면(해칭) 표시·가로·배치가 없는(부품도가 아닌) 원본 원기둥 = 하우징. 같은 축선(도면 Y, 깊이 Z 0)에 놓인
+    //   회전체 배치가 지나가면 판 하우징과 같은 규칙(requirements → combine → emitWallHoles: 축 = 여유/끼워맞춤,
+    //   베어링·커버 = 지름 + H7, 계단·카운터보어·막힌 구멍)으로 축 방향 구멍을 낸다.
+    static bool isCylinderHousing(MyGraphicsScene *scene, const QString &cylinderUuid);
+    // 원기둥 하우징 구멍 토막 (도면 X 범위 x0~x1, 축선 y, z = 0, 반지름 r). 하우징이 아니면 빈 목록
+    //   params·axisStart 를 주면 기록 대신 그 값으로 (CylinderPart::update 가 새 값으로 다시 그릴 때)
+    static QList<PlacedBore> cylinderHousingBores(MyGraphicsScene *scene, const QString &cylinderUuid,
+                                                  const CylinderParams *params = nullptr,
+                                                  const QPointF *axisStart = nullptr);
+    // ── 판 배치 ↔ 원기둥 합치기 (2026-12-05, 사용자 요청: 판 배치를 원기둥에 합치는 기능) ──
+    //   부품 합치기(bool3d)에서 A = 단면 원기둥, B = 판형 배치. 판끼리 합치기(BoolInto)와 섞이지 않게
+    //   배치 기록에 따로 props CylInto = 원기둥 UUID, CylOp = ExtrudeFeature::BoolOp(합치기·빼기), BoolKeepLines(조립 선으로 남김)
+    // 판 배치가 합쳐진 원기둥 (없으면 빈 문자열), op = 방법
+    static QString cylinderTargetOf(MyGraphicsScene *scene, const QString &placementUuid, int *op = nullptr);
+    // 판 배치를 원기둥에 합침 / 뺌 (cylinderUuid 가 비면 풀기). 배치 선·원기둥을 다시 그림 (undo 가능, 매크로는 부르는 쪽)
+    static bool setCylinderBool(IAppContext *ctx, MyGraphicsScene *scene, const QString &placementUuid,
+                                const QString &cylinderUuid, int op, bool keepLines, QString *error = nullptr);
+    // 깊이 z 평면에서 자른 구멍 자리 (도면 X, Y) — 판 재료에서 뺀다 (회전체 자기 단면은 이미 비어 있음)
+    static QPainterPath boreSliceAt(MyGraphicsScene *scene, const QString &plateUuid, double z);
+    // 판 투상도(측면·평면)용: 묶음의 판(A·합친 판 B)을 지나는 구멍 토막을 "측면도 파내기"(plateBoss cut) 모양으로.
+    //   축 = 도면 X 방향(n), 고리 = (s, Z) 원. 판이 지나는 X 구간으로만 자름. uuid = "bore:<배치>:<번호>"
+    static QList<ExtrudeInfo> boreCuts(MyGraphicsScene *scene, const QString &plateUuid);
+    static bool isBoreCut(const ExtrudeInfo &e);
+    // 파일을 연 직후: 합친 회전체 구멍이 판을 지나는 묶음 A 의 외형선·투상도를 지금 규칙으로 한 번 다시 그림
+    //   (2026-12-04, 사용자 보고: 이 기능 전에 그려 저장한 외형선이 구멍 안에 갈비살 선을 그대로 남김).
+    //   다시 그린 A 에는 props "BoreOutline" = 1 을 남겨 다음에 열 때는 건너뜀. 실행 취소 한 단계(매크로). 반환 = 다시 그린 묶음 수
+    static int refreshBoreOutlines(IAppContext *ctx, MyGraphicsScene *scene);
     // pos 를 품은 배치 (판 부품·합칠 수 있는 회전체, 숨긴 것 제외). freeOnly = 아직 합치지 않은 배치만
     static QString prismPlacementAt(MyGraphicsScene *scene, const QPointF &pos, bool freeOnly);
+    // ── 그린 자리 그대로 합치기 (부품 합치기 B = 배치하지 않은 원본 회전체, 2026-12-04) ──
+    //   판 바로 옆에 직접 그린 단면 회전체·축은 배치(place3d)가 없어 합치기 B 로 고를 수 없었다 (사용자 보고 2026-12-04).
+    //   이런 원본은 "그린 자리·Z 0(원래 3D 위치)·뒤집지 않음" 배치를 하나 자동으로 만들어 회전체 배치 합치기로 처리한다.
+    // pos 가 정면 윤곽 안에 있는, 배치가 하나도 없는 원본 축·단면 회전체 (베어링 제외). 없으면 빈 문자열
+    static QString mergeableSourceAt(MyGraphicsScene *scene, const QPointF &pos);
+    // pos 에 축·단면 회전체가 있는데 합치기 B 로 못 고르는 까닭 (2026-12-06, 사용자 보고: 회전체 + 판 합치기가 안 됨 —
+    //   세로 축 회전체를 누르면 "판이 없습니다" 만 떠서 까닭을 몰랐음). 없으면(회전체가 아니거나 고를 수 있으면) 빈 문자열
+    static QString mergeBlockReason(MyGraphicsScene *scene, const QPointF &pos);
+    // ── 세로 축 회전체 배치 (2026-12-06, 사용자 요청: 세로 축 회전체도 판에 합치기) ──
+    //   세로 축 원본을 그린 자리 그대로 합치면 배치 기록은 수평과 같고(ox, oy = 축 시작 점), 모양은 수평으로 계산해
+    //   축 시작 점 둘레로 90°/270° 돌린다. 정면 윤곽·깊이 단면·3D 는 돌린 모양, 측면도는 윤곽, 평면도는 원.
+    //   (아직 안 됨: 합친 회전체 속 구멍이 판을 뚫기(boresOf), 단면 평면의 턱 원, 세로 축 원본의 일반 배치)
+    // 배치의 축: 시작 점(ox, oy)·축 방향(단위)·길이·뒤집기. 회전체 배치가 아니면 false
+    static bool revolveAxis(MyGraphicsScene *scene, const QString &placementUuid, QPointF &origin, QPointF &dir,
+                            double &length, bool &flip);
+    // 세로 축 회전체 배치인가
+    static bool isVerticalRevolve(MyGraphicsScene *scene, const QString &placementUuid);
+    // 세로 축 회전체를 높이 y 수평 평면으로 자른 모양 (평면 좌표 X, Z — 축 둘레 원·고리). filled = 속 구멍 메움
+    static QPainterPath verticalPlanSliceAt(MyGraphicsScene *scene, const QString &placementUuid, double y, bool filled);
+    // 세로 축 회전체에서 높이 y 아래 부분을 위에서 본 가장 큰 원 (평면 좌표). top = 그 원이 있는 가장 높은 높이
+    static QPainterPath verticalPlanShadow(MyGraphicsScene *scene, const QString &placementUuid, double y, double &top);
+    // 원본을 그린 자리에 배치했을 때의 정면 윤곽 (placedShape 와 같은 모양, 속 구멍은 메움) / 깊이 범위 (Z 0 ± 최대 반지름)
+    static QPainterPath sourceInPlaceShape(MyGraphicsScene *scene, const QString &sourceUuid);
+    static bool sourceInPlaceZRange(MyGraphicsScene *scene, const QString &sourceUuid, double &z0, double &z1);
+    // 원본을 그린 자리·Z 0 에 배치 (undo 가능, 하우징 투상도는 다시 그리지 않음). 반환 = 배치 UUID
+    static QString placeInPlace(IAppContext *ctx, MyGraphicsScene *scene, const QString &sourceUuid,
+                                QString *error = nullptr);
+    // 원본 sourceUuid 의 배치 중 pos 를 품고 판에 합친(BoolInto) 배치가 있으면 그 판(묶음 A). 없으면 빈 문자열
+    //   그린 자리 그대로 합친 회전체는 원본 선 = 합친 부품의 일부 → 투상도 만들기에서 원본을 눌러도 합친 부품으로 (2026-12-04)
+    static QString mergedPlateAt(MyGraphicsScene *scene, const QString &sourceUuid, const QPointF &pos);
     // 놓기 미리보기 경로 (왼쪽 끝 중심 = (0,0) 기준; flip 이면 좌우 반전, 같은 길이 범위 [0, L])
     static QPainterPath ghostPath(MyGraphicsScene *scene, const QString &sourceUuid, bool flip);
 
@@ -216,9 +307,24 @@ public:
     //   반환 = 따라 옮긴 배치 수 (0 보다 크면 하우징 구멍을 다시 계산해야 함 — refreshHousings)
     //   movedPlates = 이번 MOVE 로 따라간 판(돌출) 기록 — 부품 합치기로 그 판에 합친 배치도 같이 옮긴다
     //   (합친 배치는 배치 선이 없을 수 있음 — 하우징 외형에 흡수, 2026-12-03)
+    //   boxHidden = 창(교차) 선택 영역 안에 있던 숨긴 배치 (boxHiddenForSelection) — 선이 숨어 선택되지 않았어도 옮김
+    //   하우징 따라가기 (2026-12-05, 사용자 요청: 하우징을 옮기면 부품 배치로 생긴 구멍이 초기화됨):
+    //   옮긴 판 묶음(movedPlates 의 하우징 A)·원기둥 하우징(선이 모두 옮겨짐)을 지나가는 배치는, 지나가는 하우징이
+    //   모두 옮겨졌으면 같이 옮긴다. 일부 하우징만 옮겨졌으면 그대로 두고 상태 표시줄에 알림
     static int followMove(IAppContext *ctx, MyGraphicsScene *scene, QUndoStack *undo,
                           const QSet<QGraphicsItem *> &moved, const QPointF &delta,
-                          const QStringList &movedPlates = QStringList());
+                          const QStringList &movedPlates = QStringList(),
+                          const QStringList &boxHidden = QStringList());
+    // ── 창 선택 안의 숨긴 배치 (2026-12-05, 사용자 요청: 창 영역 안의 숨긴 축 배치도 같이 옮김) ──
+    //   숨긴 배치 선은 보이지 않아 선택 후보에서 빠지고 Qt 에서 선택 상태로 만들 수도 없으므로 따로 기억한다.
+    // 영역 rect(도면 좌표) 안의 숨긴 배치 — window = 창 선택(배치 선 전체가 안에) / false = 교차(걸치면)
+    static QStringList hiddenInBox(MyGraphicsScene *scene, const QRectF &rect, bool window);
+    // 창 선택 한 번의 결과 기억: 그때 선택된 보이는 객체들 + 영역 안 숨긴 배치
+    static void rememberBoxHidden(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &boxItems,
+                                  const QStringList &hidden);
+    // 지금 선택에 해당하는 숨긴 배치 — 기억한 창 선택 중 그때 고른 객체가 아직 모두 선택되어 있는 것만
+    //   (선택을 풀었거나 다른 것을 고르면 무효)
+    static QStringList boxHiddenForSelection(MyGraphicsScene *scene);
     // ERASE: 지운 태그 중 선이 하나도 안 남은 배치 = 사용자가 배치를 지운 것 → 기록도 지움 (같은 undo 매크로 안에서)
     static int syncAfterErase(MyGraphicsScene *scene, QUndoStack *undo, const QSet<QString> &touchedTags);
 };

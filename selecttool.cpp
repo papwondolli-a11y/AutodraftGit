@@ -1,3 +1,6 @@
+#include "holesymlink.h"
+#include "halfview.h"
+#include "holeitem.h"
 #include "selecttool.h"
 #include "booltool.h"
 #include "cadcommands.h"
@@ -9,6 +12,7 @@
 #include "projectionview.h"
 #include "shaftpick.h"
 #include "commanddock.h"
+#include "cylinderpart.h"
 #include "selectionmanager.h"
 #include "snapmanager.h"
 #include "leaderitem.h"
@@ -65,9 +69,18 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
     return;
   // 오른쪽 클릭:
   //   ① 배치된 부품 선(3D 기계용 > 부품 배치) 위면 [안보이기] 메뉴
-  //   ② 합친 판(3D 기계용 > 부품 합치기)이면 스케치 선 보기·끄기 / 합치기 풀기 메뉴
+  //   ② 원본 원기둥(3D 기계용 > 원기둥 만들기)이면 [정면 단면으로 보기 (해칭)] — 판 메뉴와 같은 방식
+  //   ③ 합친 판(3D 기계용 > 부품 합치기)이면 스케치 선 보기·끄기 / 합치기 풀기 메뉴
   if (button == Qt::RightButton) {
+    // ⓪ 대칭 짝이 있는 구멍이면 [짝 구멍 선택 / 대칭 짝 끊기] (2026-12-05)
+    if (HoleSymLink::execContextMenu(getContext(), m_scene, pos))
+      return;
     if (PartPlacement::execContextMenu(getContext(), m_scene, pos))
+      return;
+    if (CylinderPart::execContextMenu(getContext(), m_scene, pos))
+      return;
+    // 대칭면이 켜진 판의 측면도·평면도면 [반쪽 보기] (2026-12-05)
+    if (HalfView::execContextMenu(getContext(), m_scene, pos))
       return;
     BoolMenu::exec(getContext(), m_scene, pos);
     return;
@@ -96,7 +109,14 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
     }
 
     if (item) {
+      // 대칭 짝 구멍: 그립으로 중심(0)·지름(1)을 바꾸면 짝도 (위치는 거울, 2026-12-05)
+      const HoleItem *hole = dynamic_cast<const HoleItem *>(item);
+      const QPointF before = hole ? hole->holeData().position.toPointF() : QPointF();
       item->applyGripMove(m_activeGrip->gripIndex(), snappedPos);
+      if (hole)
+        HoleSymLink::afterPropertyChange(item, m_activeGrip->gripIndex() == 0 ? QStringLiteral("CenterX")
+                                                                               : QStringLiteral("Diameter"),
+                                         before);
     }
     m_activeGrip = nullptr;
     clearOverlay();
@@ -302,13 +322,19 @@ void SelectTool::finishBoxSelection(const QPointF &secondCorner) {
 
     // [성능] 대량 setSelected 중 onSelectionChanged 폭주(O(n^2)) 억제
     m_scene->beginBulkSelectionChange();
+    QSet<QGraphicsItem *> boxItems;
     for (int i = 0; i < topItems.size(); ++i) { // 인덱스 기반 루프
         CadItem *item = topItems[i];
         if (item->type() == GripItem::Type)
             continue;
         item->setSelected(true);
+        boxItems.insert(item);
     }
     m_scene->endBulkSelectionChange();
+    // 영역 안의 숨긴 부품 배치 — 선택할 수 없으므로 따로 기억해 MOVE 가 같이 옮김 (2026-12-05)
+    PartPlacement::rememberBoxHidden(
+        m_scene, boxItems,
+        PartPlacement::hiddenInBox(m_scene, QRectF(m_firstCorner, secondCorner), isWindowMode));
 
     m_boxSelectPending = false;
     m_hasLastBoxViewPos = false;

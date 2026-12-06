@@ -8,6 +8,7 @@
 #include <QPainterPath>
 #include <QPointF>
 #include <QString>
+#include <QTransform>
 
 class QGraphicsItem;
 class QLabel;
@@ -72,10 +73,22 @@ private:
     void cancelTool();
     void clearPreview();
     void drawPicked();             // 고른 A·B 강조
+    // B 배치의 정면 모양 / 깊이 범위 / 회전체인가 — B 가 아직 배치되지 않은 원본(m_bSource)이면 그린 자리 기준으로 계산
+    QPainterPath bPlacedShape() const;
+    bool bZRange(double &z0, double &z1) const;
+    bool bIsRevolve() const;
+
+    // A 의 정면 모양 (판 묶음, 또는 단면 원기둥이면 원기둥 외곽)
+    QPainterPath aShape() const;
 
     QString m_a;
+    // A 가 단면 원기둥 (2026-12-05) — B 는 판형 배치만, 결과는 배치 props CylInto (PartPlacement::setCylinderBool)
+    bool m_aCylinder = false;
     QString m_b;
     bool m_bPlacement = false;     // B 가 판 부품 배치 (2026-12-03)
+    // B 가 배치 없이 판 옆에 직접 그린 원본 축·단면 회전체 (2026-12-04) — 확인하면 그린 자리에 배치를 만든 뒤 합침.
+    //   이때 m_b 는 비어 있고 m_bPlacement = true
+    QString m_bSource;
     BoolDialog *m_dialog = nullptr;
     QList<QGraphicsItem *> m_preview;
 };
@@ -92,6 +105,12 @@ public:
     static bool isSection(MyGraphicsScene *scene, const QString &a);
     // 스케치선 끈 합친 판의 결과 외형을 지금 모양으로 다시 그림 (부품 배치 구멍이 바뀌었을 때 등, undo 가능)
     static void refreshOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
+    // 재생성 레이어 기억 (2026-12-06, 사용자 요청: 절단·구멍 추가로 도면을 다시 그리면 레이어가 Default 로 바뀌었음)
+    //   스케치를 숨긴 부품은 원본 선이 없어 현재 레이어로 그렸음 → 다시 그리기 직전에 지금 그려진 부품 선
+    //   (투상도·결과 외형·단면도 — 선·호·원, 중심선·숨은선·치수선 레이어 제외) 중 가장 많은 레이어를 묶음별로 기억.
+    //   rememberedLayer = 기억한 레이어 (묶음 A 기준, 없으면 빈 값) — 원본 스케치 레이어를 못 찾았을 때만 씀
+    static void rememberLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
+    static QString rememberedLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
     // 부품 합치기 직후: 단면이면 스케치선을 자동으로 끄고 단면 외형을 그린다 (사용자 요청 2026-11-28). 껐으면 true
     static bool autoSectionOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
     // 스케치선을 끈 합친 부품 A 를 통째로 지움: 숨긴 스케치 선 + A·B 기록(투상도·붙은 돌기·파내기 포함). undo 매크로 안에서
@@ -109,6 +128,21 @@ public:
     //   정면 자리에서 offset 만큼 옮겨 그리고 선마다 뷰 태그 tag. undo 매크로 안에서
     static bool drawCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double z, const QPointF &offset,
                         const QString &tag);
+
+    // ── 단면 평면 (2026-12-04, 사용자 요청: 정면도에서 단면선을 지정하여 단면 평면 생성) ──
+    //   정면도 높이 y 의 가로 평면으로 자르고 위에서 내려다본 모양. 평면 좌표 = (X = 도면 X, Z = 깊이, + = 앞)
+    // 정면도의 점 pos 를 품은 부품 → 묶음 A (판·합친 판 B·합친 배치 자리). 없으면 빈 문자열
+    static QString frontPartAt(MyGraphicsScene *scene, const QPointF &pos);
+    // 묶음 A 정면 범위 (도면 X, Y — 판·합친 판·회전체·돌기 모두)
+    static bool frontBox(MyGraphicsScene *scene, const QString &a, QRectF &box);
+    // 높이 y 에서 자른 재료 (평면 좌표, 구멍·회전체 속 빈 곳 뺌). yLo/yHi = 부품 정면 높이 범위. 재료가 없으면 false
+    static bool planCutRegion(MyGraphicsScene *scene, const QString &a, double y, QPainterPath &region,
+                              double *yLo = nullptr, double *yHi = nullptr);
+    // 단면 평면 그리기: 잘린 면 = 외형 + 해칭, 절단면 아래로 보이는 판·회전체 모서리 = 실선.
+    //   map = 평면 좌표 → 도면 (보통 X 그대로, 도면 Y = 기준 − Z). 선마다 뷰 태그 tag. undo 매크로 안에서
+    //   layerHint = 외형선 레이어 (다시 그릴 때 이전 선의 레이어를 따라가게, 2026-12-06). 비었거나 없는 레이어면 예전 규칙
+    static bool drawPlanCut(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, double y, const QTransform &map,
+                            const QString &tag, const QString &layerHint = QString());
 
 private:
     // 결과 외형선 (뷰 태그 "boolout:<A>") 그리기 / 지우기 — undo 매크로 안에서

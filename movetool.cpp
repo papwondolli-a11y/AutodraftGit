@@ -1,9 +1,14 @@
+#include "holesymlink.h"
 #include "movetool.h"
 #include "extrudefeature.h"
 #include "partplacement.h"
+#include "sectionviewtool.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
+#include "projectionview.h"
+#include <cmath>
+#include <QScopedPointer>
 #include "gripitem.h"
 #include "iappcontext.h"
 #include "inputparser.h"
@@ -264,10 +269,16 @@ void MoveTool::processBoxSelection(QPointF p2) {
 
   // [성능] 대량 setSelected 중 selectionChanged 폭주(O(n^2) + 속성창 재구성) 억제
   m_scene->beginBulkSelectionChange();
+  QSet<QGraphicsItem *> boxItems;
   for (int i = 0; i < topItems.size(); ++i) {
     topItems.at(i)->setSelected(true);
+    boxItems.insert(topItems.at(i));
   }
   m_scene->endBulkSelectionChange();
+  // 영역 안의 숨긴 부품 배치 (선택할 수 없으므로 따로 기억 → 옮길 때 같이, 2026-12-05)
+  PartPlacement::rememberBoxHidden(
+      m_scene, boxItems,
+      PartPlacement::hiddenInBox(m_scene, QRectF(m_firstCorner, p2), isWindow));
   hideGripsOfSelectedItems();
 }
 
@@ -348,12 +359,40 @@ void MoveTool::updatePrompt() {
   }
 }
 
-void MoveTool::executeMoveOrCopy(const MyVector &delta) {
+void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
   if (!m_scene)
     return;
   QList<QGraphicsItem *> selected = m_scene->selectedItems();
   QList<CadItem *> topItems = getTopLevelCadItems(selected);
   IAppContext *ctx = getContext();
+  // 투상도(측면도·평면도)를 통째로 옮기면: 정면도와 정렬을 지키는 방향으로만 옮기고, 뷰 기록도 따라가게 (2026-12-05,
+  //   사용자 보고: MOVE 로 측면도를 옮겨도 다음 다시 그리기에서 제자리로 돌아감)
+  MyVector delta = deltaIn;
+  QList<ProjectionView::ViewMove> wholeViews;
+  // 투상도만 옮길 때는 판 모양이 안 바뀌므로 판 계산 캐시를 뷰 기록 갱신까지 이어 씀 (아니면 아래에서 바로 끝냄)
+  QScopedPointer<PartPlacement::CacheScope> viewCache;
+  if (!m_isCopyMode) {
+    viewCache.reset(new PartPlacement::CacheScope(m_scene));
+    QSet<QGraphicsItem *> sel;
+    for (int i = 0; i < topItems.size(); ++i)
+      if (topItems.at(i))
+        sel.insert(topItems.at(i));
+    wholeViews = ProjectionView::wholeViewsIn(m_scene, sel);
+    bool constrained = false;
+    bool viewOnly = false;
+    const QPointF cd = ProjectionView::constrainViewMove(wholeViews, sel, deltaIn.toPointF(), &constrained, &viewOnly);
+    if (!viewOnly)
+      viewCache.reset();                // 정면 스케치 등도 함께 → 판 모양이 바뀜
+    delta = MyVector(cd.x(), cd.y());
+    if (constrained && ctx && ctx->commandDock())
+      ctx->commandDock()->logMessage(
+          tr("투상도는 정면도와 정렬을 지키도록 %1 방향으로만 옮겼습니다.")
+              .arg(std::fabs(wholeViews.first().dir.x()) > std::fabs(wholeViews.first().dir.y()) ? tr("좌우") : tr("위아래")),
+          CommandDock::Info);
+  }
+  // 창 선택 영역 안에 있던 숨긴 부품 배치 (선택이 풀리기 전에 읽음, 2026-12-05)
+  const QStringList boxHidden =
+      m_isCopyMode ? QStringList() : PartPlacement::boxHiddenForSelection(m_scene);
 
   // [성능] 아래 루프에서 항목마다 setSelected가 불려 selectionChanged가
   // 폭주(O(n^2) + 속성창 재구성)한다. 구간 전체를 감싸 끝에서 한 번만 갱신.
@@ -458,18 +497,31 @@ void MoveTool::executeMoveOrCopy(const MyVector &delta) {
   for (int i = 0; i < topItems.size(); ++i)
     if (topItems.at(i))
       movedAll.insert(topItems.at(i));
+  // 단면도(단면 A-A·단면 평면)를 옮겼으면 단면 기록의 자리도 따라감 — 부품 다시 그리기(아래)보다 먼저
+  // 통째로 옮긴 투상도의 기록(자리)도 — 돌출 따라가기·다시 그리기보다 먼저 (그래야 제자리로 돌아가지 않음)
+  if (!m_isCopyMode)
+  {
+    ProjectionView::followViewMove(ctx, m_scene, wholeViews, movedAll, delta.toPointF(), movedSketches.keys());
+    // 판을 옮겨 측면도·평면도가 따라가면 그 뷰에 놓은 구멍도 같이 (돌출 따라가기·다시 그리기보다 먼저)
+    ProjectionView::followPartViewHoles(ctx, m_scene, movedSketches.keys(), movedAll, delta.toPointF());
+  }
+  viewCache.reset();                    // 이후 돌출 따라가기·다시 그리기는 새로 계산
+  if (!m_isCopyMode)
+    SectionView::followMove(ctx, m_scene, movedAll, delta.toPointF(), movedSketches.keys());
   ExtrudeFeature::followMove(ctx, m_scene, movedSketches, delta.toPointF(), m_isCopyMode ? nullptr : &movedAll);
   // 부품 배치 선을 통째로 옮겼으면 배치 기록(놓은 자리)도 따라감 → 3D 위치도 따라감
   // 하우징 구멍(조립 2단계)도 새 자리로: 배치를 옮겼으면 단면 외형·투상도를 다시 그림
   if (!m_isCopyMode &&
       PartPlacement::followMove(ctx, m_scene, ctx ? ctx->undoStack() : nullptr, movedAll, delta.toPointF(),
-                                movedSketches.keys()) > 0)
+                                movedSketches.keys(), boxHidden) > 0)
     PartPlacement::refreshHousings(ctx, m_scene, true);
+  // 대칭 짝 구멍: 함께 옮기지 않은 짝은 거울 방향으로 따라감 (2026-12-05)
+  if (!m_isCopyMode)
+    HoleSymLink::followMove(ctx, m_scene, movedAll, delta.toPointF());
 
   if (ctx && ctx->undoStack()) {
     ctx->undoStack()->endMacro();
   }
-
   m_scene->endBulkSelectionChange();
 }
 
