@@ -1,6 +1,7 @@
 #include "edgefillet.h"
 #include <QScopedPointer>
 #include "booltool.h"
+#include "borechamfer.h"
 #include "cadcommands.h"
 #include "extrudetarget.h"
 #include "caditem.h"
@@ -29,6 +30,42 @@
 #include <QUuid>
 #include <cmath>
 #include <vector>
+
+namespace {
+// 모서리 C (모따기) 상태 — ChamferTool 이 fromViewLines 를 부르는 동안만 켜짐 (2026-12-07)
+bool g_chamferOn = false;
+double g_chamferD1 = 0.0, g_chamferD2 = 0.0;   // 첫 선(A) 쪽 / 둘째 선(B) 쪽 거리
+QPointF g_chamferDirA(1.0, 0.0);               // 첫 선(A) 방향 (도면) — 어느 면 쪽 거리인지 가름
+
+// 모따기 두 거리를 모서리 좌표 (s 쪽 길이, Z 쪽 길이)로: 첫 선이 s 방향(가로)으로 뻗으면 d1 = s 쪽
+//   정면 모서리: s = 도면 X, Z = 도면 Y / 뷰 모서리: s = c.u, Z = −c.n
+void chamferLengths(const PlateView::EdgeCorner &c, double &ls, double &lz)
+{
+    const QPointF su = c.front ? QPointF(1.0, 0.0) : c.u;
+    const QPointF zu = c.front ? QPointF(0.0, 1.0) : -c.n;
+    const double alongS = std::fabs(g_chamferDirA.x() * su.x() + g_chamferDirA.y() * su.y());
+    const double alongZ = std::fabs(g_chamferDirA.x() * zu.x() + g_chamferDirA.y() * zu.y());
+    if (alongS >= alongZ) {
+        ls = g_chamferD1;
+        lz = g_chamferD2;
+    } else {
+        ls = g_chamferD2;
+        lz = g_chamferD1;
+    }
+}
+} // namespace
+
+void EdgeFillet::setChamfer(bool on, double d1, double d2)
+{
+    g_chamferOn = on;
+    g_chamferD1 = d1;
+    g_chamferD2 = d2;
+}
+
+bool EdgeFillet::chamferOn()
+{
+    return g_chamferOn;
+}
 
 QString EdgeFillet::apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::EdgeCorner &corner, double r,
                           QString *error, bool fitted, const QString &symGroup, bool regen)
@@ -70,7 +107,16 @@ QString EdgeFillet::apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateV
         return QString();
     }
     SceneSymbolRegistry *reg = scene->symbolRegistry();
-    const QString name = QCoreApplication::translate("EdgeFillet", "%1 모서리 R%2").arg(reg->symbolInfo(c.plate).name).arg(r);
+    // 모서리 C: 두 거리 (s 쪽, Z 쪽)
+    double chS = 0.0, chZ = 0.0;
+    if (g_chamferOn)
+        chamferLengths(c, chS, chZ);
+    const QString name = g_chamferOn
+                             ? QCoreApplication::translate("EdgeFillet", "%1 모서리 C%2")
+                                   .arg(reg->symbolInfo(c.plate).name)
+                                   .arg(std::fabs(chS - chZ) < 1e-9 ? QString::number(chS)
+                                                                    : QStringLiteral("%1x%2").arg(chS).arg(chZ))
+                             : QCoreApplication::translate("EdgeFillet", "%1 모서리 R%2").arg(reg->symbolInfo(c.plate).name).arg(r);
     QMap<QString, QVariant> props;
     props[QStringLiteral("Name")] = name;
     props[QStringLiteral("Host")] = c.plate;
@@ -102,6 +148,12 @@ QString EdgeFillet::apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateV
     props[QStringLiteral("FilletW1")] = c.w1;
     props[QStringLiteral("FilletAngle")] = c.normalDeg;
     props[QStringLiteral("FilletFront")] = c.front;      // 정면도(단면 외형) R — 앞뒤(Z)로 뻗은 모서리
+    if (g_chamferOn) {
+        // 모서리 C (모따기): 조각 = 직각삼각형 (s 쪽 ChamferS, Z 쪽 ChamferZ). FilletR = 큰 값 (크기 확인·깎기 범위용)
+        props[QStringLiteral("Chamfer")] = true;
+        props[QStringLiteral("ChamferS")] = chS;
+        props[QStringLiteral("ChamferZ")] = chZ;
+    }
     if (!symGroup.isEmpty())
         props[QStringLiteral("SymGroup")] = symGroup;    // 대칭 편집 짝 (PartSymmetry)
     QUndoStack *undo = ctx->undoStack();
@@ -211,6 +263,10 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
         const bool aLine = ea->type() == EntityType::Line, bLine = eb->type() == EntityType::Line;
         const bool aRound = ea->type() == EntityType::Circle || ea->type() == EntityType::Arc;
         const bool bRound = eb->type() == EntityType::Circle || eb->type() == EntityType::Arc;
+        if (((aLine && bRound) || (bLine && aRound)) && g_chamferOn) {
+            message = QCoreApplication::translate("EdgeFillet", "판 투상도의 직선–원호 모서리에는 모따기(C)를 넣을 수 없습니다 (FILLET 의 R 을 쓰세요).");
+            return true;
+        }
         if ((aLine && bRound) || (bLine && aRound))
             return fromLineAndArc(ctx, scene, va, aLine ? a : b, aLine ? b : a, r, message, ok, aLine ? pickA : pickB,
                                   aLine ? pickB : pickA);
@@ -228,6 +284,7 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     if (hit.empty())
         return false;
     const QPointF corner = hit.front().toPointF();
+    g_chamferDirA = a2 - a1;                            // 모서리 C: 첫 선 방향 (거리 d1 이 어느 면 쪽인지)
     // 클릭한 쪽 사분면 (FILLET 미리보기와 같은 식): 각 선에서 꼭짓점 → 클릭 점 쪽 방향 d1, d2 의 합 = R 중심 쪽
     int wantDx = 0, wantDy = 0;
     if (pickA && pickB) {
@@ -246,18 +303,36 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             wantDy = bis.y() > 1e-6 ? 1 : (bis.y() < -1e-6 ? -1 : 0);
         }
     }
+    if (!frontOutline) {
+        // 판 투상도(평면도·측면도)의 옆 구멍 숨은선 두 개 — 구멍 모양 모서리 R·C (단면 정면과 같은 기록, 2026-12-08)
+        const bool handled = BoreChamfer::fromViewLines(ctx, scene, va, QLineF(a1, a2), QLineF(b1, b2), !g_chamferOn,
+                                                        g_chamferOn ? g_chamferD1 : r, g_chamferOn ? g_chamferD2 : r,
+                                                        oneSide, message, ok);
+        if (handled)
+            return true;
+    }
     if (frontOutline) {
         // 정면 외형선: 판 A = 태그 뒤 UUID. 단면 A-A 면 그 깊이를 지나는 모서리
         const QString plate = va.mid(8);
         if (!scene->symbolRegistry()->hasSymbol(plate))
             return false;
+        double zMid = 0.0;
+        const bool section = scene->symbolRegistry()->symbolInfo(plate).props.value(QStringLiteral("FrontSection")).toBool() &&
+                             BoolMenu::frontSectionDepth(scene, plate, zMid);
+        // 단면 A-A 의 구멍 윤곽 모서리 (축 배치·측면 구멍이 단면 평면에 놓인 구멍 — 베어링 자리 턱 구석 등, 2026-12-08)
+        //   → 판 모서리가 아니라 구멍 단면 모양의 R·C (원형 모서리). R 0 / 거리 0 = 그 모서리 처리 지우기
+        if (section) {
+            const QLineF lineA(a1, a2), lineB(b1, b2);
+            const bool handled = BoreChamfer::fromSectionLines(ctx, scene, plate, lineA, lineB, zMid, !g_chamferOn,
+                                                               g_chamferOn ? g_chamferD1 : r, g_chamferOn ? g_chamferD2 : r,
+                                                               oneSide, message, ok);
+            if (handled)
+                return true;
+        }
         if (r <= 1e-6) {
             message = QCoreApplication::translate("EdgeFillet", "판 외형 모서리에는 R 값(0 보다 큰)을 먼저 입력하세요 (R).");
             return true;
         }
-        double zMid = 0.0;
-        const bool section = scene->symbolRegistry()->symbolInfo(plate).props.value(QStringLiteral("FrontSection")).toBool() &&
-                             BoolMenu::frontSectionDepth(scene, plate, zMid);
         PlateView::EdgeCorner c;
         QString why;
         bool found = false;
@@ -422,6 +497,13 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     }
     // 곧은 모서리가 아니거나 R 이 안 들어가면(판 외곽 곡면 윤곽의 끝 등) → 둘레 R (윗면·아랫면 모서리를 경로를 따라)
     //   (FILLET 판정 거리 R/4 에서는 곡면 윤곽 끝도 곧은 모서리로 잡혀 "R 이 면보다 큼"으로 끝났음 — 2026-12-01)
+    if (!straightOk && g_chamferOn) {
+        // 모서리 C 는 곧은 모서리만 (둘레를 따라 휘는 모따기는 아직 없음)
+        message = found ? QCoreApplication::translate("EdgeFillet", "모따기 거리가 모서리 면보다 크거나 곧은 모서리가 아닙니다. "
+                                                                    "더 작은 거리를 입력하세요.")
+                        : why;
+        return true;
+    }
     if (!straightOk) {
         PlateView::PathFillet pf;
         QString pwhy;
@@ -503,7 +585,15 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     const QStringList old = viewFilletsAt(scene, plate, cFound, !oneSide);
     for (int i = 0; i < old.size(); ++i) {
-        if (std::fabs(reg->symbolInfo(old.at(i)).props.value(QStringLiteral("FilletR")).toDouble() - r) < 1e-6) {
+        const QMap<QString, QVariant> &op = reg->symbolInfo(old.at(i)).props;
+        bool sameKind = op.value(QStringLiteral("Chamfer")).toBool() == g_chamferOn;
+        if (sameKind && g_chamferOn) {
+            double ls = 0.0, lz = 0.0;
+            chamferLengths(cFound, ls, lz);
+            sameKind = std::fabs(op.value(QStringLiteral("ChamferS")).toDouble() - ls) < 1e-6 &&
+                       std::fabs(op.value(QStringLiteral("ChamferZ")).toDouble() - lz) < 1e-6;
+        }
+        if (sameKind && std::fabs(op.value(QStringLiteral("FilletR")).toDouble() - r) < 1e-6) {
             message = QCoreApplication::translate("EdgeFillet", "이 모서리에는 이미 R%1 이 들어가 있습니다 (%2).")
                           .arg(r)
                           .arg(reg->symbolInfo(old.at(i)).name);

@@ -42,6 +42,9 @@ private:
 
   // Chamfer Logic
 
+  // 측면도 등에서 구멍을 첫 번째로 고름 → 입구 모따기 C (단면·3D 만, 2026-12-07)
+  void applyHoleChamfer(CadItem *holeItem);
+
   void tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
                   const QPointF &p2, bool trimLines = true);
   void executeChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,

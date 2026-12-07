@@ -126,6 +126,10 @@ public:
     static bool isHidden(MyGraphicsScene *scene, const QString &placementUuid);
     // 숨김 상태를 바꾸고 그 배치 선에 바로 적용. 바뀌었으면 true
     static bool setHidden(MyGraphicsScene *scene, const QString &placementUuid, bool hidden);
+    // 안보이기·보이기 (undo 한 단계) + 하우징 판 투상도(평면·측면도)를 다시 그려 그 배치를 빼거나 넣음
+    //   (2026-12-08, 사용자 보고: 단면 정면에서 안보이기를 해도 투상도에 축·베어링이 남았음). 반환 = 바뀐 배치 수
+    static int setHiddenWithViews(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &placementUuids,
+                                  bool hidden);
     // 모든 배치의 숨김 상태를 선에 적용 (파일을 연 뒤)
     static void applyHidden(MyGraphicsScene *scene);
     // pos 위(화면 5픽셀 안)에 보이는 배치 선이 있으면 그 배치 UUID (없으면 빈 문자열)

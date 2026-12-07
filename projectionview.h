@@ -46,6 +46,12 @@ struct ProjEllipse {
     QPainterPath path() const;   // 미리보기용
 };
 
+// 기록에 묶인 직선 (판 투상도의 모서리 C 빗변 — 지우면 그 모따기 기록도 지움, MECH_EXTRUDE_ID) — 2026-12-07
+struct ProjTaggedLine {
+    QLineF line;
+    QString extrudeId;
+};
+
 struct ProjDrawing {
     QList<QLineF> visible;
     QList<QLineF> hidden;
@@ -54,6 +60,8 @@ struct ProjDrawing {
     QList<ProjCircle> hiddenCircles;
     QList<ProjEllipse> visibleEllipses;   // 등각도: 원·호 모서리
     QList<ProjEllipse> hiddenEllipses;
+    QList<ProjTaggedLine> visibleTagged;   // 모서리 C 빗변 (기록 UUID 붙은 직선)
+    QList<ProjTaggedLine> hiddenTagged;
 
     bool isEmpty() const;
     QPainterPath path() const;   // 미리보기용

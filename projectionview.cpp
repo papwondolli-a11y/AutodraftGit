@@ -1,6 +1,7 @@
 ﻿#include "holesymlink.h"
 #include "projectionview.h"
 #include "halfview.h"
+#include "sectionmirrorlinks.h"
 #include "holesymlink.h"
 #include "sectionviewtool.h"
 
@@ -406,7 +407,7 @@ QJsonArray viewsOf(const SymbolInfo &info)
 bool ProjDrawing::isEmpty() const
 {
     return visible.isEmpty() && hidden.isEmpty() && visibleCircles.isEmpty() && hiddenCircles.isEmpty()
-           && visibleEllipses.isEmpty() && hiddenEllipses.isEmpty();
+           && visibleEllipses.isEmpty() && hiddenEllipses.isEmpty() && visibleTagged.isEmpty() && hiddenTagged.isEmpty();
 }
 
 QPointF ProjEllipse::pointAt(double t) const
@@ -444,6 +445,12 @@ QPainterPath ProjDrawing::path() const
     for (int l = 0; l < 2; ++l)
         for (int i = 0; i < el[l]->size(); ++i)
             p.addPath(el[l]->at(i).path());
+    const QList<ProjTaggedLine> *tl[2] = {&visibleTagged, &hiddenTagged};
+    for (int l = 0; l < 2; ++l)
+        for (int i = 0; i < tl[l]->size(); ++i) {
+            p.moveTo(tl[l]->at(i).line.p1());
+            p.lineTo(tl[l]->at(i).line.p2());
+        }
     return p;
 }
 
@@ -914,6 +921,18 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
                 // 모서리 R 호 → 그 R 기록 표시 (ERASE 로 호를 지우면 syncAfterErase 가 R 기록을 지워 모서리가 원래대로)
                 if (it && !e.extrudeId.isEmpty())
                     it->setData(MECH_EXTRUDE_ID, e.extrudeId);
+                addItem(ctx, scene, it, l == 0 ? visLayer : hidLayer, viewId);
+            }
+    }
+    // 모서리 C 빗변 (기록 UUID 붙은 직선 — 지우면 syncAfterErase 가 모따기 기록을 지움, 2026-12-07)
+    {
+        const QList<ProjTaggedLine> *tls[2] = {&d.visibleTagged, &d.hiddenTagged};
+        for (int l = 0; l < 2; ++l)
+            for (int i = 0; i < tls[l]->size(); ++i) {
+                const ProjTaggedLine &t = tls[l]->at(i);
+                QGraphicsItem *it = ef->createLine(t.line, l == 0 ? visPen : hidPen);
+                if (it && !t.extrudeId.isEmpty())
+                    it->setData(MECH_EXTRUDE_ID, t.extrudeId);
                 addItem(ctx, scene, it, l == 0 ? visLayer : hidLayer, viewId);
             }
     }
@@ -2237,6 +2256,26 @@ void ProjectionView::drawFrontMirror(IAppContext *ctx, MyGraphicsScene *scene, c
     for (int i = 0; i < lines.size(); ++i)
         addItem(ctx, scene, ef->createLine(lines.at(i), visPen), visLayer, viewId);
 
+    // 축 위·아래 거울상의 마주보는 꼭짓점 잇기 — 속 구멍 입구·턱·끝의 원 모서리 (2026-12-07, 사용자 요청:
+    //   "단면 같은 경우 거울상의 마주보는 꼭지점 끼리 연결 (회전 단면 포함)"). 재료 = 원본 반쪽 + 그린 반쪽
+    {
+        QPainterPath full;
+        full.setFillRule(Qt::OddEvenFill);
+        for (int i = 0; i < loops.size(); ++i) {
+            const QPolygonF &p = loops.at(i).pts;
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                QPolygonF dp;
+                for (int k = 0; k < p.size(); ++k)
+                    dp << a0 + u * p.at(k).x() + n * (sgn * p.at(k).y());
+                dp << dp.first();
+                full.addPolygon(dp);
+            }
+        }
+        const QList<QLineF> links = SectionMirrorLinks::links(full, a0, u);
+        for (int i = 0; i < links.size(); ++i)
+            addItem(ctx, scene, ef->createLine(links.at(i), visPen), visLayer, viewId);
+    }
+
     // 해칭 방식이면 원래 해칭과 같은 무늬로 (반대쪽 구멍 단면 자리는 뺀다)
     if (!holeArea.isEmpty()) {
         hatchPath = hatchPath.subtracted(holeArea);
@@ -2498,7 +2537,8 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
             continue;
         const MyHole &mh = hi->holeData();
         const QPointF p = hi->sceneTransform().map(QPointF(mh.position.x, mh.position.y));
-        bool inHidden = auxHidden.contains(hi);
+        // 뒷면 구멍(대칭 편집의 앞뒤 거울 짝)은 같은 자리 앞면 구멍과 겹치므로 늘 화면에서만 숨김 (2026-12-07)
+        bool inHidden = auxHidden.contains(hi) || hi->data(HOLE_DATA_FAR_FACE).toBool();
         for (int k = 0; k < hiddenViews.size() && !inHidden; ++k) {
             const QPointF d = p - hiddenViews.at(k).center;
             inHidden = std::hypot(d.x(), d.y()) <= hiddenViews.at(k).rMax + 1e-6;

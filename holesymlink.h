@@ -27,6 +27,8 @@ class QGraphicsItem;
 //     판 뷰는 축과 나란한 뷰만 대칭을 적용하므로 이 세 가지뿐이다.
 //   정면도에 놓은 구멍은 좌우·상하만 (앞뒤 거울 짝은 뒷면에서 파고드는 구멍이라 정면도로 나타낼 수 없음 —
 //   관통 구멍은 앞뒤 거울이 자기 자신). 측면도·평면도는 PartSymmetry::viewMirrors (앞뒤 포함).
+//   측면도·평면도에서 보는 방향과 수직인 대칭면의 짝은 같은 도면 자리의 "뒷면 구멍"(HOLE_DATA_FAR_FACE, 화면에서는
+//   숨김)으로 만든다 — 막힌 구멍·탭 구멍이 반대쪽 면에도 생김 (2026-12-07). 관통 구멍은 만들지 않음.
 //   부품 배치로 생긴 구멍은 대칭을 적용하지 않음 (실제 부품이 있어야 생기는 구멍).
 // ─────────────────────────────────────────────────────────────────────────────
 class HoleSymLink {
@@ -37,7 +39,10 @@ public:
 
     // 도면(장면) 점 p 에 놓는 구멍의 거울 변환들 (장면 좌표). 대칭이 켜진 판 정면·판 뷰가 아니면 빈 목록
     //   owner = 찾은 부품(판 묶음 A) UUID
-    static QList<QTransform> mirrorsAt(MyGraphicsScene *scene, const QPointF &p, QString *owner = nullptr);
+    //   farFlips = 변환마다 앞뒤(보는 방향)를 뒤집는가 — true 면 짝은 반대쪽 면에서 파고드는 구멍(HOLE_DATA_FAR_FACE).
+    //   측면도·평면도에서 보는 방향과 수직인 대칭면의 거울은 도면 자리가 같으므로(자기 자리) 이 표시로 구분 (2026-12-07)
+    static QList<QTransform> mirrorsAt(MyGraphicsScene *scene, const QPointF &p, QString *owner = nullptr,
+                                       QList<bool> *farFlips = nullptr);
     // 새로 만든 구멍들의 거울 짝 만들기 (undo 매크로 안에서). 거울 자리에 이미 구멍이 있거나 대칭면 위면 건너뜀.
     //   반환 = 만든 짝 구멍 수
     static int mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList<HoleItem *> &made);
@@ -46,7 +51,7 @@ public:
 
     // 같은 짝 묶음의 다른 구멍들
     static QList<HoleItem *> partners(const HoleItem *hole);
-    // 두 짝 구멍의 지금 위치 a → b 의 거울 변환
+    // 두 짝 구멍의 지금 위치 a → b 의 거울 변환 (같은 자리 = 앞뒤 거울 짝 → 항등 변환)
     static QTransform relation(const QPointF &a, const QPointF &b);
 
     // ChangePropertyCommand 의 redo/undo 가 구멍 속성을 바꾼 직후 부름 (oldPos = 바꾸기 전 구멍 위치).
@@ -64,7 +69,9 @@ public:
     static QList<HoleItem *> unpaired(MyGraphicsScene *scene, const QString &plate);
     // 오른쪽 클릭: 짝이 있는 구멍이면 [대칭 짝 끊기 / 짝 구멍 선택] 메뉴. 처리했으면 true
     static bool execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos);
-    // 짝 끊기 (undo 가능): 이 구멍만 묶음에서 빠짐
+    // 짝 끊기 (undo 가능): 이 구멍만 묶음에서 빠짐.
+    //   같은 자리의 뒷면 짝은 이 구멍과 함께 빠져 둘만 새 묶음 (뒷면 구멍은 화면에 없어 따로 끊을 수 없음).
+    //   짝이 뒷면 구멍뿐이면 그 뒷면 구멍을 지움 (이 면에만 구멍) — 2026-12-07
     static void unlink(IAppContext *ctx, HoleItem *hole);
 
 private:

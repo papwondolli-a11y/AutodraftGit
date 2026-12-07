@@ -22,6 +22,7 @@
 #include "extrudetarget.h"
 #include "depthmovetool.h"
 #include "aibridgeserver.h"
+#include "borechamfer.h"
 #include "edgefillet.h"
 #include <QElapsedTimer>
 #include <QScopedPointer>
@@ -6904,6 +6905,21 @@ QJsonObject AiBridgeServer::toolEdgeFillet(const QJsonObject &args) {
   MyGraphicsScene *scene = requireScene(err);
   if (!scene)
     return err;
+  // circle = id + chamfer = C: CHAMFER 에서 판 투상도 구멍 원을 고른 것과 같음 — 그 뷰 쪽 구멍 면 모따기 (2026-12-07)
+  if (args.contains(QStringLiteral("circle"))) {
+    CadItem *ci = dynamic_cast<CadItem *>(itemById(scene, args.value(QStringLiteral("circle")).toInt(-1)));
+    if (!ci)
+      return fail(QStringLiteral("circle 의 원을 찾지 못했습니다."));
+    QString msg;
+    bool ok = false;
+    const bool handled = BoreChamfer::fromViewCircle(m_ctx, scene, ci, args.value(QStringLiteral("chamfer")).toDouble(1.0),
+                                                     msg, ok, args.value(QStringLiteral("oneSide")).toBool(false));
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), ok);
+    res.insert(QStringLiteral("handled"), handled);
+    res.insert(QStringLiteral("message"), msg);
+    return res;
+  }
   // lines = [id1, id2]: FILLET 도구와 똑같이 두 선으로 (EdgeFillet::fromViewLines — 곧은 모서리 / 둘레 R 자동)
   if (args.value(QStringLiteral("lines")).isArray()) {
     const QJsonArray la = args.value(QStringLiteral("lines")).toArray();
@@ -6922,10 +6938,20 @@ QJsonObject AiBridgeServer::toolEdgeFillet(const QJsonObject &args) {
       const QJsonArray pa = args.value(QStringLiteral("picks")).toArray();
       hasPicks = pa.size() == 2 && readPoint(pa.at(0), pk[0]) && readPoint(pa.at(1), pk[1]);
     }
+    // chamfer = [d1, d2]: CHAMFER 처럼 모서리 C (d1 = 첫 선 쪽, d2 = 둘째 선 쪽, 2026-12-07)
+    double rr = args.value(QStringLiteral("r")).toDouble(5.0);
+    if (args.value(QStringLiteral("chamfer")).isArray()) {
+      const QJsonArray ca = args.value(QStringLiteral("chamfer")).toArray();
+      const double d1 = std::fabs(ca.size() > 0 ? ca.at(0).toDouble() : 0.0);
+      const double d2 = std::fabs(ca.size() > 1 ? ca.at(1).toDouble() : d1);
+      EdgeFillet::setChamfer(true, d1, d2);
+      rr = std::max(d1, d2);
+    }
     // oneSide = true: 대칭 편집이 켜진 부품이라도 이번만 한쪽 (FILLET 의 Shift)
-    const bool handled = EdgeFillet::fromViewLines(m_ctx, scene, a, b, args.value(QStringLiteral("r")).toDouble(5.0), msg, ok,
+    const bool handled = EdgeFillet::fromViewLines(m_ctx, scene, a, b, rr, msg, ok,
                                                    hasPicks ? &pk[0] : nullptr, hasPicks ? &pk[1] : nullptr,
                                                    args.value(QStringLiteral("oneSide")).toBool(false));
+    EdgeFillet::setChamfer(false);
     QJsonObject res;
     res.insert(QStringLiteral("ok"), ok);
     res.insert(QStringLiteral("handled"), handled);
@@ -7363,6 +7389,17 @@ QJsonObject AiBridgeServer::toolPlacePart(const QJsonObject &args) {
         pid = pls.at(i);
     if (pid.isEmpty())
       return fail(QStringLiteral("이름이 '%1' 인 배치가 없습니다.").arg(placementName));
+    // hidden = true/false 면 안보이기·보이기만 (투상도도 다시 그림, 2026-12-08)
+    if (args.contains(QStringLiteral("hidden"))) {
+      const bool hide = args.value(QStringLiteral("hidden")).toBool();
+      const int n = PartPlacement::setHiddenWithViews(m_ctx, scene, QStringList{pid}, hide);
+      QJsonObject r;
+      r.insert(QStringLiteral("ok"), true);
+      r.insert(QStringLiteral("name"), placementName);
+      r.insert(QStringLiteral("hidden"), hide);
+      r.insert(QStringLiteral("changed"), n);
+      return r;
+    }
     if (!PartPlacement::setDepth(m_ctx, scene, pid, depth))
       return fail(QStringLiteral("판형 부품 배치는 깊이를 바꿀 수 없습니다 (원본 깊이 그대로)."));
     QJsonObject r;

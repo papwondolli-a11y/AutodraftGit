@@ -44,7 +44,9 @@ struct HoleFeature {
     //   카운터보어 단 → 카운터싱크 원뿔(입구 밖으로 over 만큼 연장) → 드릴(관통 = thickness + over, 막힘 = drillDepth)
     //   → 막힘이면 118° 드릴 끝 원뿔. 탭은 드릴(골 쪽) 지름까지만 (나사산은 별도).
     //   headDepth = 카운터보어·카운터싱크가 끝나는 깊이(탭 나사 시작). 3D 커터·정면 해칭 빼기 공용.
-    static std::vector<QPointF> cutProfile(const MyHole &hole, double thickness, double over, double *headDepth = nullptr);
+    //   arcs = 모서리 R (profileCorners) 의 호 중심 (t, r) 과 반지름 (단면 외형을 호로 되살릴 때)
+    static std::vector<QPointF> cutProfile(const MyHole &hole, double thickness, double over, double *headDepth = nullptr,
+                                           QList<QPair<QPointF, double>> *arcs = nullptr);
     // 정면 단면에서 이 구멍이 차지하는 영역 (top = 입구 중심, dir = 안쪽 방향 단위벡터, thickness = 재료 두께)
     QPainterPath frontArea(const QPointF &top, const QPointF &dir, double thickness) const;
     // 이 쪽(좌측면 = true)에서 구멍 입구가 보이는가

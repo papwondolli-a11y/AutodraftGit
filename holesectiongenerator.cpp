@@ -8,10 +8,12 @@ QPointF HoleSectionGenerator::toWorld(const QPointF &topCenter, const QPointF &w
     return topCenter + widthAxis * u + depthAxis * v;
 }
 
-QList<HoleSectionLine> HoleSectionGenerator::buildLines(const MyHole &hole, const QPointF &topCenter,
+QList<HoleSectionLine> HoleSectionGenerator::buildLines(const MyHole &holeIn, const QPointF &topCenter,
                                                          double materialThickness,
                                                          const QPointF &direction) {
     QList<HoleSectionLine> lines;
+    // 입구 모따기 C 는 단면에서 45° 카운터싱크처럼 (측면도 구멍 원에는 그리지 않음, 2026-12-07)
+    const MyHole hole = holeIn.cutShape();
 
     // 깊이 방향 단위벡터 (0벡터가 들어오면 기본값 +Y로 대체)
     double dlen = std::hypot(direction.x(), direction.y());

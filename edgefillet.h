@@ -24,6 +24,10 @@ public:
     // 둘레 R(곡면을 따라 휘는 모서리) 범위: false = 마주 보는 곧은 면 구간만(기본), true = 접선으로 이어진 전체 (FILLET 모두(A))
     static bool curveAll();
     static void setCurveAll(bool all);
+    // 모서리 C (모따기, CHAMFER 연동 2026-12-07): 켜 두면 fromViewLines·apply 가 R 대신 모따기 기록을 넣는다.
+    //   d1 = 첫 선(A) 쪽 거리, d2 = 둘째 선(B) 쪽 거리. 부른 쪽(ChamferTool)이 끝나면 꺼야 한다
+    static void setChamfer(bool on, double d1 = 0.0, double d2 = 0.0);
+    static bool chamferOn();
     // 둘레 R 기록을 넣고 판 투상도를 다시 그림 (undo 한 단계). 반환 = 기록 UUID
     static QString applyPath(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::FaceView &view,
                              const PlateView::PathFillet &pf, double r, QString *error = nullptr);

@@ -2,6 +2,7 @@
 
 #include <QTransform>
 #include "booltool.h"
+#include "sectionmirrorlinks.h"
 #include "cylinderpart.h"
 #include "extrudefeature.h"
 #include "projectionview.h"
@@ -543,6 +544,10 @@ void drawRevolve(IAppContext *ctx, MyGraphicsScene *scene, const DrawKit &k, con
                           tag);
             }
     } else {
+        // 단면: 축 위·아래 거울상의 마주보는 꼭짓점 잇기 — 속 구멍 입구·턱·끝의 원 모서리 (2026-12-07, 사용자 요청)
+        const QList<QLineF> links = SectionMirrorLinks::links(shape, origin, QPointF(1.0, 0.0));
+        for (int i = 0; i < links.size(); ++i)
+            addTagged(ctx, scene, ef->createLine(links.at(i), k.bodyPen), k.body, tag);
         addTagged(ctx, scene,
                   ef->createHatch(shape, QStringLiteral("ANSI31"), DeepGrooveBearingTable::autoHatchScale(0.0, rMax * 2.0),
                                   90.0, k.hatchPen),
@@ -3133,6 +3138,53 @@ QString PartPlacement::placementOfItem(const QGraphicsItem *item)
     return isPlacementTag(tag) ? uuidOfTag(tag) : QString();
 }
 
+namespace {
+// 배치 안보이기·보이기 한 번 (undo 용) — redo = 새 상태, undo = 옛 상태. 배치 선의 보임도 setHidden 이 맞춤
+class SetPlacementHiddenCommand : public QUndoCommand
+{
+public:
+    SetPlacementHiddenCommand(MyGraphicsScene *scene, const QString &uuid, bool hidden)
+        : m_scene(scene), m_uuid(uuid), m_hidden(hidden)
+    {
+        setText(hidden ? QObject::tr("배치 부품 안보이기") : QObject::tr("배치 부품 보이기"));
+    }
+    void redo() override { PartPlacement::setHidden(m_scene, m_uuid, m_hidden); }
+    void undo() override { PartPlacement::setHidden(m_scene, m_uuid, !m_hidden); }
+
+private:
+    MyGraphicsScene *m_scene;
+    QString m_uuid;
+    bool m_hidden;
+};
+} // namespace
+
+int PartPlacement::setHiddenWithViews(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &placementUuids,
+                                      bool hidden)
+{
+    if (!scene)
+        return 0;
+    QStringList changed;
+    for (int i = 0; i < placementUuids.size(); ++i)
+        if (scene->symbolRegistry()->hasSymbol(placementUuids.at(i)) && isHidden(scene, placementUuids.at(i)) != hidden)
+            changed << placementUuids.at(i);
+    if (changed.isEmpty())
+        return 0;
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(hidden ? QObject::tr("배치 부품 안보이기") : QObject::tr("배치 부품 보이기"));
+    for (int i = 0; i < changed.size(); ++i) {
+        if (undo)
+            undo->push(new SetPlacementHiddenCommand(scene, changed.at(i), hidden));   // push 가 redo 실행
+        else
+            setHidden(scene, changed.at(i), hidden);
+    }
+    // 하우징 판의 투상도를 다시 그림 — drawInHousingView 가 숨긴 배치를 빼고 그림
+    refreshHousings(ctx, scene, true);
+    if (undo)
+        undo->endMacro();
+    return changed.size();
+}
+
 bool PartPlacement::isHidden(MyGraphicsScene *scene, const QString &placementUuid)
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(placementUuid))
@@ -3252,7 +3304,7 @@ bool PartPlacement::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, co
     }
     if (chosen != hide)
         return true;                                    // 메뉴를 닫음 — 다른 메뉴는 띄우지 않음
-    setHidden(scene, id, true);
+    setHiddenWithViews(ctx, scene, QStringList{id}, true);   // 투상도에서도 빠짐 (2026-12-08)
     if (ctx && ctx->commandDock())
         ctx->commandDock()->logMessage(
             QObject::tr("'%1' 을(를) 안보이게 했습니다 — 다시 보려면 3D 기계용 > 배치된 부품 보이기.")

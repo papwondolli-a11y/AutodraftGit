@@ -1,3 +1,4 @@
+#include "borechamfer.h"
 #include "plateview.h"
 #include "partplacement.h"
 
@@ -86,6 +87,58 @@ double dot2(const QPointF &a, const QPointF &b)
 QPointF viewPt(const ViewAxes &ax, double s, double Z)
 {
     return ax.c + ax.u * s - ax.n * Z;
+}
+
+// 단면 모서리 R·C 가 들어간 옆 구멍의 옆모습 선 (2026-12-08, 사용자 요청: 평면도 숨은선에도 구멍 모서리 R)
+//   HoleSectionGenerator::buildLines 와 같은 로컬 좌표 (입구 원점, 깊이 +x, 폭 y). 구멍 빼기 모양(cutProfile)의
+//   윤곽 꺾은선을 축 양쪽(±y)에 그리고, 꺾인 꼭짓점(R 호의 매끈한 이음 빼고)마다 축에 수직인 원 모서리 선을 긋는다.
+//   판 면 위(t = 0 · 두께)의 꼭짓점은 판 외형과 겹치므로 빼고, 축 중심선 한 줄을 더함
+QList<HoleSectionLine> profileSideLines(const MyHole &hole, double thickness)
+{
+    QList<HoleSectionLine> out;
+    const std::vector<QPointF> p = HoleFeature::cutProfile(hole, thickness, 0.0);
+    const int n = int(p.size());
+    if (n < 3)
+        return out;
+    // 윤곽: 첫·끝 점은 축 위(r = 0) — 그 사이 꺾은선
+    for (int k = 1; k + 2 < n; ++k) {
+        const QPointF a = p[size_t(k)], b = p[size_t(k + 1)];
+        if (QLineF(a, b).length() < 1e-9)
+            continue;
+        for (int sg = -1; sg <= 1; sg += 2)
+            out << HoleSectionLine{QLineF(QPointF(a.x(), sg * a.y()), QPointF(b.x(), sg * b.y())),
+                                   HoleSectionLineRole::Base};
+    }
+    // 막힌 구멍 끝(드릴 끝 원뿔)의 축 위 점까지
+    if (!hole.throughHole && n >= 3) {
+        const QPointF a = p[size_t(n - 2)], b = p[size_t(n - 1)];
+        if (QLineF(a, b).length() > 1e-9)
+            for (int sg = -1; sg <= 1; sg += 2)
+                out << HoleSectionLine{QLineF(QPointF(a.x(), sg * a.y()), QPointF(b.x(), sg * b.y())),
+                                       HoleSectionLineRole::Base};
+    }
+    // 꺾인 꼭짓점의 원 모서리 선 (이웃 두 변 방향이 20° 넘게 꺾임 — 호를 쪼갠 점은 7.5° 라 빠짐)
+    for (int k = 1; k + 1 < n; ++k) {
+        const QPointF c = p[size_t(k)];
+        if (c.y() <= 1e-6 || c.x() <= 1e-6 || c.x() >= thickness - 1e-6)
+            continue;
+        const QPointF d1 = c - p[size_t(k - 1)], d2 = p[size_t(k + 1)] - c;
+        const double l1 = std::hypot(d1.x(), d1.y()), l2 = std::hypot(d2.x(), d2.y());
+        if (l1 < 1e-9 || l2 < 1e-9)
+            continue;
+        const double cosA = (d1.x() * d2.x() + d1.y() * d2.y()) / (l1 * l2);
+        if (cosA > std::cos(qDegreesToRadians(20.0)))
+            continue;
+        if (std::fabs(p[size_t(k + 1)].y()) <= 1e-6)
+            continue;                                   // 다음 점이 축 위 (드릴 끝) — 선 없음
+        out << HoleSectionLine{QLineF(QPointF(c.x(), c.y()), QPointF(c.x(), -c.y())), HoleSectionLineRole::Base};
+    }
+    // 축 중심선 (buildLines 의 중심선을 씀)
+    const QList<HoleSectionLine> base = HoleSectionGenerator::buildLines(hole, QPointF(0.0, 0.0), thickness, QPointF(1.0, 0.0));
+    for (int i = 0; i < base.size(); ++i)
+        if (base.at(i).role == HoleSectionLineRole::Center)
+            out << base.at(i);
+    return out;
 }
 
 // 판 위 직선 {P : (P − a0)·u = s} 와 판 경계가 만나는 곳의 법선 방향 좌표 w = (P − a0)·n (정렬, 큰 쪽 = 보는 쪽 앞)
@@ -1405,13 +1458,17 @@ QList<PlateHole> PlateView::computeHoles(MyGraphicsScene *scene, const QString &
             double wTop = ws.last(), wBot = ws.at(ws.size() - 2);
             if (fv.planCut && !segmentBelowCut(ws, fv.wCut, wTop, wBot))
                 continue;
-            const QPointF e2 = a0 + ax.u * sv + ax.n * wTop;
+            // 뒷면 구멍(대칭 편집의 앞뒤 거울 짝, 2026-12-07): 입구 = 보는 쪽 반대 가장 뒤 경계, 방향 = +n
+            const bool far = hi->data(HOLE_DATA_FAR_FACE).toBool();
+            const double wIn = far ? ws.first() : wTop;
+            const QPointF e2 = a0 + ax.u * sv + ax.n * wIn;
             PlateHole h;
             h.hole = mh;
             h.viewId = fv.viewId;
             h.entry = QVector3D(float(e2.x()), float(e2.y()), float(Z));
-            h.dir = QVector3D(float(-ax.n.x()), float(-ax.n.y()), 0.0f);
-            h.thickness = wTop - wBot;
+            h.dir = far ? QVector3D(float(ax.n.x()), float(ax.n.y()), 0.0f)
+                        : QVector3D(float(-ax.n.x()), float(-ax.n.y()), 0.0f);
+            h.thickness = far ? ws.at(1) - ws.first() : wTop - wBot;
             h.item = hi;
             out << h;
             placed = true;
@@ -1472,6 +1529,8 @@ QList<PlateHole> PlateView::computeHoles(MyGraphicsScene *scene, const QString &
     }
     // 조립 2단계: 배치한 축이 이 단면 하우징의 벽을 지나는 곳의 구멍 (3D 커터·투상도 숨은선이 같은 경로로 나옴)
     out << PartPlacement::housingHoles(scene, uuid);
+    // CHAMFER 로 넣은 구멍 면 모따기 (판 기록 BoreChamfers — 배치로 생긴 구멍처럼 구멍 객체가 없는 구멍, 2026-12-07)
+    BoreChamfer::apply(scene, uuid, out);
     return out;
 }
 
@@ -1514,6 +1573,10 @@ void translateDrawing(ProjDrawing &pd, const QPointF &d)
     for (int l = 0; l < 2; ++l)
         for (int i = 0; i < ellipses[l]->size(); ++i)
             (*ellipses[l])[i].c += d;
+    QList<ProjTaggedLine> *tagged[2] = {&pd.visibleTagged, &pd.hiddenTagged};
+    for (int l = 0; l < 2; ++l)
+        for (int i = 0; i < tagged[l]->size(); ++i)
+            (*tagged[l])[i].line.translate(d);
 }
 
 void keyRings(QDataStream &ds, const QList<QPolygonF> &rings)
@@ -1532,6 +1595,7 @@ void keyInfo(QDataStream &ds, const ExtrudeInfo &e)
        << qint32(e.filletDs) << qint32(e.filletDz) << e.filletPath << e.filletPathClosed << e.filletFront << e.plateFront
        << e.sketchConcealed << e.cut << e.through << e.symmetric << e.host << e.viewId << qint32(e.viewKind) << e.merge
        << e.offset << e.depth << e.x0 << e.x1 << e.a0.x() << e.a0.y() << e.angleDeg << qint32(e.boolRole) << e.boolTarget;
+    ds << e.filletChamfer << e.chamferS << e.chamferZ;  // 모따기 C (같은 꼭짓점의 R ↔ C 를 구별)
     ds << qint32(e.filletPathPts.size());
     for (int k = 0; k < e.filletPathPts.size(); ++k)
         ds << e.filletPathPts.at(k).x() << e.filletPathPts.at(k).y();
@@ -1714,7 +1778,19 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
             //   (예전엔 드릴 지름 숨은선 두 줄만 그려 탭·막힌 구멍 끝이 정면도에 나타나지 않았음)
             const QPointF e(h.entry.x(), h.entry.y());
             const QPointF d(h.dir.x(), h.dir.y());
-            const QList<HoleSectionLine> lines = HoleSectionGenerator::buildLines(h.hole, e, h.thickness, d);
+            // 단면 모서리 R·C 가 있으면 구멍 빼기 모양 그대로 (2026-12-08)
+            QList<HoleSectionLine> lines;
+            if (h.hole.profileCorners.isEmpty()) {
+                lines = HoleSectionGenerator::buildLines(h.hole, e, h.thickness, d);
+            } else {
+                const double dl = std::hypot(d.x(), d.y());
+                const QPointF du = dl > 1e-12 ? d / dl : QPointF(1.0, 0.0), wv(-du.y(), du.x());
+                lines = profileSideLines(h.hole, h.thickness);
+                for (int k = 0; k < lines.size(); ++k) {
+                    const QLineF l = lines.at(k).line;
+                    lines[k].line = QLineF(e + du * l.p1().x() + wv * l.p1().y(), e + du * l.p2().x() + wv * l.p2().y());
+                }
+            }
             for (int k = 0; k < lines.size(); ++k) {
                 if (lines.at(k).line.length() < 1e-9)
                     continue;
@@ -1899,8 +1975,12 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
             // 회전체 구멍과 같은 모양 (사용자 요청 2026-12-02): 드릴·드릴 끝·탭 나사산·카운터보어 = 숨은선, 축 = 중심선.
             //   구멍 단면 선(로컬: 입구 원점, 깊이 +x, 폭 y)을 이 뷰 좌표 (s, Z) 로 옮김 — 깊이는 뷰에 투영된 비율로 줄임
             const double k = (sf - se) / std::max(1e-12, std::fabs(L) > 1e-12 ? L : 1.0);
+            // 단면 모서리 R·C 가 있으면 구멍 빼기 모양 그대로 — 평면도 숨은선에도 R (2026-12-08)
             const QList<HoleSectionLine> lines =
-                HoleSectionGenerator::buildLines(h.hole, QPointF(0.0, 0.0), h.thickness, QPointF(1.0, 0.0));
+                (h.hole.profileCorners.isEmpty() &&
+                 !(h.fromSection && (h.hole.edgeChamfer > 0.0 || h.hole.exitChamfer > 0.0)))   // 배치 구멍 모따기 C 도
+                    ? HoleSectionGenerator::buildLines(h.hole, QPointF(0.0, 0.0), h.thickness, QPointF(1.0, 0.0))
+                    : profileSideLines(h.hole, h.thickness);
             for (int i2 = 0; i2 < lines.size(); ++i2) {
                 const QLineF &ln = lines.at(i2).line;
                 const QLineF v(viewPt(ax, se + ln.p1().x() * k, e.z() + ln.p1().y()),
@@ -2001,8 +2081,20 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
         const QPointF cv = viewPt(ax, sgn * cc.x(), cc.y());
         const double tolA = std::max(tol * 20.0, r * 1e-3);
         // 접점 두 개 (s 쪽 면 / Z 쪽 면)
-        const QPointF q0 = viewPt(ax, sgn * cc.x(), cc.y() - fb.filletDz * r);
-        const QPointF q1 = viewPt(ax, sgn * (cc.x() - fb.filletDs * r), cc.y());
+        //   모따기 C (2026-12-07): 빗변 두 끝 — Z 쪽 면 위 (s + ds·a, z) · s 쪽 면 위 (s, z + dz·b)
+        const bool chamfer = fb.filletChamfer;
+        const QPointF q0 = chamfer ? viewPt(ax, sgn * (fb.filletS + fb.filletDs * fb.chamferS), fb.filletZ)
+                                   : viewPt(ax, sgn * cc.x(), cc.y() - fb.filletDz * r);
+        const QPointF q1 = chamfer ? viewPt(ax, sgn * fb.filletS, fb.filletZ + fb.filletDz * fb.chamferZ)
+                                   : viewPt(ax, sgn * (cc.x() - fb.filletDs * r), cc.y());
+        // 모따기: 꼭짓점 쪽 판정용 빗변 (뷰 좌표) — 빗변에서 꼭짓점 쪽이 조각 자리
+        const QPointF cornerPt = viewPt(ax, sgn * fb.filletS, fb.filletZ);
+        const QLineF hyp(q0, q1);
+        double cornerSide = 0.0;                        // 꼭짓점이 빗변의 어느 쪽인가 (부호)
+        if (chamfer && hyp.length() > 1e-12) {
+            const QPointF hd = q1 - q0;
+            cornerSide = (hd.x() * (cornerPt.y() - q0.y()) - hd.y() * (cornerPt.x() - q0.x())) > 0.0 ? 1.0 : -1.0;
+        }
         const double snapD = std::max(0.1, r * 0.01);   // 이 안의 선 끝은 접점에 정확히 맞춤
         // 호가 이어 줄 면 선(접점에 닿는 선)이 숨은선뿐이면 호도 숨은선 (예: 평면도에서 속 빈 공간 모서리에 넣은 R)
         bool arcHidden = false;
@@ -2029,7 +2121,15 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
             const double dl = std::hypot(dm.x(), dm.y());
             if (dl > 1e-9) {
                 const double rr = fb.cut ? r + std::max(0.05, r * 0.02) : r - std::max(0.05, r * 0.02);
-                const QPointF pm = cc + dm / dl * rr;   // (s, Z)
+                QPointF pm = cc + dm / dl * rr;         // (s, Z)
+                if (chamfer) {
+                    // 모따기: 빗변 가운데에서 빈 곳 쪽으로 조금 (깎기 = 꼭짓점 쪽, 살 붙이기 = 반대쪽)
+                    const QPointF hm(fb.filletS + fb.filletDs * fb.chamferS * 0.5, fb.filletZ + fb.filletDz * fb.chamferZ * 0.5);
+                    const QPointF toCorner = QPointF(fb.filletS, fb.filletZ) - hm;
+                    const double tl = std::hypot(toCorner.x(), toCorner.y());
+                    const double dd = std::max(0.05, r * 0.02);
+                    pm = tl > 1e-9 ? hm + toCorner / tl * (fb.cut ? dd : -dd) : hm;
+                }
                 const QVector3D toward(float(ax.n.x()), float(ax.n.y()), 0.0f);
                 bool anyClear = false;
                 const int nS = 5;
@@ -2055,7 +2155,7 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
                 const QLineF &ln = lists[l]->at(k);
                 // 호 위의 꺾은선 조각 (조각 외형) → 아래에서 호 하나로 다시 그림
                 const QPointF m0 = ln.center();
-                if (std::fabs(QLineF(ln.p1(), cv).length() - r) < tolA && std::fabs(QLineF(ln.p2(), cv).length() - r) < tolA &&
+                if (!chamfer && std::fabs(QLineF(ln.p1(), cv).length() - r) < tolA && std::fabs(QLineF(ln.p2(), cv).length() - r) < tolA &&
                     QLineF(m0, cv).length() <= r + tolA && vp.boundingRect().adjusted(-tolA, -tolA, tolA, tolA).contains(m0))
                     continue;
                 // 조각 경계에서 선을 나눠, 조각 자리 안(호 바깥쪽) 부분만 버림 — 면 선이 접점에서 정확히 끝나게
@@ -2095,6 +2195,14 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
                     // 호 바깥쪽이면 조각 자리 (원에 아주 가까운 조각도 — 접점 위로 남던 0.66 mm 선)
                     bool inPiece = (vp.containsPoint(m, Qt::OddEvenFill) || edgeD < 0.1) &&
                                    QLineF(m, cv).length() > r + std::max(tol, 1e-6);
+                    if (chamfer) {
+                        // 모따기: 빗변에서 꼭짓점 쪽 (삼각형 조각 자리) 이면 버림
+                        const QPointF hd = q1 - q0;
+                        const double hl = std::hypot(hd.x(), hd.y());
+                        const double side = hl > 1e-12 ? (hd.x() * (m.y() - q0.y()) - hd.y() * (m.x() - q0.x())) / hl : 0.0;
+                        inPiece = (vp.containsPoint(m, Qt::OddEvenFill) || edgeD < 0.1) &&
+                                  side * cornerSide > std::max(tol, 1e-6);
+                    }
                     if (inPiece && (keepS || keepZ)) {
                         const double near = std::max(0.1, tol * 10.0);
                         if ((keepS && segDist(piece.p1(), cornerV, q0) < near && segDist(piece.p2(), cornerV, q0) < near) ||
@@ -2117,6 +2225,16 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
                 }
             }
             *lists[l] = kept;
+        }
+        if (chamfer) {
+            // 모서리 C: 빗변 직선 하나 (지우면 이 모따기 기록도 지움)
+            if (hyp.length() > tol) {
+                ProjTaggedLine tl;
+                tl.line = hyp;
+                tl.extrudeId = fb.uuid;
+                (arcHidden ? out.hiddenTagged : out.visibleTagged) << tl;
+            }
+            continue;
         }
         // 호 하나: 시작 = 접점 (s 쪽 면), 끝 = 접점 (Z 쪽 면), 반시계로 90°
         double a0 = std::atan2(q0.y() - cv.y(), q0.x() - cv.x()), a1 = std::atan2(q1.y() - cv.y(), q1.x() - cv.x());
@@ -2143,6 +2261,7 @@ ProjDrawing PlateView::build(const ExtrudeInfo &ei, int kind, const QPointF &a0,
         out.hidden.clear();
         out.hiddenCircles.clear();
         out.hiddenEllipses.clear();
+        out.hiddenTagged.clear();
     } else {
         // 보이는 선과 같은 자리에 겹친 숨은선은 뺀다 (제도 관례: 실선이 우선).
         //   예: 좌측면도에서 판 윗선 위에 반대편 블록 모서리 숨은선이 겹쳐 점선이 함께 보였음
@@ -2776,6 +2895,18 @@ QPolygonF PlateView::filletRing(double s, double z, int ds, int dz, double r, do
     return p;
 }
 
+QPolygonF PlateView::chamferRing(double s, double z, int ds, int dz, double a, double b, double over)
+{
+    // 빗변 두 끝: Z 쪽 면 위 (s + ds·a, z) · s 쪽 면 위 (s, z + dz·b). filletRing 의 두 접점 자리와 같은 짜임
+    //   (R 호 대신 곧은 빗변) — 두 직선 변은 반대쪽으로 over 만큼 내밀어 맞닿은 면에 얇은 막·틈이 생기지 않게
+    QPolygonF p;
+    p << QPointF(s - ds * over, z - dz * over) << QPointF(s + ds * a, z - dz * over) << QPointF(s + ds * a, z)
+      << QPointF(s, z + dz * b) << QPointF(s - ds * over, z + dz * b);
+    if (ringSigned(p) < 0.0)
+        std::reverse(p.begin(), p.end());               // 바깥 고리 = 반시계
+    return p;
+}
+
 bool PlateView::edgeCornerAt(MyGraphicsScene *scene, const QPointF &pos, double tol, EdgeCorner &out, QString *why)
 {
     QString plate;
@@ -3080,8 +3211,18 @@ bool PlateView::filletSection(MyGraphicsScene *scene, const QString &plateUuid, 
         fs += a0.x();
         fz += a0.y();
     }
-    info.rings = QList<QPolygonF>{filletRing(fs, fz, pr.value(QStringLiteral("FilletDs")).toInt(),
-                                             pr.value(QStringLiteral("FilletDz")).toInt(), r, kFilletOver)};
+    // 모따기 C (2026-12-07): 같은 사분면 조각이지만 빗변 — r = 두 거리 중 큰 값, ChamferS·ChamferZ = 두 거리
+    const bool chamfer = pr.value(QStringLiteral("Chamfer")).toBool();
+    const double ca = chamfer ? pr.value(QStringLiteral("ChamferS"), r).toDouble() : 0.0;
+    const double cb = chamfer ? pr.value(QStringLiteral("ChamferZ"), r).toDouble() : 0.0;
+    if (chamfer && (ca <= 1e-6 || cb <= 1e-6))
+        return false;
+    const int fds = pr.value(QStringLiteral("FilletDs")).toInt(), fdz = pr.value(QStringLiteral("FilletDz")).toInt();
+    info.rings = QList<QPolygonF>{chamfer ? chamferRing(fs, fz, fds, fdz, ca, cb, kFilletOver)
+                                          : filletRing(fs, fz, fds, fdz, r, kFilletOver)};
+    info.filletChamfer = chamfer;
+    info.chamferS = ca;
+    info.chamferZ = cb;
     info.a0 = a0;
     info.angleDeg = pr.value(QStringLiteral("FilletAngle")).toDouble();
     info.x0 = w0;

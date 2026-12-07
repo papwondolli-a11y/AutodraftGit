@@ -341,6 +341,7 @@ void HoleItem::scale(const MyVector &base, double scaleFactor) {
     m_data.diameter *= f;
     if (m_data.hasCounterbore) m_data.cbDiameter *= f;
     if (m_data.hasCountersink) m_data.csDiameter *= f;
+    m_data.edgeChamfer *= f;
     m_isShapeValid = false;
     updateGrips();
     update();
@@ -391,6 +392,7 @@ QMap<QString, QVariant> HoleItem::getProperties() const {
     props["HasCountersink"] = m_data.hasCountersink;
     props["CsDiameter"] = m_data.csDiameter;
     props["CsAngle"] = m_data.csAngle;
+    props["EdgeChamfer"] = m_data.edgeChamfer;          // 입구 모따기 C (단면·3D 만)
     props["SymbolStyle"] = (m_data.symbolStyle == HoleSymbolStyle::Graphic) ? "Graphic" : "Text";
     props["RenderMode"] = (m_data.renderMode == HoleRenderMode::Right) ? "Right"
                           : (m_data.renderMode == HoleRenderMode::Left) ? "Left" : "Full";
@@ -424,6 +426,7 @@ bool HoleItem::setProperty(const QString &key, const QVariant &value) {
     else if (key == "HasCountersink") m_data.hasCountersink = value.toBool();
     else if (key == "CsDiameter") m_data.csDiameter = value.toDouble();
     else if (key == "CsAngle") m_data.csAngle = value.toDouble();
+    else if (key == "EdgeChamfer") m_data.edgeChamfer = std::max(0.0, value.toDouble());
     else if (key == "SymbolStyle") m_data.symbolStyle = (value.toString() == "Graphic") ? HoleSymbolStyle::Graphic : HoleSymbolStyle::Text;
     else if (key == "RenderMode") {
         QString s = value.toString();

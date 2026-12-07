@@ -1678,9 +1678,11 @@ void sideFilletAxes(const ExtrudeInfo &fi, QPointF &n, QPointF &u)
 // R 이 들어가는 r×r 사각 (s, Z) — 원래는 전부 재료 (바깥 모서리)
 QPainterPath sideFilletBox(const ExtrudeInfo &fi)
 {
-    const double r = fi.filletR;
+    // 모서리 C (2026-12-07): a×b 사각 (s 쪽 a, Z 쪽 b)
+    const double rs = fi.filletChamfer ? fi.chamferS : fi.filletR;
+    const double rz = fi.filletChamfer ? fi.chamferZ : fi.filletR;
     QPainterPath box;
-    box.addRect(QRectF(QPointF(fi.filletS, fi.filletZ), QPointF(fi.filletS + fi.filletDs * r, fi.filletZ + fi.filletDz * r))
+    box.addRect(QRectF(QPointF(fi.filletS, fi.filletZ), QPointF(fi.filletS + fi.filletDs * rs, fi.filletZ + fi.filletDz * rz))
                     .normalized());
     return box;
 }
@@ -1688,8 +1690,9 @@ QPainterPath sideFilletBox(const ExtrudeInfo &fi)
 // R 사각의 Z 범위
 void sideFilletZRange(const ExtrudeInfo &fi, double &z0, double &z1)
 {
-    z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
-    z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+    const double rz = fi.filletChamfer ? fi.chamferZ : fi.filletR;   // 모서리 C: Z 쪽 길이
+    z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * rz);
+    z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * rz);
 }
 
 // R 사각이 판 위에서 차지하는 자리 (도면 X, Y) = s 범위 × w 범위(x0~x1)
@@ -1699,7 +1702,8 @@ QPainterPath sideFilletFootprint(const ExtrudeInfo &fi)
     sideFilletAxes(fi, n, u);
     // 바깥 면 쪽(filletS)은 판 밖으로 조금 내밂 (2026-12-06): 기록 위치가 84.99999 처럼 면에서 아주 조금 안쪽이면
     //   Z 구간 모양에서 이 자리를 뺀 뒤 두께 0 에 가까운 얇은 판이 남아 3D 보기에 날개처럼 보였음
-    const double s0 = fi.filletS - fi.filletDs * 0.05, s1 = fi.filletS + fi.filletDs * fi.filletR;
+    const double s0 = fi.filletS - fi.filletDs * 0.05,
+                 s1 = fi.filletS + fi.filletDs * (fi.filletChamfer ? fi.chamferS : fi.filletR);   // 모서리 C: s 쪽 길이
     QPolygonF poly;
     poly << fi.a0 + u * s0 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x0 << fi.a0 + u * s1 + n * fi.x1
          << fi.a0 + u * s0 + n * fi.x1;
@@ -1748,7 +1752,7 @@ QPainterPath sideFilletRestAt(const ExtrudeInfo &fi, double z)
 void sideFilletSpansAt(const ExtrudeInfo &fi, const QPainterPath &mat, double sm, QList<double> &spans);
 void sideFilletSpans(const ExtrudeInfo &fi, const QPainterPath &mat, QList<double> &spans)
 {
-    sideFilletSpansAt(fi, mat, fi.filletS + fi.filletDs * fi.filletR * 0.5, spans);
+    sideFilletSpansAt(fi, mat, fi.filletS + fi.filletDs * (fi.filletChamfer ? fi.chamferS : fi.filletR) * 0.5, spans);
 }
 
 // 같은 계산을 가로 위치 sm 에서 (2026-12-06: 기둥을 s 띠로 나눠 띠마다 끝을 잼)
@@ -2020,6 +2024,8 @@ bool fillet3Of(const ExtrudeInfo &ei, const QString &uuid, Fillet3 &f)
 {
     if (!ei.edgeFillet || ei.filletPath || ei.filletR <= 1e-9 || ei.rings.isEmpty())
         return false;                                   // 둘레 R 은 사분면 모서리가 아님 (연결 조각 없음)
+    if (ei.filletChamfer)
+        return false;                                   // 모서리 C (모따기): 둥근 연결 조각 없음 (2026-12-07)
     if (ei.filletFree) {
         // 원호–직선 R (살 붙이기, 2026-12-05): 꼭짓점 = 직선과 원이 만나던 각진 점 P, 조각 쪽 = P → R 호 중심 방향
         //   (사용자 보고: 리브 위 하우징과 잇는 원호 R 이 리브의 둥근 세로 모서리 밖으로 삐져나와 Blender 에서 깨져 보였음
@@ -3036,10 +3042,12 @@ void sideRestColumns(const ExtrudeInfo &fi, const QPainterPath &rest, const QLis
     if (mid.isEmpty())
         return;
     // s 경계: R 사각 s 범위를 nS 등분, 맨 바깥 경계는 판 면에 딱 붙어 재료가 안 잡힐 수 있어 살짝 안쪽에서 잼
-    const double s0 = std::min(fi.filletS, fi.filletS + fi.filletDs * fi.filletR);
-    const double s1 = std::max(fi.filletS, fi.filletS + fi.filletDs * fi.filletR);
-    const double z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
-    const double z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * fi.filletR);
+    const double rsLen = fi.filletChamfer ? fi.chamferS : fi.filletR;   // 모서리 C: a×b 사각
+    const double rzLen = fi.filletChamfer ? fi.chamferZ : fi.filletR;
+    const double s0 = std::min(fi.filletS, fi.filletS + fi.filletDs * rsLen);
+    const double s1 = std::max(fi.filletS, fi.filletS + fi.filletDs * rsLen);
+    const double z0 = std::min(fi.filletZ, fi.filletZ + fi.filletDz * rzLen);
+    const double z1 = std::max(fi.filletZ, fi.filletZ + fi.filletDz * rzLen);
     const int nS = sideRestGridCount(fi);
     const double eps = std::min(1e-2, (s1 - s0) * 1e-3);
     QList<QList<double>> at;   // 노드 (q, k) → at[q * (nS + 1) + k] 의 구간
@@ -3381,8 +3389,11 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             //   (2026-12-05, 사용자 보고: Blender 모서리에 작은 홈 — 합친 받침판은 윗면이 위 리브와 겹치게 0.1 올라가
             //    있어, 0.05 만 내민 곧은 커터는 0.05 두께 턱을 남기고 0.8 내민 감김 커터와 만나는 곳에 단차가 생겼음)
             if (ei.edgeFillet && !ei.filletPath && !ei.filletFree && ei.filletR > 1e-9)
-                c.rings = QList<QPolygonF>{PlateView::filletRing(ei.filletS, ei.filletZ, ei.filletDs, ei.filletDz,
-                                                                 ei.filletR, 0.3)};
+                c.rings = QList<QPolygonF>{ei.filletChamfer
+                                               ? PlateView::chamferRing(ei.filletS, ei.filletZ, ei.filletDs, ei.filletDz,
+                                                                        ei.chamferS, ei.chamferZ, 0.3)   // 모서리 C
+                                               : PlateView::filletRing(ei.filletS, ei.filletZ, ei.filletDs, ei.filletDz,
+                                                                       ei.filletR, 0.3)};
             // 측면·평면에서 넣은 바깥 모서리 R(깎기)은 "<호스트>_R깎기N" — Blender 에서 판들을 합친 뒤, 합친 회전체(하우징)를
             //   더하기 전에 뺀다. 판 모서리를 둥글게 하는 커터가 그 모서리 끝에 붙은 하우징까지 파지 않게 (3D 보기와 같은 결과)
             const bool plateEdgeR = ei.edgeFillet && !ei.filletFront && !ei.filletPath && !ei.filletFree;

@@ -145,6 +145,9 @@ public:
     static bool filletFits(MyGraphicsScene *scene, const EdgeCorner &c, double r);
     // R 조각 단면 (뷰 좌표 s, Z): 꼭짓점 쪽 R×R 사각 − R 원. over = 두 직선 변을 반대쪽으로 내미는 길이
     static QPolygonF filletRing(double s, double z, int ds, int dz, double r, double over);
+    // 모따기 조각 단면 (뷰 좌표 s, Z, 2026-12-07): 꼭짓점 (s, z) 에서 사분면 (ds, dz) 쪽으로 s 방향 a · Z 방향 b 를
+    //   잇는 빗변까지의 삼각형. over = 두 직선 변을 반대쪽으로 내미는 길이 (filletRing 과 같은 규칙)
+    static QPolygonF chamferRing(double s, double z, int ds, int dz, double a, double b, double over);
     // ── 둘레 R (곡면을 따라 휘는 모서리, 2026-12-01) ─────────────────────────
     //   보조 투상도·측면도에서 꼭짓점이 판 외곽 곡면(R) 윤곽의 끝이면 그 면(윗면/아랫면) 모서리를 경로를 따라 깎는다.
     //   all = false: 그 뷰가 마주 보는 곧은 면 구간만 / true: 접선으로 이어진 모서리 전체 (둥근 판이면 한 바퀴)

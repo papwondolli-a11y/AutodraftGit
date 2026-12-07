@@ -43,17 +43,25 @@ QPointF localPos(const HoleItem *h)
     return h->holeData().position.toPointF();
 }
 
-// 장면에서 점 q 가까이(kSame)에 있는 구멍이 있나 (skip 은 빼고)
-bool holeNear(MyGraphicsScene *scene, const QPointF &q, const QList<HoleItem *> &extra)
+// 뒷면 구멍 표시 (HOLE_DATA_FAR_FACE)
+bool isFar(const QGraphicsItem *h)
 {
-    const QList<QGraphicsItem *> items = scene->items(QRectF(q.x() - 1.0, q.y() - 1.0, 2.0, 2.0));
+    return h && h->data(HOLE_DATA_FAR_FACE).toBool();
+}
+
+// 장면에서 점 q 가까이(kSame)에 같은 면(far = 뒷면 구멍인가)의 구멍이 있나. anyFace = 면을 가리지 않음 (관통 구멍)
+//   뒷면 구멍은 늘 숨겨져 있어 영역 검색(items(rect))에 안 잡힐 수 있으므로 장면 전체 목록에서 찾음
+bool holeNear(MyGraphicsScene *scene, const QPointF &q, const QList<HoleItem *> &extra, bool far = false,
+              bool anyFace = true)
+{
+    const QList<QGraphicsItem *> items = scene->items();
     for (int i = 0; i < items.size(); ++i) {
         const HoleItem *h = dynamic_cast<const HoleItem *>(items.at(i));
-        if (h && QLineF(scenePos(h), q).length() < kSame)
+        if (h && (anyFace || isFar(h) == far) && QLineF(scenePos(h), q).length() < kSame)
             return true;
     }
     for (int i = 0; i < extra.size(); ++i) {
-        if (QLineF(scenePos(extra.at(i)), q).length() < kSame)
+        if ((anyFace || isFar(extra.at(i)) == far) && QLineF(scenePos(extra.at(i)), q).length() < kSame)
             return true;
     }
     return false;
@@ -125,9 +133,12 @@ void HoleSymLink::setForceOneSide(bool on)
     g_forceOneSide = on;
 }
 
-QList<QTransform> HoleSymLink::mirrorsAt(MyGraphicsScene *scene, const QPointF &p, QString *owner)
+QList<QTransform> HoleSymLink::mirrorsAt(MyGraphicsScene *scene, const QPointF &p, QString *owner, QList<bool> *farFlips)
 {
     QList<QTransform> out;
+    QList<bool> flips;                                  // out 과 같은 순서: 거울이 보는 방향(앞뒤)을 뒤집나
+    if (farFlips)
+        farFlips->clear();
     if (!scene)
         return out;
     PartPlacement::CacheScope cache(scene);
@@ -147,9 +158,10 @@ QList<QTransform> HoleSymLink::mirrorsAt(MyGraphicsScene *scene, const QPointF &
             return out;
         const QList<PartSymmetry::ViewMirror> vms = PartSymmetry::viewMirrors(pl, a0, fv.n, fv.u);
         for (int i = 0; i < vms.size(); ++i) {
-            const QTransform t = PartSymmetry::viewTransform(vms.at(i), fv.center, fv.n, fv.u);
-            if (QLineF(t.map(p), p).length() >= kSame)
-                out << t;
+            // en < 0 = 보는 방향과 수직인 대칭면도 뒤집음 → 짝은 반대쪽(뒷)면에서 파고듦.
+            //   이 경우 도면 자리가 같아도(자기 자리) 짝을 만든다 (2026-12-07: 측면도 탭 구멍의 좌우 대칭 짝이 빠졌음)
+            out << PartSymmetry::viewTransform(vms.at(i), fv.center, fv.n, fv.u);
+            flips << (vms.at(i).en < 0);
         }
     } else {
         // ② 정면도 (판 공간 안): 좌우·상하 대칭면 (앞뒤는 정면 구멍에 적용하지 않음)
@@ -165,19 +177,27 @@ QList<QTransform> HoleSymLink::mirrorsAt(MyGraphicsScene *scene, const QPointF &
             out << QTransform(1, 0, 0, -1, 0, 2.0 * pl.yc);
         if (pl.x && pl.y)
             out << QTransform(-1, 0, 0, -1, 2.0 * pl.xc, 2.0 * pl.yc);
+        for (int i = 0; i < out.size(); ++i)
+            flips << false;                             // 정면 구멍은 앞뒤 거울을 쓰지 않음
     }
-    // 같은 자리로 가는 변환은 하나만 (대칭면 위 구멍의 거울 = 자기 자신은 위에서 뺌)
+    // 같은 자리·같은 면으로 가는 변환은 하나만 (대칭면 위 구멍의 같은 면 거울 = 자기 자신은 뺌)
     QList<QTransform> uniq;
+    QList<bool> uniqFlips;
     for (int i = 0; i < out.size(); ++i) {
         const QPointF q = out.at(i).map(p);
-        if (QLineF(q, p).length() < kSame)
+        const bool f = flips.at(i);
+        if (!f && QLineF(q, p).length() < kSame)
             continue;
         bool dup = false;
         for (int j = 0; j < uniq.size() && !dup; ++j)
-            dup = QLineF(uniq.at(j).map(p), q).length() < kSame;
-        if (!dup)
+            dup = uniqFlips.at(j) == f && QLineF(uniq.at(j).map(p), q).length() < kSame;
+        if (!dup) {
             uniq << out.at(i);
+            uniqFlips << f;
+        }
     }
+    if (farFlips)
+        *farFlips = uniqFlips;
     return uniq;
 }
 
@@ -193,7 +213,8 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
         if (!h || !h->scene())
             continue;
         const QPointF sp = scenePos(h);
-        const QList<QTransform> ts = mirrorsAt(scene, sp);
+        QList<bool> flips;
+        const QList<QTransform> ts = mirrorsAt(scene, sp, nullptr, &flips);
         if (ts.isEmpty())
             continue;
         QString group = h->data(HOLE_DATA_SYM_GROUP).toString();
@@ -202,11 +223,17 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
         const QTransform toLocal = toScene.inverted(&inv);
         if (!inv)
             continue;
+        const bool through = h->holeData().throughHole;
         for (int k = 0; k < ts.size(); ++k) {
             const QTransform &t = ts.at(k);
             const QPointF q = t.map(sp);
-            // 거울 자리에 이미 구멍이 있음 (가운데 기준으로 퍼진 배열 등) — 만들지 않음
-            if (holeNear(scene, q, created))
+            // 짝이 파고드는 면: 앞뒤를 뒤집는 거울이면 원본과 반대 면 (2026-12-07)
+            //   관통 구멍은 앞뒤 거울이 자기 자신(같은 구멍) — 면을 가리지 않고 같은 자리 구멍이 있으면 건너뜀
+            const bool far = !through && (isFar(h) != flips.at(k));
+            if (through && QLineF(q, sp).length() < kSame)
+                continue;
+            // 거울 자리(같은 면)에 이미 구멍이 있음 (가운데 기준으로 퍼진 배열 등) — 만들지 않음
+            if (holeNear(scene, q, created, far, through))
                 continue;
             if (group.isEmpty()) {
                 group = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -224,6 +251,8 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
             const QString gid = QUuid::createUuid().toString();
             copy->setData(HOLE_DATA_GROUP_ID, gid);
             copy->setData(HOLE_DATA_SYM_GROUP, group);
+            if (far)
+                copy->setData(HOLE_DATA_FAR_FACE, true); // 뒷면에서 파고드는 짝 — 화면에서는 숨김 (applyConcealedHoles)
             if (undo)
                 undo->push(new AddEntityCommand(scene, copy));
             else
@@ -232,6 +261,9 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
             const double rr = std::max(1.0, data.outerRadius());
             const QRectF r(q.x() - rr, q.y() - rr, 2.0 * rr, 2.0 * rr);
             area = area.isNull() ? r : area.united(r);
+            // 뒷면 구멍은 앞면에서 보이지 않으므로 중심선을 만들지 않음 (같은 자리면 앞면 구멍 중심선과 겹침)
+            if (far)
+                continue;
             // 중심선도 거울로 복사 (구멍P 의 반경 방향 중심선도 그대로 뒤집힘)
             const QList<QGraphicsItem *> lines = centerLines(h);
             for (int m = 0; m < lines.size(); ++m) {
@@ -300,6 +332,9 @@ QList<HoleItem *> HoleSymLink::partners(const HoleItem *hole)
 QTransform HoleSymLink::relation(const QPointF &a, const QPointF &b)
 {
     const double tol = 1e-3;
+    // 같은 자리 = 앞뒤 거울 짝 (측면도·평면도의 뒷면 구멍, 2026-12-07) — 같은 방향·같은 양으로 따라감
+    if (std::fabs(a.x() - b.x()) < tol && std::fabs(a.y() - b.y()) < tol)
+        return QTransform();
     if (std::fabs(a.y() - b.y()) < tol)
         return QTransform(-1, 0, 0, 1, a.x() + b.x(), 0);                 // 좌우 거울
     if (std::fabs(a.x() - b.x()) < tol)
@@ -478,11 +513,18 @@ QList<HoleItem *> HoleSymLink::unpaired(MyGraphicsScene *scene, const QString &p
             continue;
         const QPointF sp = scenePos(h);
         QString owner;
-        const QList<QTransform> ts = mirrorsAt(scene, sp, &owner);
+        QList<bool> flips;
+        const QList<QTransform> ts = mirrorsAt(scene, sp, &owner, &flips);
         if (owner != a)
             continue;
+        const bool through = h->holeData().throughHole;
         for (int k = 0; k < ts.size(); ++k) {
-            if (!holeNear(scene, ts.at(k).map(sp), QList<HoleItem *>())) {
+            const QPointF q = ts.at(k).map(sp);
+            if (through && QLineF(q, sp).length() < kSame)
+                continue;                               // 관통 구멍의 앞뒤 거울 = 자기 자신
+            // 같은 면의 구멍만 짝으로 셈 (뒷면 거울 짝은 같은 자리의 뒷면 구멍, 2026-12-07)
+            const bool far = !through && (isFar(h) != flips.at(k));
+            if (!holeNear(scene, q, QList<HoleItem *>(), far, through)) {
                 out << h;
                 break;
             }
@@ -500,21 +542,34 @@ bool HoleSymLink::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, cons
     const QList<QGraphicsItem *> items = scene->items(QRectF(pos.x() - 2.0, pos.y() - 2.0, 4.0, 4.0));
     for (int i = 0; i < items.size() && !hole; ++i) {
         HoleItem *h = dynamic_cast<HoleItem *>(items.at(i));
-        if (h && !partners(h).isEmpty() && QLineF(scenePos(h), pos).length() <= h->holeData().outerRadius() + 2.0)
+        // 화면에 보이는 구멍만 (뒷면 구멍은 같은 자리 앞면 구멍과 겹쳐 늘 숨김 — 앞면 구멍으로 다룸)
+        if (h && h->isVisible() && !isFar(h) && !partners(h).isEmpty() &&
+            QLineF(scenePos(h), pos).length() <= h->holeData().outerRadius() + 2.0)
             hole = h;
     }
     if (!hole)
         return false;
     const QList<HoleItem *> mates = partners(hole);
+    // 개수는 화면에 보이는 앞면 구멍 기준, 뒷면 구멍 수는 따로 (2026-12-07 — 예전엔 숨은 뒷면 짝까지 세어 헷갈렸음)
+    int front = 1, back = 0;
+    for (int i = 0; i < mates.size(); ++i) {
+        if (isFar(mates.at(i)))
+            ++back;
+        else
+            ++front;
+    }
     QMenu menu;
-    menu.addSection(QCoreApplication::translate("HoleSymLink", "대칭 짝 구멍 (%1개)").arg(mates.size() + 1));
+    menu.addSection(back > 0 ? QCoreApplication::translate("HoleSymLink", "대칭 짝 구멍 (%1개, 뒷면 %2개)").arg(front).arg(back)
+                             : QCoreApplication::translate("HoleSymLink", "대칭 짝 구멍 (%1개)").arg(front));
     QAction *sel = menu.addAction(QCoreApplication::translate("HoleSymLink", "짝 구멍 선택"));
     QAction *cut = menu.addAction(QCoreApplication::translate("HoleSymLink", "대칭 짝 끊기"));
     QAction *chosen = menu.exec(QCursor::pos());
     if (chosen == sel) {
+        // 보이는 짝만 선택 (숨긴 뒷면 구멍은 옮기기·지우기 때 짝으로 따라감)
         hole->setSelected(true);
         for (int i = 0; i < mates.size(); ++i)
-            mates.at(i)->setSelected(true);
+            if (mates.at(i)->isVisible())
+                mates.at(i)->setSelected(true);
     } else if (chosen == cut) {
         unlink(ctx, hole);
         if (ctx)
@@ -531,19 +586,60 @@ void HoleSymLink::unlink(IAppContext *ctx, HoleItem *hole)
     if (old.isEmpty())
         return;
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
-    // 짝이 하나뿐이면 남는 쪽도 묶음에서 뺌 (혼자 남은 묶음 표시가 남지 않게)
-    const QList<HoleItem *> mates = partners(hole);
+    // 같은 자리의 반대 면 짝(앞면 ↔ 뒷면 구멍)은 이 구멍과 함께 묶음에서 빼고, 둘만 새 묶음으로 남김 (2026-12-07)
+    //   뒷면 구멍은 화면에 없어 따로 끊을 수 없음 — 남겨 두면 다른 짝을 따라 거울로 움직여 엉뚱한 자리에 뚫렸음
+    const QList<HoleItem *> all = partners(hole);
+    QList<HoleItem *> twins, rest;
+    const QPointF here = scenePos(hole);
+    for (int i = 0; i < all.size(); ++i) {
+        if (isFar(all.at(i)) != isFar(hole) && QLineF(scenePos(all.at(i)), here).length() < kSame)
+            twins << all.at(i);
+        else
+            rest << all.at(i);
+    }
+    if (rest.isEmpty() && !twins.isEmpty()) {
+        // 짝이 뒷면 구멍뿐 (대칭면 위 구멍 등) — 끊기 = 이 면에만 구멍: 숨은 뒷면 구멍을 지움
+        //   (남겨 두면 화면에서 고를 수 없는 구멍만 남음)
+        if (undo)
+            undo->beginMacro(QCoreApplication::translate("HoleSymLink", "대칭 짝 끊기"));
+        if (undo)
+            undo->push(new HoleSymDataCommand(hole, old, QString()));
+        else
+            hole->setData(HOLE_DATA_SYM_GROUP, QString());
+        MyGraphicsScene *scene = dynamic_cast<MyGraphicsScene *>(hole->scene());
+        for (int i = 0; i < twins.size(); ++i) {
+            if (undo && scene)
+                undo->push(new RemoveEntityCommand(scene, twins.at(i)));
+            else if (scene)
+                scene->removeItem(twins.at(i));
+        }
+        if (ctx && scene) {
+            const double rr = std::max(1.0, hole->holeData().outerRadius());
+            ProjectionView::syncHoleLinks(ctx, scene, QRectF(here.x() - rr, here.y() - rr, 2.0 * rr, 2.0 * rr));
+        }
+        if (undo)
+            undo->endMacro();
+        return;
+    }
+    const QString fresh = twins.isEmpty() ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (undo)
         undo->beginMacro(QCoreApplication::translate("HoleSymLink", "대칭 짝 끊기"));
     if (undo)
-        undo->push(new HoleSymDataCommand(hole, old, QString()));
+        undo->push(new HoleSymDataCommand(hole, old, fresh));
     else
-        hole->setData(HOLE_DATA_SYM_GROUP, QString());
-    if (mates.size() == 1) {
+        hole->setData(HOLE_DATA_SYM_GROUP, fresh);
+    for (int i = 0; i < twins.size(); ++i) {
         if (undo)
-            undo->push(new HoleSymDataCommand(mates.first(), old, QString()));
+            undo->push(new HoleSymDataCommand(twins.at(i), old, fresh));
         else
-            mates.first()->setData(HOLE_DATA_SYM_GROUP, QString());
+            twins.at(i)->setData(HOLE_DATA_SYM_GROUP, fresh);
+    }
+    // 남은 쪽이 하나뿐이면 그것도 묶음에서 뺌 (혼자 남은 묶음 표시가 남지 않게)
+    if (rest.size() == 1) {
+        if (undo)
+            undo->push(new HoleSymDataCommand(rest.first(), old, QString()));
+        else
+            rest.first()->setData(HOLE_DATA_SYM_GROUP, QString());
     }
     if (undo)
         undo->endMacro();

@@ -654,7 +654,7 @@ void PlacePartHideTool::mousePress(QPointF pos, Qt::MouseButton button)
             ctx->commandDock()->logMessage(tr("배치된 부품의 선이 아닙니다."), CommandDock::Warning);
         return;
     }
-    PartPlacement::setHidden(m_scene, id, true);
+    PartPlacement::setHiddenWithViews(ctx, m_scene, QStringList{id}, true);   // 투상도에서도 빠짐 (2026-12-08)
     if (ctx && ctx->commandDock())
         ctx->commandDock()->logMessage(
             tr("'%1' 을(를) 안보이게 했습니다 — 다시 보려면 3D 기계용 > 배치된 부품 보이기.")
@@ -673,12 +673,8 @@ bool PlacePartHideTool::processCommand(const QString &command)
     const QString u = c.toUpper();
     if (u == QLatin1String("A") || u.contains(QLatin1String("(A)"))) {
         // 모두 안보이기
-        int count = 0;
-        const QStringList ids = PartPlacement::placements(m_scene);
-        for (int i = 0; i < ids.size(); ++i)
-            if (PartPlacement::setHidden(m_scene, ids.at(i), true))
-                ++count;
         IAppContext *ctx = getContext();
+        const int count = PartPlacement::setHiddenWithViews(ctx, m_scene, PartPlacement::placements(m_scene), true);
         if (ctx && ctx->commandDock())
             ctx->commandDock()->logMessage(tr("배치된 부품 %1개를 안보이게 했습니다.").arg(count), CommandDock::Info);
         finishTool();
@@ -746,8 +742,7 @@ void PlacePartShowTool::runNow()
         if (idx <= 0) pick = hidden;
         else          pick << hidden.at(idx - 1);
     }
-    for (int i = 0; i < pick.size(); ++i)
-        PartPlacement::setHidden(m_scene, pick.at(i), false);
+    PartPlacement::setHiddenWithViews(ctx, m_scene, pick, false);   // 투상도에도 다시 그림 (2026-12-08)
     if (ctx->commandDock())
         ctx->commandDock()->logMessage(tr("배치된 부품 %1개를 다시 보이게 했습니다.").arg(pick.size()), CommandDock::Info);
     emit toolFinished();

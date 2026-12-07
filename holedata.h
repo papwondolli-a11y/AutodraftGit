@@ -23,4 +23,10 @@ static constexpr int HOLE_SECTION_MATERIAL_THICKNESS = 226;    // double
 // 같은 값(UUID)을 가진 HoleItem 끼리 짝 — 속성·이동·지우기가 같이 따라감. 파일에 "holeSymGroup" 으로 저장
 static constexpr int HOLE_DATA_SYM_GROUP = 227;                 // QString UUID
 
+// 대칭 편집 — 판 측면도·평면도의 "뒷면 구멍" (2026-12-07, 사용자 보고: 측면도에 놓은 탭 구멍의 좌우 대칭면
+// 짝이 생기지 않았음). 보는 방향과 수직인 대칭면의 거울 짝은 같은 도면 자리에 있지만 반대쪽(뒷)면에서 파고든다.
+// 이 표시가 붙은 HoleItem 은 판 구멍 계산(PlateView::holes)에서 입구를 뷰의 뒷면으로 잡고,
+// 그 뷰 화면에서는 늘 숨긴다(앞면 구멍과 겹치므로 — MECH_CONCEALED_HOLE). 파일에 "holeFarFace" 로 저장
+static constexpr int HOLE_DATA_FAR_FACE = 228;                  // bool
+
 #endif // HOLEDATA_H

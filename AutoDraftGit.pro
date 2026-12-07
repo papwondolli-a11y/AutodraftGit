@@ -284,6 +284,8 @@ SOURCES += \
     extrudefeature.cpp \
     extrudetool.cpp \
     booltool.cpp \
+    sectionmirrorlinks.cpp \
+    borechamfer.cpp \
     extrudetarget.cpp \
     extrudealigndialog.cpp \
     sectionviewtool.cpp \
@@ -634,6 +636,8 @@ HEADERS += \
     extrudefeature.h \
     extrudetool.h \
     booltool.h \
+    sectionmirrorlinks.h \
+    borechamfer.h \
     extrudetarget.h \
     extrudealigndialog.h \
     sectionviewtool.h \

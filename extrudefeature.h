@@ -43,6 +43,11 @@ struct ExtrudeInfo {
     bool edgeFillet = false; // 모서리 R 조각 (plateBoss 의 하나, FILLET 으로 판 투상도 선)
     double filletS = 0.0, filletZ = 0.0, filletR = 0.0;   // 모서리 R: 꼭짓점 (s, Z) · 반지름
     int filletDs = 0, filletDz = 0;                        // 모서리 R: 조각 사분면 방향
+    // 모서리 모따기 C (2026-12-07, 사용자 요청: CHAMFER 가 3D 에 반영되지 않음) — 모서리 R 과 같은 기록·같은 경로
+    //   (사분면 조각)이지만 R 호 대신 빗변 하나: 조각 고리 = 삼각형. filletR = 두 거리 중 큰 값(조각이 차지하는 사각
+    //   크기 — 맞는지 확인·3D 남는 살 계산용), chamferS·chamferZ = 꼭짓점에서 s 쪽·Z 쪽으로 깎는 거리
+    bool filletChamfer = false;
+    double chamferS = 0.0, chamferZ = 0.0;
     // 원호–직선 R (2026-12-05, 사용자 요청: 측면도에서 하우징 원호와 수직판 사이 R) — 사분면 R 이 아니라
     //   조각 고리(rings)를 기록에 그대로 저장. filletS/Z = R 호 중심, Ds = Dz = 0. 좌표는 뷰 (s, Z)
     bool filletFree = false;

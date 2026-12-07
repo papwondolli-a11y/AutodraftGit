@@ -3,6 +3,14 @@
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
+#include "edgefillet.h"
+#include "borechamfer.h"
+#include "holeitem.h"
+#include "plateview.h"
+#include "projectionview.h"
+#include "partplacement.h"
+#include <QUndoStack>
+#include "mechpartdata.h"
 #include "entityfactory.h"
 #include "mygraphicsscene.h"
 #include "myline.h"
@@ -63,7 +71,7 @@ void ChamferTool::updatePrompt() {
     QString distStr = QString("%1, %2").arg(m_dist1).arg(m_dist2);
     if (m_currentState == State_WaitingForFirst) {
         dock->showInteractivePrompt(
-            tr("첫번째 선을 선택 하세요 (Distances=%1) [Distance] :").arg(distStr), {"D"});
+            tr("첫번째 선을 선택 하세요 (구멍 = 입구 모따기) (Distances=%1) [Distance] :").arg(distStr), {"D"});
     } else if (m_currentState == State_WaitingForSecond) {
         // Shift 키 안내 문구 추가
         dock->showInteractivePrompt(tr("두번째 선을 선택하세요 (Shift: 원본 유지) :"), {});
@@ -100,6 +108,26 @@ void ChamferTool::mousePress(QPointF pos, Qt::MouseButton button) {
 
     if (cadItem) {
         const MyEntity *ent = cadItem->getEntityData();
+        // 첫 번째로 구멍을 고르면 그 구멍 입구 모따기 (두 번째 선택 없음)
+        if (ent && ent->type() == EntityType::Hole && m_currentState == State_WaitingForFirst) {
+            applyHoleChamfer(cadItem);
+            updatePrompt();
+            return;
+        }
+        // 판 투상도의 구멍 원 (정면 단면에 축을 배치해 생긴 하우징 구멍 등 — 구멍 객체가 없음) → 그 뷰 쪽 구멍 면 모따기
+        if (ent && (ent->type() == EntityType::Circle || ent->type() == EntityType::Arc) &&
+            m_currentState == State_WaitingForFirst) {
+            QString msg;
+            bool ok = false;
+            const bool oneSide = QApplication::keyboardModifiers() & Qt::ShiftModifier;   // 대칭 부품이라도 이번만 한쪽
+            if (BoreChamfer::fromViewCircle(getContext(), m_scene, cadItem, m_dist1, msg, ok, oneSide)) {
+                IAppContext *ctx = getContext();
+                if (ctx && ctx->commandDock() && !msg.isEmpty())
+                    ctx->commandDock()->logMessage(msg, ok ? CommandDock::Info : CommandDock::Warning);
+                updatePrompt();
+                return;
+            }
+        }
         if (ent && ent->type() == EntityType::Line) {
             if (m_currentState == State_WaitingForFirst) {
                 m_firstItem = cadItem;
@@ -261,10 +289,93 @@ void ChamferTool::clearOverlay() {
     }
 }
 
+void ChamferTool::applyHoleChamfer(CadItem *item) {
+    // 구멍 입구 모따기 C (2026-12-07, 사용자 요청): CHAMFER 에서 첫 번째로 구멍(측면도에 놓은 구멍R·구멍P)을 고르면
+    //   카운터싱크처럼 처리 — 정면 단면에는 모따기 모양(45° 빗변)으로, 3D 에는 깎인 입구로. 측면도 구멍 원에는 그리지 않음.
+    //   크기 = 첫 번째 거리 (45°). 0 을 넣으면 모따기를 없앰
+    HoleItem *hole = dynamic_cast<HoleItem *>(item);
+    IAppContext *ctx = getContext();
+    CommandDock *dock = ctx ? ctx->commandDock() : nullptr;
+    if (!hole || !ctx)
+        return;
+    const MyHole &d = hole->holeData();
+    if (d.hasCounterbore || d.hasCountersink) {
+        if (dock)
+            dock->logMessage(tr("카운터보어·카운터싱크가 있는 구멍에는 입구 모따기를 넣을 수 없습니다 "
+                                "(카운터싱크 지름·각도로 조정하세요)."),
+                             CommandDock::Warning);
+        return;
+    }
+    const double c = m_dist1;
+    if (std::fabs(d.edgeChamfer - c) < 1e-9) {
+        if (dock)
+            dock->logMessage(tr("이 구멍에는 이미 입구 모따기 C%1 이 들어가 있습니다.").arg(c), CommandDock::Info);
+        return;
+    }
+    // 이 구멍이 놓인 판 (측면도·평면도·보조 투상도) — 그 판의 단면을 다시 그림
+    QString plate;
+    PlateView::FaceView fv;
+    const bool onPlate = PlateView::viewAt(m_scene, item->sceneBoundingRect().center(), plate, fv);
+    QUndoStack *undo = ctx->undoStack();
+    if (undo) {
+        undo->beginMacro(tr("구멍 입구 모따기"));
+        // 대칭 짝 구멍도 같은 값 (ChangePropertyCommand → HoleSymLink)
+        undo->push(new ChangePropertyCommand(item, QStringLiteral("EdgeChamfer"), d.edgeChamfer, c));
+    } else {
+        item->setProperty(QStringLiteral("EdgeChamfer"), c);
+    }
+    if (onPlate) {
+        PartPlacement::CacheScope cache(m_scene);
+        ProjectionView::regeneratePart(ctx, m_scene, plate);   // 정면 단면에 모따기 빗변
+    }
+    if (undo)
+        undo->endMacro();
+    if (dock)
+        dock->logMessage(c > 1e-9 ? tr("구멍 Ø%1 입구 모따기 C%2 — 정면 단면·3D 에 반영 (측면도 표시 없음)")
+                                        .arg(d.diameter).arg(c)
+                                  : tr("구멍 Ø%1 입구 모따기를 없앴습니다.").arg(d.diameter),
+                         CommandDock::Info);
+}
+
 void ChamferTool::tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
                              const QPointF &p2, bool trimLines) {
     if (!item1 || !item2 || item1 == item2)
         return;
+    // 판(돌출)의 측면도·평면도·정면 외형 선 두 개 → 선을 자르지 않고 그 모서리에 모서리 C(모따기) 기록
+    //   (FILLET 의 모서리 R 과 같은 경로 — 기록으로 넣어야 3D·Blender·단면까지 반영, 2026-12-07 사용자 보고:
+    //    둥근 모따기는 3D 에 들어가는데 직각 모따기는 무시됨)
+    {
+        QString msg;
+        bool ok = false;
+        const bool oneSide = QApplication::keyboardModifiers() & Qt::ShiftModifier;
+        const double big = std::max(m_dist1, m_dist2);
+        EdgeFillet::setChamfer(true, m_dist1, m_dist2);
+        Q_UNUSED(big);
+        // 거리 0 도 넘김 — 판 단면 구멍 모서리의 C 지우기 (판 외형 모서리면 거리를 먼저 넣으라는 안내)
+        const bool handled = EdgeFillet::fromViewLines(getContext(), m_scene, item1, item2, big, msg, ok, &p1, &p2, oneSide);
+        EdgeFillet::setChamfer(false);
+        if (handled) {
+            IAppContext *ctx = getContext();
+            if (ctx && ctx->commandDock() && !msg.isEmpty())
+                ctx->commandDock()->logMessage(msg, ok ? CommandDock::Info : CommandDock::Warning);
+            return;
+        }
+    }
+    // 단면도·단면 평면 선(자동 생성)은 자르지 않는다 — 다시 그릴 때 되돌아옴 (FilletTool 과 같은 규칙)
+    {
+        const QString t1 = item1->data(MECH_VIEW_ID).toString(), t2 = item2->data(MECH_VIEW_ID).toString();
+        const bool sect1 = t1.startsWith(QLatin1String("sect:")) || t1.startsWith(QLatin1String("sectline:"));
+        const bool sect2 = t2.startsWith(QLatin1String("sect:")) || t2.startsWith(QLatin1String("sectline:"));
+        if (sect1 || sect2) {
+            IAppContext *ctx = getContext();
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(
+                    tr("단면도 선은 판이 바뀔 때마다 다시 그려져 CHAMFER 결과가 남지 않습니다. "
+                       "판의 정면 외형이나 측면·평면 투상도 모서리에 모따기를 넣으면 단면도에도 반영됩니다."),
+                    CommandDock::Warning);
+            return;
+        }
+    }
     executeChamfer(item1, item2, p1, p2, trimLines);
 }
 

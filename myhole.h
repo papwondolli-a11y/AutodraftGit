@@ -4,6 +4,7 @@
 #include "myentity.h"
 #include "myvector.h"
 #include <QString>
+#include <QVector>
 
 // 콜아웃 텍스트 표기 방식 (카운터보어/카운터싱크 등)
 enum class HoleSymbolStyle {
@@ -18,6 +19,17 @@ enum class HoleRenderMode {
     Full,  // 전체 - 완전한 원으로 렌더링
     Right, // 오른쪽 반원만 렌더링
     Left   // 왼쪽 반원만 렌더링
+};
+
+// 구멍 단면 모양의 모서리 하나에 넣는 R / 모따기 C (2026-12-08, 정면 단면에서 FILLET·CHAMFER 로 구멍 윤곽 두 선을 고름)
+//   t = 입구에서 그 모서리까지 깊이, r = 그 모서리 반지름 (HoleFeature::cutProfile 의 (t, r) 꼭짓점)
+//   round = R (아니면 C), sT = 축 방향 변 쪽 길이, sR = 반지름 방향 변 쪽 길이 (R 이면 둘 다 반지름)
+struct HoleProfileCorner {
+    double t = 0.0;
+    double r = 0.0;
+    bool round = false;
+    double sT = 0.0;
+    double sR = 0.0;
 };
 
 // 구멍(드릴/탭/카운터보어/카운터싱크) 데이터
@@ -48,6 +60,15 @@ public:
     bool hasCountersink = false;
     double csDiameter = 0.0;
     double csAngle = 90.0;
+
+    // 입구 모따기 C (CHAMFER 로 측면도 구멍을 고름, 2026-12-07). 0 = 없음.
+    //   측면도(구멍 원)에는 그리지 않고, 정면 단면과 3D 커터에만 45° 카운터싱크처럼 쓴다 (cutShape)
+    //   카운터보어·카운터싱크가 있는 구멍에는 쓰지 않는다
+    double edgeChamfer = 0.0;
+    // 출구 모따기 C (관통 구멍의 반대쪽 면, 2026-12-07) — 축 배치로 생긴 하우징 구멍(BoreChamfer)에서만 씀. 단면·3D 커터만
+    double exitChamfer = 0.0;
+    // 단면 모양 모서리 R·C (BoreChamfer 가 판 기록에서 계산 때 붙임 — 저장하지 않음). 단면·3D 커터만
+    QVector<HoleProfileCorner> profileCorners;
 
     HoleSymbolStyle symbolStyle = HoleSymbolStyle::Text;
 
@@ -85,6 +106,9 @@ public:
     // 기본구멍/나사호칭원/카운터보어/카운터싱크를 통틀어 가장 바깥쪽 반지름.
     // 중심선 길이 등 "이 구멍의 전체 크기"를 기준으로 삼아야 하는 곳에서 공용으로 사용.
     double outerRadius() const;
+
+    // 단면·3D 커터용 모양: 입구 모따기 C 를 지름 (d + 2C), 90° 카운터싱크로 바꾼 사본 (없으면 그대로)
+    MyHole cutShape() const;
 };
 
 #endif // MYHOLE_H

@@ -1357,6 +1357,8 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
             // 대칭 짝 구멍 묶음 (HoleSymLink, 2026-12-05)
             const QString holeSym = item->data(HOLE_DATA_SYM_GROUP).toString();
             if (!holeSym.isEmpty()) propObj.insert("holeSymGroup", holeSym);
+            // 뒷면 구멍 (대칭 편집의 앞뒤 거울 짝, 2026-12-07)
+            if (item->data(HOLE_DATA_FAR_FACE).toBool()) propObj.insert("holeFarFace", true);
         }
     } else if (type == "Leader") {
         LeaderItem *ld = dynamic_cast<LeaderItem *>(item);
@@ -1797,6 +1799,8 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
            >> d.csLayer;
         d.position = MyVector(px, py);
         d.symbolStyle = static_cast<HoleSymbolStyle>(style);
+        // 입구 모따기 C (2026-12-07) — 속성 JSON(EdgeChamfer)에 저장됨, 옛 파일에는 없음 = 0
+        d.edgeChamfer = std::max(0.0, propObj.value(QStringLiteral("EdgeChamfer")).toDouble(0.0));
 
         // [신규] 반원 표시 모드 (구버전 파일에는 없을 수 있음)
         if (!in.atEnd()) {
@@ -1812,6 +1816,7 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
             if (!holeGid.isEmpty()) newItem->setData(HOLE_DATA_GROUP_ID, holeGid);
             const QString holeSym = propObj["holeSymGroup"].toString();
             if (!holeSym.isEmpty()) newItem->setData(HOLE_DATA_SYM_GROUP, holeSym);
+            if (propObj.value("holeFarFace").toBool()) newItem->setData(HOLE_DATA_FAR_FACE, true);
         }
     } else if (type == "Leader") {
         MyLeader d;

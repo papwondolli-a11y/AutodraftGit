@@ -1,6 +1,7 @@
 #include "cylinderpart.h"
 
 #include "abstracttool.h"
+#include "sectionmirrorlinks.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -238,6 +239,12 @@ QGraphicsItem *drawCylinder(IAppContext *ctx, MyGraphicsScene *scene, const Cyli
             for (int i = 0; i < g.size(); ++i)
                 pts.push_back(MyVector(g.at(i).x(), g.at(i).y()));
             addItem(ctx, scene, ef->createPolyline(pts, true, bodyPen), body, QString(), &made);
+        }
+        // 축 위·아래 거울상의 마주보는 꼭짓점 잇기 — 하우징 구멍 입구·턱·끝의 원 모서리 (2026-12-07, 사용자 요청)
+        {
+            const QList<QLineF> links = SectionMirrorLinks::links(visible, f.a0, f.u);
+            for (int i = 0; i < links.size(); ++i)
+                addItem(ctx, scene, ef->createLine(links.at(i), bodyPen), body, QString(), &made);
         }
         // 모따기 선: 재료가 있는 부분만 (구멍 반지름 밖 ~ 바깥 반지름), 판이 가린 곳·합친 판 속은 빼고
         if (c > 1e-9) {

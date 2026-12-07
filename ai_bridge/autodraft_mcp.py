@@ -906,6 +906,7 @@ TOOLS = [
             "depthMode": {"type": "string", "enum": ["mid", "front", "back", "abs"], "description": "회전체 축선 깊이 기준: mid=하우징 깊이 가운데+depth(기본), front=하우징 앞면(+Z)에서 안쪽 depth, back=뒷면에서 안쪽 depth, abs=Z=depth. 판형 부품은 원본 깊이 그대로"},
             "depth": {"type": "number"},
             "placement": {"type": "string", "description": "기존 배치 이름(예 '원기둥-1 배치-1')이면 그 배치의 깊이(depthMode·depth)만 바꾼다 (to 불필요)"},
+            "hidden": {"type": "boolean", "description": "placement 와 함께: true = 안보이기, false = 보이기 (2D 배치 선과 하우징 투상도에서 빼거나 넣음)"},
             "part": {"type": "string"}, "pick": POINT, "to": POINT,
             "base": {"type": "string", "enum": ["left", "center", "right", "topleft", "topright"]}, "flip": {"type": "boolean"},
             "holeMode": {"type": "string", "enum": ["clear", "fit", "none"], "description": "하우징 벽 구멍: clear=축 지름+holeClear(기본 1.0), fit=축 지름+공차 holeTol(기본 H7), none"},
@@ -941,7 +942,9 @@ TOOLS = [
             "all": {"type": "boolean", "description": "curve 일 때 true = 접선으로 이어진 모서리 전체(둥근 판이면 한 바퀴), false = 마주 보는 곧은 면 구간만"},
             "lines": {"type": "array", "items": {"type": "integer"}, "description": "FILLET 처럼 판 뷰 선 두 개 id (직선+직선 = 모서리 R, 직선+원/호 = 원호–직선 R)"},
             "picks": {"type": "array", "items": POINT, "description": "lines 와 함께: 두 선을 클릭한 점 [[x,y],[x,y]] (클릭 쪽 모서리를 고름)"},
-            "oneSide": {"type": "boolean", "description": "lines 와 함께: true = 대칭 편집이 켜진 부품이라도 이번만 이 모서리 하나 (FILLET 의 Shift)"}},
+            "oneSide": {"type": "boolean", "description": "lines 와 함께: true = 대칭 편집이 켜진 부품이라도 이번만 이 모서리 하나 (FILLET 의 Shift)"},
+            "circle": {"type": "number", "description": "CHAMFER 에서 판 투상도의 구멍 원을 고른 것처럼: 원 id — 그 뷰 쪽 구멍 면에 모따기(크기 = chamfer 숫자, 45°). 정면 단면·3D 만, 측면도 표시 없음"},
+            "chamfer": {"type": ["array", "number"], "items": {"type": "number"}, "description": "lines 와 함께: CHAMFER 처럼 모서리 C (직각 모따기) [d1, d2] — d1 = 첫 선 쪽 거리, d2 = 둘째 선 쪽 거리 (r 무시)"}},
             "required": ["at"]},
     },
     {

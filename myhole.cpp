@@ -87,3 +87,16 @@ double MyHole::outerRadius() const {
     if (hasCountersink) r = std::max(r, csDiameter / 2.0);
     return r;
 }
+
+MyHole MyHole::cutShape() const
+{
+    MyHole h = *this;
+    // 입구 모따기 C = 45° 모따기 = 꼭지각 90° 카운터싱크, 입구 지름 d + 2C
+    if (edgeChamfer > 1e-9 && !hasCounterbore && !hasCountersink) {
+        h.hasCountersink = true;
+        h.csDiameter = diameter + 2.0 * edgeChamfer;
+        h.csAngle = 90.0;
+        h.edgeChamfer = 0.0;                            // 카운터싱크로 바꿨으므로 cutProfile 에서 다시 쓰지 않음
+    }
+    return h;
+}
