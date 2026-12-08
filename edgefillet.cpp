@@ -303,13 +303,19 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             wantDy = bis.y() > 1e-6 ? 1 : (bis.y() < -1e-6 ? -1 : 0);
         }
     }
+    // 판 투상도: 구멍 모서리 찾기 → 판 모서리 찾기 → 거울 자리 R 크기 확인까지 판 모양을 한 번만 읽음
+    //   (기록을 바꾸기 전에 reset). 2026-12-08 사용자 보고: 측면도 외형선 모서리 R 이 Debug 1.4 초 — 구멍 모서리 찾기가
+    //   캐시 없이 판 모양을 여러 번 읽고(약 0.9 초), 판 모서리 찾기가 같은 모양을 또 읽었음
+    QScopedPointer<PartPlacement::CacheScope> mirrorCache;
     if (!frontOutline) {
+        mirrorCache.reset(new PartPlacement::CacheScope(scene));
         // 판 투상도(평면도·측면도)의 옆 구멍 숨은선 두 개 — 구멍 모양 모서리 R·C (단면 정면과 같은 기록, 2026-12-08)
-        const bool handled = BoreChamfer::fromViewLines(ctx, scene, va, QLineF(a1, a2), QLineF(b1, b2), !g_chamferOn,
-                                                        g_chamferOn ? g_chamferD1 : r, g_chamferOn ? g_chamferD2 : r,
-                                                        oneSide, message, ok);
-        if (handled)
-            return true;
+        BoreChamfer::ViewCorner vc;
+        if (BoreChamfer::viewCornerOf(scene, va, QLineF(a1, a2), QLineF(b1, b2), vc)) {
+            mirrorCache.reset();                        // 여기부터 기록이 바뀜
+            return BoreChamfer::applyViewCorner(ctx, scene, vc, !g_chamferOn, g_chamferOn ? g_chamferD1 : r,
+                                                g_chamferOn ? g_chamferD2 : r, oneSide, message, ok);
+        }
     }
     if (frontOutline) {
         // 정면 외형선: 판 A = 태그 뒤 UUID. 단면 A-A 면 그 깊이를 지나는 모서리
@@ -463,8 +469,9 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     QString why;
     bool found = false;
     bool straightOk = false;
-    // 모서리 찾기부터 거울 자리 R 크기 확인까지 판 모양을 한 번만 읽음 (기록을 바꾸기 전에 reset)
-    QScopedPointer<PartPlacement::CacheScope> mirrorCache(new PartPlacement::CacheScope(scene));
+    // 모서리 찾기부터 거울 자리 R 크기 확인까지 판 모양을 한 번만 읽음 (위에서 연 mirrorCache, 기록을 바꾸기 전에 reset)
+    if (!mirrorCache)
+        mirrorCache.reset(new PartPlacement::CacheScope(scene));
     {
         // 뷰 찾기 · 모서리 찾기 · R 크기 확인 · 깎기 연장을 계산 캐시 한 번으로 (예전엔 네 번 따로 판 모양을 읽어
         //   FILLET 한 번에 수백 ms — 2026-12-01). 연장은 기록만 고치고 이 범위가 끝난 뒤 다시 그림

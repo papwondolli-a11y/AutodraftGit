@@ -1,5 +1,7 @@
 #include "fillettool.h"
 #include "partsymmetry.h"
+#include "partplacement.h"
+#include "iappcontext.h"
 #include "plateview.h"
 #include "sectionviewtool.h"
 #include "extrudefeature.h"
@@ -28,7 +30,61 @@ double FilletTool::s_lastRadius = 0.0;
 namespace {
 // 정면 R 미리보기의 거울 자리 (PartSymmetry, 2026-12-05): 두 선이 같은 정면 외형("boolout:<A>")이고 A 에 대칭면이 켜져 있으면
 //   R 호 path 를 대칭면으로 뒤집은 호들을 더해 돌려줌. 선 좌표 → 장면 좌표(대칭면 기준) → 다시 선 좌표로
-QPainterPath withSymmetryGhost(MyGraphicsScene *scene, CadItem *a, CadItem *b, const QPainterPath &arc)
+// 판 뷰 대칭 거울 변환 캐시 (2026-12-08) — 미리보기는 마우스가 움직일 때마다 불리는데 뷰 찾기·판 틀 계산이
+//   판 모양을 매번 다시 읽어 Debug 에서 한 번에 수백 ms 걸렸음. 같은 뷰·같은 도면 상태(undo 스택)면 기억한 변환을 씀
+struct ViewMirrorCache {
+    MyGraphicsScene *scene = nullptr;
+    QString viewId;
+    const QUndoStack *stack = nullptr;
+    int index = -1;
+    int count = -1;
+    const QUndoCommand *top = nullptr;
+    QList<QTransform> ts;                               // 뷰 좌표 거울 변환 (항등 변환은 뺌)
+};
+ViewMirrorCache g_viewMirrors;
+
+// 판 뷰 va 의 거울 변환들 (장면 좌표). ctx 가 있으면 도면이 그대로인 동안 다시 계산하지 않음
+QList<QTransform> viewMirrorTransforms(MyGraphicsScene *scene, IAppContext *ctx, const QString &va)
+{
+    const QUndoStack *st = ctx ? ctx->undoStack() : nullptr;
+    const int idx = st ? st->index() : -1;
+    const int cnt = st ? st->count() : -1;
+    const QUndoCommand *top = (st && idx > 0) ? st->command(idx - 1) : nullptr;
+    if (st && g_viewMirrors.scene == scene && g_viewMirrors.viewId == va && g_viewMirrors.stack == st &&
+        g_viewMirrors.index == idx && g_viewMirrors.count == cnt && g_viewMirrors.top == top)
+        return g_viewMirrors.ts;
+    QList<QTransform> ts;
+    {
+        PartPlacement::CacheScope cache(scene);         // 뷰 찾기·판 틀을 같은 판 모양으로
+        QString plate;
+        PlateView::FaceView fv;
+        if (SectionView::planFaceView(scene, va, plate, fv) || PlateView::viewById(scene, va, plate, fv)) {
+            const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, plate);
+            ExtrudeInfo pe;
+            QPointF a0, ref;
+            if (pl.any() && PlateView::frame(scene, plate, pe, a0, ref)) {
+                const QList<PartSymmetry::ViewMirror> vms = PartSymmetry::viewMirrors(pl, a0, fv.n, fv.u);
+                for (int i = 0; i < vms.size(); ++i) {
+                    const QTransform vt = PartSymmetry::viewTransform(vms.at(i), fv.center, fv.n, fv.u);
+                    if (!vt.isIdentity())
+                        ts << vt;                       // 뷰에서 같은 자리 (모서리 길이 방향만 뒤집힘)는 뺌
+                }
+            }
+        }
+    }
+    if (st) {
+        g_viewMirrors.scene = scene;
+        g_viewMirrors.viewId = va;
+        g_viewMirrors.stack = st;
+        g_viewMirrors.index = idx;
+        g_viewMirrors.count = cnt;
+        g_viewMirrors.top = top;
+        g_viewMirrors.ts = ts;
+    }
+    return ts;
+}
+
+QPainterPath withSymmetryGhost(MyGraphicsScene *scene, IAppContext *ctx, CadItem *a, CadItem *b, const QPainterPath &arc)
 {
     if (!scene || !a || !b)
         return arc;
@@ -43,22 +99,9 @@ QPainterPath withSymmetryGhost(MyGraphicsScene *scene, CadItem *a, CadItem *b, c
     QPainterPath out = arc;
     if (!va.startsWith(QLatin1String("boolout:"))) {
         // 측면도·평면도·단면 평면 (3단계): 뷰 좌표 (s, z) 를 켜진 대칭면 조합마다 뒤집은 자리
-        QString plate;
-        PlateView::FaceView fv;
-        if (!SectionView::planFaceView(scene, va, plate, fv) && !PlateView::viewById(scene, va, plate, fv))
-            return arc;
-        const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, plate);
-        ExtrudeInfo pe;
-        QPointF a0, ref;
-        if (!pl.any() || !PlateView::frame(scene, plate, pe, a0, ref))
-            return arc;
-        const QList<PartSymmetry::ViewMirror> vms = PartSymmetry::viewMirrors(pl, a0, fv.n, fv.u);
-        for (int i = 0; i < vms.size(); ++i) {
-            const QTransform vt = PartSymmetry::viewTransform(vms.at(i), fv.center, fv.n, fv.u);
-            if (vt.isIdentity())
-                continue;                               // 뷰에서 같은 자리 (모서리 길이 방향만 뒤집힘)
-            out.addPath((toScene * vt * toLocal).map(arc));
-        }
+        const QList<QTransform> vts = viewMirrorTransforms(scene, ctx, va);
+        for (int i = 0; i < vts.size(); ++i)
+            out.addPath((toScene * vts.at(i) * toLocal).map(arc));
         return out;
     }
     const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, va.mid(8));
@@ -749,7 +792,7 @@ void FilletTool::updateHoverPreview(const QPointF &pos) {
         QPainterPath path = ArcItem::createQtPath(MyArc(C.toPointF(), m_radius, a1, span));
         // 대칭 편집이 켜진 부품의 정면 외형선이면 거울 자리 R 도 함께 미리 보여 줌 (Shift = 한쪽만)
         if (!(QApplication::keyboardModifiers() & Qt::ShiftModifier))
-            path = withSymmetryGhost(m_scene, m_firstItem, cadItem, path);
+            path = withSymmetryGhost(m_scene, getContext(), m_firstItem, cadItem, path);
         m_scene->setGhostPath(path, true);
     }
     // 2. Line vs Circle/Arc Preview

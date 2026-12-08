@@ -1056,7 +1056,41 @@ QList<QPair<double, double>> insideSpans(const QPainterPath &section, double y)
 struct HoleReq {
     double x0 = 0.0, x1 = 0.0, d = 0.0;
     QString tol;
+    // 구멍 지름 고치기 (2026-12-08): 이 구멍을 요구한 배치와 그 자리 부품 지름 (기록 HoleDia 의 키)
+    QString placement;
+    double partD = 0.0;
 };
+
+// 배치 기록의 구멍 지름 고침 값 — props "HoleDia" = JSON {"<부품 지름 소수 3자리>": 구멍 지름}
+//   (속성 목록에서 하우징 구멍 선을 골라 지름을 바꾸면 남음, 2026-12-08). 같은 부품 지름 자리는 모든 벽에 같이 적용
+QString holeDiaKey(double partD)
+{
+    return QString::number(partD, 'f', 3);
+}
+
+bool holeDiaOverride(const QMap<QString, QVariant> &props, double partD, double &out)
+{
+    const QString js = props.value(QStringLiteral("HoleDia")).toString();
+    if (js.isEmpty())
+        return false;
+    const QJsonObject o = QJsonDocument::fromJson(js.toUtf8()).object();
+    const QString k = holeDiaKey(partD);
+    if (!o.contains(k))
+        return false;
+    out = o.value(k).toDouble();
+    return out > 1e-9;
+}
+
+// 요구 구멍 r 에 고침 값 적용 (값을 바꾸면 공차 표기는 뺌 — 끼워맞춤 지름이 아니게 됨)
+void applyHoleOverride(const QMap<QString, QVariant> &props, HoleReq &r)
+{
+    double ov = 0.0;
+    if (!holeDiaOverride(props, r.partD, ov))
+        return;
+    if (std::fabs(ov - r.d) > 1e-9)
+        r.tol.clear();
+    r.d = ov;
+}
 
 // 배치 기록 + 원본 단면 (구멍 계산용)
 struct PlacedProfile {
@@ -1201,12 +1235,15 @@ QList<HoleReq> requirements(const PlacedProfile &pp, double a, double b, bool ex
         HoleReq r;
         r.x0 = u;                                       // 축이 지나는 벽 부분 (벽을 다 지나면 관통)
         r.x1 = v;
+        r.placement = pp.uuid;
+        r.partD = d;
         if (mode == QLatin1String("fit")) {
             r.d = d;
             r.tol = pp.props.value(QStringLiteral("HoleTol"), QStringLiteral("H7")).toString();
         } else {
             r.d = d + pp.props.value(QStringLiteral("HoleClear"), 1.0).toDouble();
         }
+        applyHoleOverride(pp.props, r);
         out << r;
         return out;
     }
@@ -1230,6 +1267,9 @@ QList<HoleReq> requirements(const PlacedProfile &pp, double a, double b, bool ex
         r.tol = QStringLiteral("H7");
         if (r.d <= 1e-9)
             continue;
+        r.placement = pp.uuid;
+        r.partD = r.d;
+        applyHoleOverride(pp.props, r);
         if (!out.isEmpty() && std::fabs(out.last().d - r.d) < kEps && std::fabs(out.last().x1 - r.x0) < kEps)
             out.last().x1 = r.x1;                       // 같은 지름이면 이어 붙임
         else
@@ -1392,13 +1432,25 @@ void removePlacementLines(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
 // 베어링·커버를 놓은 자리에 끼워진 축 배치 (같은 축선 + 축 길이 범위가 겹침). 없으면 빈 문자열
 QString mountFor(MyGraphicsScene *scene, const QPointF &origin, double L)
 {
-    const QList<PlacedProfile> pps = placedProfiles(scene);
-    for (int i = 0; i < pps.size(); ++i) {
-        const PlacedProfile &pp = pps.at(i);
-        if (pp.sp.type != QLatin1String("MechShaft") || std::fabs(pp.oy - origin.y()) > kAxisTol)
+    // 축 배치만 보고, 축선 높이가 맞는 것만 윤곽(길이)을 구함 (2026-12-08)
+    //   예전엔 placedProfiles 로 모든 배치의 깊이(placementZ — 하우징 계산)까지 구해 베어링 배치가 1 초 넘게 걸렸음.
+    //   끼움 판정에는 깊이가 필요 없음
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QStringList ids = PartPlacement::placements(scene);
+    for (int i = 0; i < ids.size(); ++i) {
+        const QMap<QString, QVariant> &props = reg->symbolInfo(ids.at(i)).props;
+        const QString src = props.value(QStringLiteral("Source")).toString();
+        if (!reg->hasSymbol(src) || reg->symbolInfo(src).type != QLatin1String("MechShaft"))
             continue;
-        if (std::min(pp.ox + pp.sp.L, origin.x() + L) - std::max(pp.ox, origin.x()) > kEps)
-            return pp.uuid;
+        const double ox = props.value(QStringLiteral("ox")).toDouble();
+        const double oy = props.value(QStringLiteral("oy")).toDouble();
+        if (std::fabs(oy - origin.y()) > kAxisTol)
+            continue;
+        SourceProfile sp;
+        if (!sourceProfile(scene, src, sp) || sp.type != QLatin1String("MechShaft"))
+            continue;
+        if (std::min(ox + sp.L, origin.x() + L) - std::max(ox, origin.x()) > kEps)
+            return ids.at(i);
     }
     return QString();
 }
@@ -1504,6 +1556,120 @@ QList<PlateHole> PartPlacement::housingHoles(MyGraphicsScene *scene, const QStri
     return out;
 }
 
+bool PartPlacement::housingHoleAtLine(MyGraphicsScene *scene, const QLineF &line, const QString &plateUuid,
+                                     HousingHoleRef &out)
+{
+    out = HousingHoleRef();
+    if (!scene || placements(scene).isEmpty())
+        return false;
+    // 수평 선만 (축선이 수평이라 정면 단면의 구멍 선은 축선 ± 반지름 높이의 수평 선)
+    if (std::fabs(line.y1() - line.y2()) > 1e-6 || std::fabs(line.x1() - line.x2()) < 1e-6)
+        return false;
+    const double ly = line.y1();
+    const double lx0 = std::min(line.x1(), line.x2()), lx1 = std::max(line.x1(), line.x2());
+    CacheScope cache(scene);                            // 같은 계산(배치 단면·하우징 단면) 한 번만
+    const QList<HousingHead> heads = housingHeads(scene);
+    const QList<PlacedProfile> pps = placedProfiles(scene);
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    for (int h = 0; h < heads.size(); ++h) {
+        const QString plate = heads.at(h).uuid;
+        if (!plateUuid.isEmpty() && plate != plateUuid)
+            continue;
+        // 축선(놓은 높이 y · 깊이 z)마다 — housingHoles 와 같은 순서
+        QList<QPointF> axes;
+        for (int i = 0; i < pps.size(); ++i) {
+            bool seen = false;
+            for (int k = 0; k < axes.size() && !seen; ++k)
+                seen = std::fabs(axes.at(k).x() - pps.at(i).oy) <= kAxisTol &&
+                       std::fabs(axes.at(k).y() - pps.at(i).oz) <= kAxisTol;
+            if (!seen)
+                axes << QPointF(pps.at(i).oy, pps.at(i).oz);
+        }
+        for (int ax = 0; ax < axes.size(); ++ax) {
+            const double y = axes.at(ax).x(), z = axes.at(ax).y();
+            const QPainterPath slice = housingSliceAt(scene, plate, z);
+            if (slice.isEmpty())
+                continue;
+            const QList<QPair<double, double>> spans = insideSpans(slice, y);
+            for (int s = 0; s < spans.size(); ++s) {
+                const double a = spans.at(s).first, b = spans.at(s).second;
+                if (std::min(b, lx1) - std::max(a, lx0) < 1e-6)
+                    continue;                           // 이 벽 밖의 선
+                QList<HoleReq> reqs;
+                for (int i = 0; i < pps.size(); ++i) {
+                    if (!(std::fabs(pps.at(i).oy - y) <= kAxisTol && std::fabs(pps.at(i).oz - z) <= kAxisTol))
+                        continue;
+                    int op = ExtrudeFeature::BoolUnion;
+                    const bool mine = boolTargetOf(scene, pps.at(i).uuid, &op) == plate;
+                    if (mine && op == ExtrudeFeature::BoolUnion)
+                        continue;
+                    if (isCylinderCutter(scene, pps.at(i).uuid))
+                        continue;
+                    reqs << requirements(pps.at(i), a, b, mine && op == ExtrudeFeature::BoolSubtract);
+                }
+                // 선 높이 = 축선 ± 구멍 반지름 이고 선 X 범위가 그 요구 구간과 겹치는 요구 (같으면 가장 큰 지름 = 실제 구멍)
+                int best = -1;
+                for (int r = 0; r < reqs.size(); ++r) {
+                    const HoleReq &q = reqs.at(r);
+                    if (q.placement.isEmpty() || q.d <= 1e-9)
+                        continue;                       // 부품 합치기 빼기(공차 없는 모양 구멍)는 고칠 수 없음
+                    if (std::fabs(std::fabs(ly - y) - 0.5 * q.d) > 1e-3)
+                        continue;
+                    if (std::min(q.x1, lx1) - std::max(q.x0, lx0) < -1e-6)
+                        continue;
+                    if (best < 0 || q.d > reqs.at(best).d)
+                        best = r;
+                }
+                if (best < 0)
+                    continue;
+                const HoleReq &q = reqs.at(best);
+                out.placement = q.placement;
+                out.plate = plate;
+                out.partDiameter = q.partD;
+                out.holeDiameter = q.d;
+                out.tolerance = q.tol;
+                double ov = 0.0;
+                out.overridden = holeDiaOverride(reg->symbolInfo(q.placement).props, q.partD, ov);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool PartPlacement::setHoleDiameter(IAppContext *ctx, MyGraphicsScene *scene, const QString &placementUuid,
+                                    double partDiameter, double holeDiameter)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(placementUuid))
+        return false;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const SymbolInfo oldInfo = reg->symbolInfo(placementUuid);
+    SymbolInfo info = oldInfo;
+    QJsonObject o = QJsonDocument::fromJson(oldInfo.props.value(QStringLiteral("HoleDia")).toString().toUtf8()).object();
+    const QString k = holeDiaKey(partDiameter);
+    if (holeDiameter > 1e-9)
+        o.insert(k, holeDiameter);
+    else
+        o.remove(k);                                    // 0 이하 = 고침 지움 (원래 규칙 지름으로)
+    if (o.isEmpty())
+        info.props.remove(QStringLiteral("HoleDia"));
+    else
+        info.props[QStringLiteral("HoleDia")] = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+    if (info.props == oldInfo.props)
+        return false;
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(QObject::tr("하우징 구멍 지름"));
+    if (undo)
+        undo->push(new UpdateRegistryCommand(reg, placementUuid, oldInfo, info));
+    else
+        reg->registerSymbol(placementUuid, info);
+    refreshHousings(ctx, scene, true);                  // 단면 외형 · 평면·측면 숨은선 (3D 는 그릴 때 구멍 목록을 다시 읽음)
+    if (undo)
+        undo->endMacro();
+    return true;
+}
+
 double PartPlacement::placementZ(MyGraphicsScene *scene, const QString &placementUuid)
 {
     if (!scene)
@@ -1586,6 +1752,9 @@ int PartPlacement::wallCount(MyGraphicsScene *scene, const QString &sourceUuid, 
                              const DepthSpec *depth)
 {
     Q_UNUSED(flip);
+    // 묻기만 하고 도면은 바꾸지 않음 → 판 풀이·하우징 단면을 한 번만 계산 (2026-12-08, 사용자 보고: 부품 배치가 느려짐 —
+    //   캐시 없이 판 기록 풀이를 수십 번 되풀이해 디버그에서 2.5 초쯤 걸렸음)
+    CalcCacheScope cache(scene);
     QPointF left;
     double L = 0.0;
     if (isPrism(scene, sourceUuid) || !sourceFrame(scene, sourceUuid, left, L))
@@ -3082,7 +3251,7 @@ QString PartPlacement::place(IAppContext *ctx, MyGraphicsScene *scene, const QSt
                                                    srcName + QStringLiteral(" 배치"), props, origin, 0.0, &origin);
     if (!uuid.isEmpty()) {
         drawPlacement(ctx, scene, uuid);
-        refreshHousings(ctx, scene, regenViews);   // 하우징 구멍: 단면 외형 끊기·해칭 (+ 평면도 숨은선)
+        refreshHousings(ctx, scene, regenViews);
     }
     if (undo)
         undo->endMacro();
@@ -3334,8 +3503,25 @@ bool PartPlacement::removePlacement(IAppContext *ctx, MyGraphicsScene *scene, co
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
     if (undo)
         undo->beginMacro(QObject::tr("배치 제거"));
+    removeRecords(ctx, scene, targets);
+    // 하우징 구멍 다시 계산 → 지운 배치가 낸 구멍이 없어짐 (단면 외형·투상도도 다시 그림)
+    refreshHousings(ctx, scene, true);
+    if (undo)
+        undo->endMacro();
+    return true;
+}
+
+// 배치 기록들과 그 선을 지움 (합치기 목록에서도 뺌). 하우징 갱신·undo 매크로는 부르는 쪽
+void PartPlacement::removeRecords(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &targets)
+{
+    if (!scene)
+        return;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
     for (int t = 0; t < targets.size(); ++t) {
         const QString id = targets.at(t);
+        if (!reg->hasSymbol(id))
+            continue;
         // 부품 합치기로 판에 합친 배치면 그 판의 합치기 목록에서도 뺌 (판 외형·투상도는 아래 refreshHousings 가 다시 그림)
         if (!boolTargetOf(scene, id).isEmpty())
             ExtrudeFeature::clearBool(scene, undo, id);
@@ -3347,11 +3533,47 @@ bool PartPlacement::removePlacement(IAppContext *ctx, MyGraphicsScene *scene, co
         else
             reg->unregisterSymbol(id);
     }
-    // 하우징 구멍 다시 계산 → 지운 배치가 낸 구멍이 없어짐 (단면 외형·투상도도 다시 그림)
-    refreshHousings(ctx, scene, true);
-    if (undo)
-        undo->endMacro();
-    return true;
+}
+
+// 원본이 살아 있나 — 기록이 있고, 축·베어링·원기둥이면 원본 도면에 부품 태그 도형이 하나라도 남아 있어야 함
+//   (축·베어링·원기둥은 ERASE 로 선을 지워도 기록은 남고, 3D·배치는 태그 도형이 있는 것만 원본으로 봄).
+//   판(MechExtrude)·단면 회전체(영역 방식)는 선을 지우면 ExtrudeTargets::purgeDeadPlates/purgeDeadRevolves 가 기록을 지움
+bool PartPlacement::sourceAlive(MyGraphicsScene *scene, const QString &sourceUuid, const QSet<QString> &taggedParts)
+{
+    if (!scene || sourceUuid.isEmpty())
+        return false;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    if (!reg->hasSymbol(sourceUuid))
+        return false;
+    const QString type = reg->symbolInfo(sourceUuid).type;
+    const bool tagged = type == QLatin1String("MechShaft") || type == QLatin1String("MechDeepGrooveBearing") ||
+                        CylinderPart::isCylinder(scene, sourceUuid);
+    return !tagged || taggedParts.contains(sourceUuid);
+}
+
+int PartPlacement::purgeOrphans(IAppContext *ctx, MyGraphicsScene *scene)
+{
+    if (!scene)
+        return 0;
+    const QStringList ids = placements(scene);
+    if (ids.isEmpty())
+        return 0;
+    // 도면에 남은 부품 태그 (한 번만 훑음)
+    QSet<QString> taggedParts;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const QString id = items.at(i)->data(MECH_DATA_PART_ID).toString();
+        if (!id.isEmpty())
+            taggedParts.insert(id);
+    }
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    QStringList dead;
+    for (int i = 0; i < ids.size(); ++i)
+        if (!sourceAlive(scene, reg->symbolInfo(ids.at(i)).props.value(QStringLiteral("Source")).toString(), taggedParts))
+            dead << ids.at(i);
+    // 지운 원본의 배치에 끼워진(Mount) 베어링·커버 배치는 자기 원본이 살아 있으면 남김 (Mount 는 끊긴 채 — 따라가기에서 무시)
+    removeRecords(ctx, scene, dead);
+    return dead.size();
 }
 
 void PartPlacement::applyHidden(MyGraphicsScene *scene)

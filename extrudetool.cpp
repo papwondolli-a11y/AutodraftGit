@@ -1,4 +1,6 @@
 #include "extrudetool.h"
+#include <QScopedPointer>
+#include "partplacement.h"
 
 #include "commanddock.h"
 #include "extrudefeature.h"
@@ -530,6 +532,9 @@ void ExtrudeTool::finishArea()
     }
     // 대상 후보: 첫 항목 = 자동 판단값
     const QString title = m_cut ? tr("파내기") : tr("돌출");
+    // 대상 찾기·미리보기(대화상자가 떠 있는 동안 도면은 바뀌지 않음)는 판·돌기 모양(resolve)을 여러 번 계산함 →
+    //   대화상자를 닫을 때까지 한 번만 계산 (속도, 2026-12-08: 측면도 원 파내기가 느렸음). 등록 전에 풂
+    QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(m_scene));
     const QPointF probe = regionProbe(m_picks, m_region);
     const QList<ExtrudeTarget> targets = m_cut ? ExtrudeTargets::forCut(m_scene, m_region, probe)
                                                : ExtrudeTargets::forExtrude(m_scene, m_region, probe);
@@ -546,6 +551,7 @@ void ExtrudeTool::finishArea()
     QStringList oldRecords;
     ExtrudeTarget t;
     bool ok = dlg.exec() == QDialog::Accepted;
+    cache.reset();                                      // 아래부터 도면을 바꿈 (옛 기록 지우기·등록)
     if (ok) {
         t = dlg.target();
         ok = askOldRecords(t, parent, oldRecords);

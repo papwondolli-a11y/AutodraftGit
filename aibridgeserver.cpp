@@ -431,6 +431,8 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolPartSymmetry(args);
   if (tool == QLatin1String("half_view"))
     return toolHalfView(args);
+  if (tool == QLatin1String("housing_hole"))
+    return toolHousingHole(args);
   if (tool == QLatin1String("create_rectangle"))
     return toolCreateRectangle(args);
 
@@ -3961,6 +3963,15 @@ QJsonObject AiBridgeServer::toolEditEntity(const QJsonObject &args) {
     else
       cad->setProperty(key, newValue);
   }
+  // 구멍이면 그 부품의 다른 투상도(단면 정면·평면도 숨은선 등)도 다시 그림 — 속성창 편집과 같은 경로 (2026-12-08)
+  if (HoleItem *hole = dynamic_cast<HoleItem *>(cad)) {
+    QRectF area = hole->sceneBoundingRect();
+    const QList<HoleItem *> mates = HoleSymLink::partners(hole);
+    for (int m = 0; m < mates.size(); ++m)
+      if (mates.at(m) && mates.at(m)->scene())
+        area = area.united(mates.at(m)->sceneBoundingRect());
+    ProjectionView::syncHoleLinks(m_ctx, scene, area);
+  }
   if (m_ctx->undoStack())
     m_ctx->undoStack()->endMacro();
 
@@ -6696,6 +6707,9 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
     PartPlacement::redraw(m_ctx, scene, b);
   }
   if (done) {
+    // B 가 혼자일 때 그린 결과 외형(boolout:<B>)은 지움 — A 묶음 외형이 B 까지 그림 (겹침 방지, BoolTool 과 같음)
+    if (!bPlacement)
+      BoolMenu::removeOutline(m_ctx, scene, b);
     SectionView::holdOutline(true);                   // 투상도 다시 그리는 동안 외형은 그리지 않음 (끝에서 한 번)
     ProjectionView::regeneratePart(m_ctx, scene, a);   // A 의 투상도는 새 모양으로
     if (!bPlacement)
@@ -7410,6 +7424,7 @@ QJsonObject AiBridgeServer::toolPlacePart(const QJsonObject &args) {
     r.insert(QStringLiteral("axisZ"), PartPlacement::placementZ(scene, pid));
     r.insert(QStringLiteral("host"), PartPlacement::depthHostName(scene, pid));
     QJsonArray hs;
+    PartPlacement::CacheScope holeCache(scene);   // 읽기만 함 — 계산 한 번만
     const QMap<QString, SymbolInfo> &allr = scene->symbolRegistry()->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = allr.constBegin(); it != allr.constEnd(); ++it) {
       if (it.value().type != QLatin1String("MechExtrude"))
@@ -7474,6 +7489,9 @@ QJsonObject AiBridgeServer::toolPlacePart(const QJsonObject &args) {
                                           true, depth);
   if (id.isEmpty())
     return fail(perr);
+  // 여기부터는 읽기만 함 (축선 Z·하우징 구멍) → 판 풀이·하우징 단면을 한 번만 계산
+  //   (캐시 없이 판마다 다시 풀어 디버그에서 7 초쯤 걸렸음, 2026-12-08)
+  PartPlacement::CacheScope readCache(scene);
   QJsonObject result;
   result.insert(QStringLiteral("ok"), true);
   result.insert(QStringLiteral("name"), scene->symbolRegistry()->symbolInfo(id).name);
@@ -7490,6 +7508,7 @@ QJsonObject AiBridgeServer::toolPlacePart(const QJsonObject &args) {
   if (!mount.isEmpty())
     result.insert(QStringLiteral("mount"), scene->symbolRegistry()->symbolInfo(mount).name);
   // 하우징 구멍 (축선 높이에서 놓인 모든 구멍: 지름·카운터보어·공차)
+  //   읽기만 함 → 판 풀이·하우징 단면을 한 번만 계산 (캐시 없이 판마다 다시 풀어 디버그에서 7 초쯤 걸렸음, 2026-12-08)
   QJsonArray holes;
   const QStringList hids = PartPlacement::placements(scene);
   Q_UNUSED(hids);
@@ -7671,4 +7690,39 @@ QJsonObject AiBridgeServer::toolCreateBearing(const QJsonObject &args) {
   used.insert(QStringLiteral("angle"), angle);
   result.insert(QStringLiteral("paramsUsed"), used);
   return result;
+}
+
+// 하우징 구멍 선 → 3D 구멍 지름 읽기·고치기 (속성 목록 "3D 하우징 구멍" 표와 같은 경로, 2026-12-08)
+//   id = get_entities 의 선 id, diameter = 새 구멍 지름 (0 = 원래 규칙으로, 생략 = 읽기만)
+QJsonObject AiBridgeServer::toolHousingHole(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  CadItem *ci = dynamic_cast<CadItem *>(itemById(scene, args.value(QStringLiteral("id")).toInt()));
+  if (!ci || ci->getProperties().value(QStringLiteral("Type")).toString() != QLatin1String("Line"))
+    return fail(QStringLiteral("id 가 선이 아닙니다."));
+  const QString tag = ci->data(MECH_VIEW_ID).toString();
+  const QString plate = tag.startsWith(QLatin1String("boolout:")) ? tag.mid(8) : QString();
+  const QMap<QString, QVariant> lp = ci->getProperties();
+  const QLineF ln(lp.value(QStringLiteral("StartX")).toDouble(), lp.value(QStringLiteral("StartY")).toDouble(),
+                  lp.value(QStringLiteral("EndX")).toDouble(), lp.value(QStringLiteral("EndY")).toDouble());
+  PartPlacement::HousingHoleRef ref;
+  if (PartPlacement::isPlacementTag(tag) || !PartPlacement::housingHoleAtLine(scene, ln, plate, ref))
+    return fail(QStringLiteral("이 선은 부품 배치가 낸 하우징 구멍 선이 아닙니다."));
+  QJsonObject res;
+  res.insert(QStringLiteral("ok"), true);
+  SceneSymbolRegistry *reg = scene->symbolRegistry();
+  res.insert(QStringLiteral("placement"), reg->symbolInfo(ref.placement).name);
+  res.insert(QStringLiteral("housing"), reg->symbolInfo(ref.plate).name);
+  res.insert(QStringLiteral("partDiameter"), ref.partDiameter);
+  res.insert(QStringLiteral("holeDiameter"), ref.holeDiameter);
+  res.insert(QStringLiteral("tolerance"), ref.tolerance);
+  res.insert(QStringLiteral("overridden"), ref.overridden);
+  if (args.contains(QStringLiteral("diameter"))) {
+    const bool changed = PartPlacement::setHoleDiameter(m_ctx, scene, ref.placement, ref.partDiameter,
+                                                        args.value(QStringLiteral("diameter")).toDouble());
+    res.insert(QStringLiteral("changed"), changed);
+  }
+  return res;
 }

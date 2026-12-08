@@ -258,8 +258,25 @@ bool BoreChamfer::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, const 
                                 QString &message, bool &ok)
 {
     ok = false;
-    if (!ctx || !scene || viewId.isEmpty())
+    if (!ctx)
         return false;
+    ViewCorner vc;
+    {
+        PartPlacement::CacheScope cache(scene);         // 뷰·판 틀·구멍 목록을 한 번만 계산 (찾기는 도면을 바꾸지 않음)
+        if (!viewCornerOf(scene, viewId, lineA, lineB, vc))
+            return false;                               // 구멍 모서리가 아님 — 판 모서리 쪽으로
+    }
+    return applyViewCorner(ctx, scene, vc, round, size1, size2, oneSide, message, ok);
+}
+
+bool BoreChamfer::viewCornerOf(MyGraphicsScene *scene, const QString &viewId, const QLineF &lineA, const QLineF &lineB,
+                               ViewCorner &out)
+{
+    out = ViewCorner();
+    if (!scene || viewId.isEmpty())
+        return false;
+    // 계산 캐시 안이 아니면 여기서 한 번 (viewById·frame·holes 가 같은 판 모양을 따로 읽지 않게, 2026-12-08)
+    PartPlacement::CacheScope cache(scene);
     QString plate;
     PlateView::FaceView fv;
     if (!PlateView::viewById(scene, viewId, plate, fv))
@@ -273,11 +290,7 @@ bool BoreChamfer::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, const 
         return false;                                   // 나란한 두 선
     // 꼭짓점의 뷰 좌표: 가로 s = (V − 기준점)·u, 깊이 Z = −(V − 기준점)·n   (viewPt = c + u·s − n·Z 의 역)
     const double sV = dot2(V - fv.center, fv.u), zV = -dot2(V - fv.center, fv.n);
-    QList<PlateHole> holes;
-    {
-        PartPlacement::CacheScope cache(scene);
-        holes = PlateView::holes(scene, plate);
-    }
+    const QList<PlateHole> holes = PlateView::holes(scene, plate);
     const double tol = 0.02;
     for (int i = 0; i < holes.size(); ++i) {
         const PlateHole &h = holes.at(i);
@@ -300,17 +313,28 @@ bool BoreChamfer::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, const 
         for (int m = 1; m + 1 < int(prof.size()); ++m) {
             if (prof[m].y() > 1e-6 && std::fabs(prof[m].x() - t) < tol && std::fabs(prof[m].y() - r) < tol) {
                 const QPointF q = E + d * prof[m].x();
-                const QVector3D axisAt(float(q.x()), float(q.y()), h.entry.z());
-                const QVector3D axisDir(float(d.x()), float(d.y()), 0.0f);
+                out.plate = plate;
+                out.axisAt = QVector3D(float(q.x()), float(q.y()), h.entry.z());
+                out.axisDir = QVector3D(float(d.x()), float(d.y()), 0.0f);
+                out.cr = prof[m].y();
                 // 뷰에서 축 방향 = u, 반지름 방향 = n
                 const QPointF la = lineA.p2() - lineA.p1();
-                const bool aAxial = std::fabs(dot2(la, fv.u)) >= std::fabs(dot2(la, fv.n));
-                return applyCorner(ctx, scene, plate, axisAt, axisDir, prof[m].y(), aAxial, round, size1, size2,
-                                   oneSide, message, ok);
+                out.aAxial = std::fabs(dot2(la, fv.u)) >= std::fabs(dot2(la, fv.n));
+                return true;
             }
         }
     }
-    return false;                                       // 구멍 모서리가 아님 — 판 모서리 쪽으로
+    return false;
+}
+
+bool BoreChamfer::applyViewCorner(IAppContext *ctx, MyGraphicsScene *scene, const ViewCorner &vc, bool round,
+                                  double size1, double size2, bool oneSide, QString &message, bool &ok)
+{
+    ok = false;
+    if (!ctx || !scene || vc.plate.isEmpty())
+        return false;
+    return applyCorner(ctx, scene, vc.plate, vc.axisAt, vc.axisDir, vc.cr, vc.aAxial, round, size1, size2, oneSide,
+                       message, ok);
 }
 
 bool BoreChamfer::applyCorner(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate, const QVector3D &axisAt,

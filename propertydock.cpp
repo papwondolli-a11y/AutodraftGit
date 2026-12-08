@@ -18,6 +18,8 @@
 //#include "holedata.h"
 //#include "holesectiongenerator.h"
 #include "holesync.h"
+#include "holesymlink.h"
+#include "holeitem.h"
 #include "holecalloutlink.h"
 #include "hatchitem.h"
 #include "hatchpatternmanager.h"
@@ -132,6 +134,7 @@ void PropertyDock::onSelectionChanged(const QList<QGraphicsItem *> &items) {
     }
     updateDisplay();
     showPlateSection();     // [3D 기계용] 판 선이면 판 높이·두께 표 덧붙임
+    showHousingHoleSection();   // [3D 기계용] 부품 배치가 낸 하우징 구멍 선이면 구멍 지름 표 덧붙임
 
     if (!items.isEmpty() && m_appContext) {
         DrawSubWindow *dw = m_appContext->activeDrawWindow();
@@ -868,6 +871,40 @@ void PropertyDock::flushPendingSectionSync() {
     for (int i = 0; i < valid.size(); ++i) {
         HoleSync::confirmAndSyncSections(m_appContext, valid[i], this);
     }
+    // [3D 기계용] 판·회전체 투상도에 놓은 구멍이면 그 부품의 다른 투상도(단면 정면 A-A·평면도 숨은선 등)도 다시 그림
+    //   (2026-12-08, 사용자 보고: 측면도 카운터보어 지름·깊이를 속성창에서 바꾸면 측면도만 바뀌고 단면 정면은 그대로였음).
+    //   구멍 도구로 놓을 때와 같은 경로(syncHoleLinks) — 구멍 자리와 겹치는 부품만, 대칭 짝 구멍 자리도 포함
+    syncHoleProjections(valid);
+}
+
+void PropertyDock::syncHoleProjections(const QList<CadItem *> &holes)
+{
+    if (!m_appContext)
+        return;
+    MyGraphicsScene *scene = nullptr;
+    QRectF area;
+    for (int i = 0; i < holes.size(); ++i) {
+        HoleItem *h = dynamic_cast<HoleItem *>(holes.at(i));
+        if (!h || !h->scene())
+            continue;
+        scene = dynamic_cast<MyGraphicsScene *>(h->scene());
+        QList<HoleItem *> group;
+        group << h << HoleSymLink::partners(h);
+        for (int k = 0; k < group.size(); ++k) {
+            if (!group.at(k) || !group.at(k)->scene())
+                continue;
+            const QRectF r = group.at(k)->sceneBoundingRect();
+            area = area.isNull() ? r : area.united(r);
+        }
+    }
+    if (!scene || area.isNull())
+        return;
+    QUndoStack *undo = m_appContext->undoStack();
+    if (undo)
+        undo->beginMacro(tr("구멍 투상도 갱신"));
+    ProjectionView::syncHoleLinks(m_appContext, scene, area);
+    if (undo)
+        undo->endMacro();
 }
 
 void PropertyDock::onComboTextPropertyChanged(const QString &text) {
@@ -2693,6 +2730,132 @@ void PropertyDock::showShaftProperties(const SymbolInfo &info, const QString &uu
         }
         m_topTable->setItem(i, 1, value);
     }
+
+    // ── 구간 공차 편집 (2026-12-08) ──
+    //   축을 그린 뒤에도 구간 끼워맞춤 공차를 고칠 수 있게 구간마다 콤보를 단다.
+    //   축 기록(Params)의 fit 만 바꾸므로 3D 보기·간섭 검사가 새 값으로 계산된다.
+    m_shaftFitBoxes.clear();
+    m_shaftUuid = uuid;
+    m_shaftScene = m_selectedItems.isEmpty() ? nullptr
+                                             : dynamic_cast<MyGraphicsScene *>(m_selectedItems.first()->scene());
+    if (!m_shaftScene || p.segments.isEmpty())
+        return;
+    // 축용 끼워맞춤 후보 (소문자) — 베어링 내륜에 흔한 k5·k6·m5·js5 포함, 직접 입력도 가능
+    static const QStringList kShaftFits = {QString(),          QStringLiteral("h5"),  QStringLiteral("h6"),
+                                           QStringLiteral("h7"), QStringLiteral("g6"),  QStringLiteral("f7"),
+                                           QStringLiteral("js5"), QStringLiteral("js6"), QStringLiteral("k5"),
+                                           QStringLiteral("k6"), QStringLiteral("m5"),  QStringLiteral("m6"),
+                                           QStringLiteral("n6"), QStringLiteral("p6")};
+    int row = rows.size();
+    m_topTable->setRowCount(row + 1 + p.segments.size());
+    QTableWidgetItem *hdr = new QTableWidgetItem(tr("구간 공차 편집 (3D·간섭 검사용)"));
+    hdr->setFlags(hdr->flags() & ~Qt::ItemIsEditable);
+    QFont hf = hdr->font();
+    hf.setBold(true);
+    hdr->setFont(hf);
+    hdr->setToolTip(tr("축 데이터의 끼워맞춤 공차만 바꿉니다. 도면의 지름 치수 글은 그대로입니다."));
+    m_topTable->setItem(row, 0, hdr);
+    m_topTable->setSpan(row, 0, 1, 2);
+    ++row;
+    for (int i = 0; i < p.segments.size(); ++i, ++row) {
+        const ShaftSegment &sg = p.segments.at(i);
+        QTableWidgetItem *label =
+            new QTableWidgetItem(tr("구간 %1 · Ø%2").arg(i + 1).arg(QString::number(sg.diameter, 'g', 6)));
+        label->setFlags(label->flags() & ~Qt::ItemIsEditable);
+        if (hasPick && pk.seg == i) {               // 클릭한 구간 강조
+            label->setBackground(accentBg);
+            label->setForeground(QColor(12, 68, 124));
+        }
+        m_topTable->setItem(row, 0, label);
+        QComboBox *cb = new QComboBox(m_topTable);
+        cb->setEditable(true);
+        cb->addItems(kShaftFits);
+        cb->setCurrentText(sg.fit.trimmed());
+        cb->setProperty("seg", i);
+        cb->setToolTip(tr("비우면 공차 없음. 목록에 없는 등급은 직접 입력 (예: j6)"));
+        connect(cb, &QComboBox::currentTextChanged, this, &PropertyDock::onShaftFitEdited);
+        m_topTable->setCellWidget(row, 1, cb);
+        m_shaftFitBoxes << cb;
+    }
+}
+
+void PropertyDock::onShaftFitEdited(const QString &text)
+{
+    Q_UNUSED(text);
+    if (m_isUpdating || m_shaftApplyQueued)
+        return;
+    m_shaftApplyQueued = true;
+    QTimer::singleShot(0, this, &PropertyDock::applyShaftFits);
+}
+
+void PropertyDock::applyShaftFits()
+{
+    m_shaftApplyQueued = false;
+    if (!m_shaftScene || m_shaftUuid.isEmpty() || !m_shaftScene->symbolRegistry()->hasSymbol(m_shaftUuid))
+        return;
+    SceneSymbolRegistry *reg = m_shaftScene->symbolRegistry();
+    const SymbolInfo oldInfo = reg->symbolInfo(m_shaftUuid);
+    if (oldInfo.type != QLatin1String("MechShaft"))
+        return;
+    ShaftParams sp = ShaftParams::fromJsonString(oldInfo.props.value(QStringLiteral("Params")).toString(),
+                                                 ShaftParams::sample());
+    // 바뀐 구간과 그 변화 (명령창 기록용)
+    QStringList changes;
+    bool dimShown = false;                              // 지름 치수에 공차를 표시하던 구간이 바뀌었나
+    for (int i = 0; i < m_shaftFitBoxes.size(); ++i) {
+        QComboBox *cb = m_shaftFitBoxes.at(i);
+        if (!cb)
+            continue;
+        const int seg = cb->property("seg").toInt();
+        if (seg < 0 || seg >= sp.segments.size())
+            continue;
+        const QString v = cb->currentText().trimmed();
+        const QString old = sp.segments.at(seg).fit.trimmed();
+        if (v == old)
+            continue;
+        sp.segments[seg].fit = v;
+        changes << tr("구간 %1: %2 → %3")
+                       .arg(seg + 1)
+                       .arg(old.isEmpty() ? tr("(없음)") : old, v.isEmpty() ? tr("(없음)") : v);
+        if (sp.segments.at(seg).showFit)
+            dimShown = true;
+    }
+    if (changes.isEmpty())
+        return;                                         // 바뀐 것 없음
+
+    SymbolInfo info = oldInfo;
+    info.props[QStringLiteral("Params")] = sp.toJsonString();
+    if (m_appContext && m_appContext->undoStack())
+        m_appContext->undoStack()->push(new UpdateRegistryCommand(reg, m_shaftUuid, oldInfo, info));
+    else
+        reg->registerSymbol(m_shaftUuid, info);
+
+    // 마지막 클릭 정보도 새 값으로 (속성 표·말풍선이 옛 공차를 보이지 않게)
+    ShaftPickInfo pk = ShaftPick::last();
+    if (pk.ok && pk.uuid == m_shaftUuid) {
+        pk.params = sp;
+        if (pk.seg >= 0 && pk.seg < sp.segments.size()) {
+            const ShaftSegment &sg = sp.segments.at(pk.seg);
+            pk.headline = ShaftPick::diameterText(sg, false) + tr(" · 구간 %1").arg(pk.seg + 1);
+            if (!pk.details.isEmpty())                  // 첫 줄 = "지름 Ø.. 공차 (편차)"
+                pk.details[0] = tr("지름 ") + ShaftPick::diameterText(sg, true);
+        }
+        ShaftPick::setLast(pk);
+    }
+
+    if (m_appContext && m_appContext->commandDock()) {
+        QString msg = tr("축 '%1' 공차 변경 — %2. 3D 는 부품 3D 보기 [새로고침], 간섭 검사는 다시 실행.")
+                          .arg(info.name, changes.join(QStringLiteral(", ")));
+        if (dimShown)
+            msg += tr(" 도면 지름 치수 글은 그대로이니 필요하면 치수를 직접 고치세요.");
+        m_appContext->commandDock()->logMessage(msg, CommandDock::Info);
+    }
+
+    // 표 다시 그리기 (요약 줄의 공차 글 갱신)
+    const bool old = m_isUpdating;
+    m_isUpdating = true;
+    showShaftProperties(info, m_shaftUuid);
+    m_isUpdating = old;
 }
 
 // ── [3D 기계용] 회전체 (원기둥 포함, 2026-12-03) ───────────────────────────────
@@ -3104,5 +3267,120 @@ void PropertyDock::applyPlacementDepth()
         m_isUpdating = true;
         showPlacementProperties(uuid);
         m_isUpdating = false;
+    }
+}
+
+// ── [3D 기계용] 하우징 구멍 선 (2026-12-08) ─────────────────────────────────
+//   부품 배치로 생긴 하우징 구멍의 단면 선(수평, 축선 ± 반지름)을 하나 고르면 선 속성 아래(m_bottomTable)에
+//   3D 구멍 지름(편집)·부품 지름·공차·배치를 덧붙인다. 지름을 바꾸면 배치 기록에 남아 단면·투상도·3D 에 적용
+void PropertyDock::showHousingHoleSection()
+{
+    m_hhPlacement.clear();
+    m_hhScene = nullptr;
+    m_hhSpin = nullptr;
+    m_hhPartD = 0.0;
+    if (m_selectedItems.size() != 1 || m_bottomTable->isVisible())
+        return;                                         // 여러 개 선택 · 아래 표를 이미 씀
+    CadItem *ci = dynamic_cast<CadItem *>(m_selectedItems.first());
+    MyGraphicsScene *scene = ci ? dynamic_cast<MyGraphicsScene *>(ci->scene()) : nullptr;
+    if (!scene || ci->getProperties().value(QStringLiteral("Type")).toString() != QLatin1String("Line"))
+        return;
+    // 계산 도중(배치·하우징 다시 그리기 안에서 선택이 바뀜)에는 건너뜀 — 반쯤 바뀐 도면으로 계산 캐시를 채우지 않게
+    if (PartPlacement::calcCacheActive(scene))
+        return;
+    // 하우징 구멍 선 = 판 정면 외형 "boolout:<A>" 의 수평 선만 (다른 선은 계산하지 않음 — 선 하나 고를 때마다 느려지지 않게)
+    const QString tag = ci->data(MECH_VIEW_ID).toString();
+    if (!tag.startsWith(QLatin1String("boolout:")))
+        return;
+    const QString plate = tag.mid(8);
+    const QMap<QString, QVariant> lp = ci->getProperties();
+    const QLineF ln(lp.value(QStringLiteral("StartX")).toDouble(), lp.value(QStringLiteral("StartY")).toDouble(),
+                    lp.value(QStringLiteral("EndX")).toDouble(), lp.value(QStringLiteral("EndY")).toDouble());
+    if (std::fabs(ln.y1() - ln.y2()) > 1e-6 || PartPlacement::placements(scene).isEmpty())
+        return;
+    PartPlacement::HousingHoleRef ref;
+    if (!PartPlacement::housingHoleAtLine(scene, ln, plate, ref))
+        return;
+    m_hhPlacement = ref.placement;
+    m_hhScene = scene;
+    m_hhPartD = ref.partDiameter;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+
+    m_isUpdating = true;
+    m_bottomTable->setVisible(true);
+    m_bottomTable->clearSpans();
+    m_bottomTable->setRowCount(6);
+    QTableWidgetItem *head = new QTableWidgetItem(tr("3D 하우징 구멍"));
+    head->setTextAlignment(Qt::AlignCenter);
+    head->setFlags(head->flags() & ~Qt::ItemIsEditable);
+    if (m_appContext && m_appContext->themeManager())
+        head->setBackground(m_appContext->themeManager()->windowBackground());
+    m_bottomTable->setItem(0, 0, head);
+    m_bottomTable->setSpan(0, 0, 1, 2);
+    // 구멍 지름 (편집)
+    QTableWidgetItem *dl = new QTableWidgetItem(tr("구멍 지름 (Ø)"));
+    dl->setFlags(dl->flags() & ~Qt::ItemIsEditable);
+    dl->setToolTip(tr("바꾸면 같은 부품 지름 자리의 구멍이 모든 벽에서 같이 바뀝니다. 0 = 원래 규칙(여유·공차)으로"));
+    m_bottomTable->setItem(1, 0, dl);
+    QDoubleSpinBox *sb = new QDoubleSpinBox(m_bottomTable);
+    sb->setDecimals(3);
+    sb->setRange(0.0, 100000.0);
+    sb->setValue(ref.holeDiameter);
+    sb->setKeyboardTracking(false);
+    connect(sb, &QDoubleSpinBox::editingFinished, this, &PropertyDock::onHousingHoleDiaFinished);
+    m_bottomTable->setCellWidget(1, 1, sb);
+    m_hhSpin = sb;
+    m_hhShownDia = ref.holeDiameter;
+    const QString labels[4] = {tr("부품 지름"), tr("공차"), tr("배치"), tr("하우징")};
+    const QString values[4] = {
+        QStringLiteral("Ø") + QString::number(ref.partDiameter, 'g', 6),
+        ref.tolerance.isEmpty() ? tr("없음") : ref.tolerance,
+        reg->symbolInfo(ref.placement).name + (ref.overridden ? tr(" (지름 고침)") : QString()),
+        reg->symbolInfo(ref.plate).name};
+    for (int k = 0; k < 4; ++k) {
+        QTableWidgetItem *l = new QTableWidgetItem(labels[k]);
+        l->setFlags(l->flags() & ~Qt::ItemIsEditable);
+        m_bottomTable->setItem(2 + k, 0, l);
+        QTableWidgetItem *v = new QTableWidgetItem(values[k]);
+        v->setFlags(v->flags() & ~Qt::ItemIsEditable);
+        v->setToolTip(values[k]);
+        m_bottomTable->setItem(2 + k, 1, v);
+    }
+    m_isUpdating = false;
+}
+
+void PropertyDock::onHousingHoleDiaFinished()
+{
+    if (m_isUpdating || m_hhApplyQueued || !m_hhSpin)
+        return;
+    m_hhPendingDia = m_hhSpin->value();
+    m_hhApplyQueued = true;
+    // 다시 그리면 고른 선이 지워져 표(스핀박스)도 바뀌므로 이벤트 루프로 돌아온 뒤 적용
+    QTimer::singleShot(0, this, &PropertyDock::applyHousingHoleDia);
+}
+
+void PropertyDock::applyHousingHoleDia()
+{
+    m_hhApplyQueued = false;
+    if (!m_hhScene || m_hhPlacement.isEmpty())
+        return;
+    QPointer<MyGraphicsScene> scene = m_hhScene;
+    const QString uuid = m_hhPlacement;
+    const double partD = m_hhPartD;
+    const double newD = m_hhPendingDia;
+    // 같은 값이면 아무것도 하지 않음 (포커스만 옮겨도 editingFinished 가 옴)
+    if (std::fabs(newD - m_hhShownDia) < 1e-9)
+        return;
+    if (!PartPlacement::setHoleDiameter(m_appContext, scene, uuid, partD, newD))
+        return;
+    if (m_appContext && m_appContext->commandDock())
+        m_appContext->commandDock()->logMessage(
+            newD > 1e-9 ? tr("하우징 구멍 지름 → Ø%1").arg(newD, 0, 'g', 6) : tr("하우징 구멍 지름을 원래 규칙으로 되돌렸습니다."),
+            CommandDock::Info);
+    // 다시 그린 뒤 선택이 남아 있으면 표를 새 값으로
+    if (scene && !m_selectedItems.isEmpty() && m_selectedItems.first()->scene() == scene) {
+        updateDisplay();
+        showPlateSection();
+        showHousingHoleSection();
     }
 }

@@ -92,6 +92,7 @@ private:
   QJsonObject toolMoveEntities(const QJsonObject &args);       // MOVE (보이는 객체 전체/사각 안) 창 없이
   QJsonObject toolBoolSketch(const QJsonObject &args);
   QJsonObject toolHalfView(const QJsonObject &args);           // 대칭 부품 반쪽 보기 (판 측면도·평면도)
+  QJsonObject toolHousingHole(const QJsonObject &args);        // 하우징 구멍 선 → 3D 구멍 지름 읽기·고치기
   QJsonObject toolPartSymmetry(const QJsonObject &args);       // 부품 대칭 편집 (대칭면 켜기·끄기·판별)
   QJsonObject toolEdgeFillet(const QJsonObject &args);         // 합친 판 스케치선 끄기/켜기
   QJsonObject toolCreateRectangle(const QJsonObject &args);    // 그리기 탭 "사각형" (R 모서리 폴리라인/라인)

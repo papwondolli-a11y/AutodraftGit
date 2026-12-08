@@ -10,6 +10,7 @@
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
 #include "partplacement.h"
+#include "partsymmetry.h"
 #include "plateview.h"
 #include "projectionview.h"
 #include "revolveprofile.h"
@@ -23,6 +24,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QUndoStack>
+#include <QUuid>
 #include <QtMath>
 #include <QPainterPathStroker>
 #include <algorithm>
@@ -1864,6 +1866,57 @@ bool ExtrudeFeature::resolve(MyGraphicsScene *scene, const QString &uuid, Extrud
     return e.ok;
 }
 
+namespace {
+// 판 돌기·파내기 기하(ExtrudeInfo: 점 = a0 + n·t + u·s, 깊이 Z = 고리 y)를 대칭면으로 뒤집음 (2026-12-08, 사용자 요청:
+//   단면 정면에 좌우 대칭이 켜져 있으면 측면도에서 넣은 파내기를 대칭면에도). mx/my = 도면 X = xc / Y = yc 면,
+//   mz = 깊이 Z = zc 면. u = n 반시계 90° 를 지키도록 뒤집은 쪽의 s 부호를 바꿈 (거울은 좌우를 바꾸므로)
+void mirrorBossInfo(ExtrudeInfo &info, bool mx, double xc, bool my, double yc, bool mz, double zc)
+{
+    const double ang = qDegreesToRadians(info.angleDeg);
+    QPointF n(std::cos(ang), std::sin(ang));
+    if (mx) {
+        info.a0.setX(2.0 * xc - info.a0.x());
+        n.setX(-n.x());
+    }
+    if (my) {
+        info.a0.setY(2.0 * yc - info.a0.y());
+        n.setY(-n.y());
+    }
+    const double det = (mx ? -1.0 : 1.0) * (my ? -1.0 : 1.0);
+    const bool flipOrder = (det < 0.0) != mz;          // 한쪽만 뒤집히면 고리 방향이 바뀜 → 되돌림
+    for (int r = 0; r < info.rings.size(); ++r) {
+        QPolygonF g = info.rings.at(r);
+        for (int k = 0; k < g.size(); ++k)
+            g[k] = QPointF(det * g.at(k).x(), mz ? 2.0 * zc - g.at(k).y() : g.at(k).y());
+        if (flipOrder)
+            std::reverse(g.begin(), g.end());
+        info.rings[r] = g;
+    }
+    info.angleDeg = qRadiansToDegrees(std::atan2(n.y(), n.x()));
+}
+
+// 판 돌기·파내기 기하의 도면 발자국 사각과 깊이 범위 (대칭 짝이 원래 자리와 겹치는지 비교용)
+void bossFootprint(const ExtrudeInfo &info, QRectF &front, double &z0, double &z1)
+{
+    const double ang = qDegreesToRadians(info.angleDeg);
+    const QPointF n(std::cos(ang), std::sin(ang)), u(-std::sin(ang), std::cos(ang));
+    double smin = 1e300, smax = -1e300;
+    z0 = 1e300;
+    z1 = -1e300;
+    for (int r = 0; r < info.rings.size(); ++r)
+        for (int k = 0; k < info.rings.at(r).size(); ++k) {
+            smin = std::min(smin, info.rings.at(r).at(k).x());
+            smax = std::max(smax, info.rings.at(r).at(k).x());
+            z0 = std::min(z0, info.rings.at(r).at(k).y());
+            z1 = std::max(z1, info.rings.at(r).at(k).y());
+        }
+    QPolygonF q;
+    q << info.a0 + n * info.x0 + u * smin << info.a0 + n * info.x1 + u * smin << info.a0 + n * info.x1 + u * smax
+      << info.a0 + n * info.x0 + u * smax;
+    front = q.boundingRect();
+}
+} // namespace
+
 bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info)
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
@@ -1968,7 +2021,19 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
             }
         }
         const QStringList bases = pr.value(QStringLiteral("OnBosses")).toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
-        return PlateView::bossSection(scene, info.host, info.viewId, region, info.depth, info.merge, info, bases);
+        if (!PlateView::bossSection(scene, info.host, info.viewId, region, info.depth, info.merge, info, bases))
+            return false;
+        // 대칭 짝 (SymMirror = "x"·"y"·"z" 조합): 같은 스케치로 계산한 기하를 대칭면으로 뒤집음.
+        //   대칭면 위치는 등록 때 판 기준점(a0)에서 잰 값 — 판을 옮겨도 따라감
+        const QString mir = pr.value(QStringLiteral("SymMirror")).toString();
+        if (!mir.isEmpty()) {
+            const QPointF a0 = info.a0;
+            mirrorBossInfo(info, mir.contains(QLatin1Char('x')), a0.x() + pr.value(QStringLiteral("SymMx")).toDouble(),
+                           mir.contains(QLatin1Char('y')), a0.y() + pr.value(QStringLiteral("SymMy")).toDouble(),
+                           mir.contains(QLatin1Char('z')), pr.value(QStringLiteral("SymMz")).toDouble());
+            info.viewId += QStringLiteral(":sym-") + mir;   // 그린 뷰의 "자기 스케치" 취급(모서리 생략)을 받지 않게
+        }
+        return true;
     }
 
     if (info.standalone) {
@@ -2312,27 +2377,41 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
         return QString();
     }
     QMap<QString, QVariant> props;
-    // 돌기 위 돌기·파내기: 이 스케치를 품은 기존 돌기 = 받침 (등록 때 정해 기록 — 순환 없음, 2026-12-03)
-    const QStringList bases = bossBases(scene, plate, viewId, region);
-    if (!bases.isEmpty())
-        props[QStringLiteral("OnBosses")] = bases.join(QLatin1Char(','));
-    // 파내기 단면 변이 판 덩어리 바깥면과 겹치면(그쪽으로 관통) 스케치 선을 숨긴다 — 그 뷰에는 열린 변을 뺀 윤곽을 자동으로 그림
-    //   (사용자 요청 2026-11-27: 판 밑변까지 그린 포켓의 아랫변이 보이지 않게). 숨긴 동안 공간은 등록 모양(Region)을 씀
+    QStringList bases;
     bool conceal = false;
-    if (cut) {
-        ExtrudeInfo probe;
-        probe.cut = true;
-        probe.through = through;
-        if (PlateView::bossSection(scene, plate, viewId, region, depth, false, probe, bases)) {
-            double zLo = 0.0, zHi = 0.0, sLo = 0.0, sHi = 0.0;
-            if (PlateView::outerExtents(scene, plate, probe.a0, probe.angleDeg, zLo, zHi, sLo, sHi)) {
-                const double etol = std::max(1e-3, 1e-5 * std::max(sHi - sLo, zHi - zLo));
-                for (int r = 0; r < probe.rings.size() && !conceal; ++r)
-                    for (int k = 0; k < probe.rings.at(r).size() && !conceal; ++k)
-                        conceal = PlateView::onOuterExtent(probe.rings.at(r).at(k),
-                                                           probe.rings.at(r).at((k + 1) % probe.rings.at(r).size()),
-                                                           zLo, zHi, sLo, sHi, etol);
+    // 대칭면·관통 판정 기하는 짝 기록 만들 때 다시 씀 (등록 뒤 캐시 밖에서 다시 계산하면 느림, 2026-12-08)
+    PartSymmetry::Planes planes;
+    ExtrudeInfo probeGeom;
+    bool probeOk = false;
+    {
+        // 받침 찾기·관통 판정은 판·돌기 모양(resolve)을 여러 번 계산함 → 등록 전까지 한 번만 계산 (속도, 2026-12-08:
+        //   측면도 원 관통 파내기 등록에 디버그 2 초 가까이 걸렸음). 등록(registerPart)은 이 블록 밖에서
+        PartPlacement::CacheScope cache(scene);
+        // 돌기 위 돌기·파내기: 이 스케치를 품은 기존 돌기 = 받침 (등록 때 정해 기록 — 순환 없음, 2026-12-03)
+        bases = bossBases(scene, plate, viewId, region);
+        if (!bases.isEmpty())
+            props[QStringLiteral("OnBosses")] = bases.join(QLatin1Char(','));
+        // 파내기 단면 변이 판 덩어리 바깥면과 겹치면(그쪽으로 관통) 스케치 선을 숨긴다 — 그 뷰에는 열린 변을 뺀 윤곽을 자동으로 그림
+        //   (사용자 요청 2026-11-27: 판 밑변까지 그린 포켓의 아랫변이 보이지 않게). 숨긴 동안 공간은 등록 모양(Region)을 씀
+        if (cut) {
+            ExtrudeInfo probe;
+            probe.cut = true;
+            probe.through = through;
+            if (PlateView::bossSection(scene, plate, viewId, region, depth, false, probe, bases)) {
+                probeGeom = probe;
+                probeOk = true;
+                double zLo = 0.0, zHi = 0.0, sLo = 0.0, sHi = 0.0;
+                if (PlateView::outerExtents(scene, plate, probe.a0, probe.angleDeg, zLo, zHi, sLo, sHi)) {
+                    const double etol = std::max(1e-3, 1e-5 * std::max(sHi - sLo, zHi - zLo));
+                    for (int r = 0; r < probe.rings.size() && !conceal; ++r)
+                        for (int k = 0; k < probe.rings.at(r).size() && !conceal; ++k)
+                            conceal = PlateView::onOuterExtent(probe.rings.at(r).at(k),
+                                                               probe.rings.at(r).at((k + 1) % probe.rings.at(r).size()),
+                                                               zLo, zHi, sLo, sHi, etol);
+                }
             }
+            // 대칭 편집: 켜진 대칭면 (판 기준점 계산도 같은 캐시로)
+            planes = PartSymmetry::planesOf(scene, plate);
         }
     }
     if (conceal)
@@ -2358,13 +2437,82 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
     // 스케치 숨김은 undo 와 함께 다시 계산되도록 등록 앞뒤로 숨김 적용 명령을 넣는다 (BoolMenu::setSketch 와 같은 방식)
     if (conceal)
         ProjectionView::pushApplyConcealed(undo, scene);
+    // 대칭 편집 (2026-12-08, 사용자 요청: 단면 정면에 좌우 대칭이 켜져 있으면 측면도 파내기를 대칭면에도):
+    //   판 묶음에 켜진 대칭면이 있으면 짝 묶음 id 를 붙여 두고, 등록 뒤 거울 자리 기록을 만든다
+    if (planes.any())
+        props[QStringLiteral("SymGroup")] = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString uuid = MechPartTag::registerPart(scene, undo, nullptr, QStringLiteral("MechExtrude"), name, props,
                                                    ref, 0.0, &ref);
+    if (!uuid.isEmpty() && planes.any())
+        registerBossMirrors(scene, undo, uuid, props, planes, name, ref, probeOk ? &probeGeom : nullptr);
     if (conceal)
         ProjectionView::pushApplyConcealed(undo, scene);
     if (uuid.isEmpty() && error)
         *error = QStringLiteral("부품 등록에 실패했습니다.");
     return uuid;
+}
+
+void ExtrudeFeature::registerBossMirrors(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid,
+                                         const QMap<QString, QVariant> &props, const PartSymmetry::Planes &planes,
+                                         const QString &name, const QPointF &ref, const ExtrudeInfo *geom)
+{
+    ExtrudeInfo base;
+    if (geom)
+        base = *geom;                                   // 등록 전 관통 판정에서 계산한 같은 기하
+    else if (!ExtrudeFeature::resolve(scene, uuid, base))
+        return;
+    if (base.rings.isEmpty())
+        return;
+    // 켜진 대칭면 조합 (x, y, z, xy, xz, yz, xyz) — 원래 자리·이미 만든 짝과 같은 자리면 건너뜀 (대칭면 위 파내기)
+    QStringList codes;
+    const char axes[3] = {'x', 'y', 'z'};
+    const bool on[3] = {planes.x, planes.y, planes.z};
+    for (int mask = 1; mask < 8; ++mask) {
+        QString c;
+        bool ok = true;
+        for (int a = 0; a < 3; ++a)
+            if (mask & (1 << a)) {
+                ok = ok && on[a];
+                c += QLatin1Char(axes[a]);
+            }
+        if (ok)
+            codes << c;
+    }
+    QList<QRectF> fronts;
+    QList<QPair<double, double>> zs;
+    {
+        QRectF f;
+        double z0 = 0.0, z1 = 0.0;
+        bossFootprint(base, f, z0, z1);
+        fronts << f;
+        zs << qMakePair(z0, z1);
+    }
+    const double tol = 1e-3;
+    for (int i = 0; i < codes.size(); ++i) {
+        const QString &c = codes.at(i);
+        ExtrudeInfo m = base;
+        mirrorBossInfo(m, c.contains(QLatin1Char('x')), planes.xc, c.contains(QLatin1Char('y')), planes.yc,
+                       c.contains(QLatin1Char('z')), planes.zc);
+        QRectF f;
+        double z0 = 0.0, z1 = 0.0;
+        bossFootprint(m, f, z0, z1);
+        bool same = false;
+        for (int k = 0; k < fronts.size() && !same; ++k)
+            same = std::fabs(f.left() - fronts.at(k).left()) < tol && std::fabs(f.right() - fronts.at(k).right()) < tol &&
+                   std::fabs(f.top() - fronts.at(k).top()) < tol && std::fabs(f.bottom() - fronts.at(k).bottom()) < tol &&
+                   std::fabs(z0 - zs.at(k).first) < tol && std::fabs(z1 - zs.at(k).second) < tol;
+        if (same)
+            continue;
+        fronts << f;
+        zs << qMakePair(z0, z1);
+        QMap<QString, QVariant> mp = props;
+        mp[QStringLiteral("SymMirror")] = c;
+        mp[QStringLiteral("SymMx")] = planes.xc - base.a0.x();
+        mp[QStringLiteral("SymMy")] = planes.yc - base.a0.y();
+        mp[QStringLiteral("SymMz")] = planes.zc;
+        QPointF r = ref;
+        MechPartTag::registerPart(scene, undo, nullptr, QStringLiteral("MechExtrude"), name, mp, r, 0.0, &r);
+    }
 }
 
 QString ExtrudeFeature::registerPlateFrontCut(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,

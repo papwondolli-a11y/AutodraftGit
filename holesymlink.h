@@ -4,6 +4,7 @@
 #include <QList>
 #include <QPainterPath>
 #include <QPointF>
+#include <QRectF>
 #include <QSet>
 #include <QString>
 #include <QTransform>
@@ -45,9 +46,14 @@ public:
                                        QList<bool> *farFlips = nullptr);
     // 새로 만든 구멍들의 거울 짝 만들기 (undo 매크로 안에서). 거울 자리에 이미 구멍이 있거나 대칭면 위면 건너뜀.
     //   반환 = 만든 짝 구멍 수
-    static int mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList<HoleItem *> &made);
+    //   syncArea 를 주면 투상도를 다시 그리지 않고 짝 구멍 범위를 거기에 더함 — 부르는 쪽이 원래 구멍과 함께 한 번에
+    //   syncHoleLinks 로 다시 그린다 (같은 부품을 두 번 다시 그리지 않게, 2026-12-08)
+    static int mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList<HoleItem *> &made,
+                         QRectF *syncArea = nullptr);
     // 구멍 미리보기 경로(장면 좌표)에 거울 자리 경로를 더함. pos = 구멍 중심
-    static QPainterPath withMirrors(MyGraphicsScene *scene, const QPainterPath &ghost, const QPointF &pos);
+    //   ctx 를 주면 도면(undo 스택)이 그대로인 동안 판 뷰·거울 변환을 기억해 마우스 이동마다 다시 계산하지 않음 (2026-12-08)
+    static QPainterPath withMirrors(MyGraphicsScene *scene, const QPainterPath &ghost, const QPointF &pos,
+                                    IAppContext *ctx = nullptr);
 
     // 같은 짝 묶음의 다른 구멍들
     static QList<HoleItem *> partners(const HoleItem *hole);

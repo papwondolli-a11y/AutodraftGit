@@ -56,6 +56,20 @@ public:
     static bool fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, const QString &viewId, const QLineF &lineA,
                               const QLineF &lineB, bool round, double size1, double size2, bool oneSide,
                               QString &message, bool &ok);
+    // fromViewLines 의 찾기 부분만 (도면을 바꾸지 않음 — 부르는 쪽의 계산 캐시 안에서 불러도 됨, 2026-12-08)
+    //   두 선의 꼭짓점이 옆 구멍 모양의 모서리면 true 와 그 모서리 (plate·축 위 점·축 방향·모서리 반지름·첫 선이 축 방향인가)
+    struct ViewCorner {
+        QString plate;
+        QVector3D axisAt;
+        QVector3D axisDir;
+        double cr = 0.0;
+        bool aAxial = false;
+    };
+    static bool viewCornerOf(MyGraphicsScene *scene, const QString &viewId, const QLineF &lineA, const QLineF &lineB,
+                             ViewCorner &out);
+    // 찾은 구멍 모서리에 R·C 넣기 (undo + 다시 그리기 — 계산 캐시 밖에서 부름)
+    static bool applyViewCorner(IAppContext *ctx, MyGraphicsScene *scene, const ViewCorner &vc, bool round,
+                                double size1, double size2, bool oneSide, QString &message, bool &ok);
 
     // 판 기록의 모따기 목록
     static QList<Item> itemsOf(MyGraphicsScene *scene, const QString &plateUuid);

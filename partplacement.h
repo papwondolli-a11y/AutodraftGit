@@ -94,6 +94,23 @@ public:
     };
     // 단면 하우징 판(A)에 배치들이 만드는 구멍 (PlateView::holes 가 부름)
     static QList<PlateHole> housingHoles(MyGraphicsScene *scene, const QString &plateUuid);
+    // ── 하우징 구멍 지름 고치기 (2026-12-08, 사용자 요청: 구멍 선을 골라 속성 목록에서 3D 구멍 지름을 보고 바꿈) ──
+    //   고친 값은 배치 기록 props "HoleDia" = JSON {"<그 자리 부품 지름>": 구멍 지름} — 같은 부품 지름 자리의 구멍은
+    //   모든 벽에서 같이 바뀐다. 고치면 공차 표기(H7 등)는 빠짐. 단면·평면·측면 투상도·3D 가 모두 이 값을 씀
+    struct HousingHoleRef {
+        QString placement;          // 이 구멍을 낸 배치
+        QString plate;              // 하우징 판 (묶음 A)
+        double partDiameter = 0.0;  // 그 자리 부품 지름 (고침 값의 키)
+        double holeDiameter = 0.0;  // 지금 구멍 지름 (고침 값이 있으면 그 값)
+        QString tolerance;          // 공차 표기 (없으면 빈 문자열)
+        bool overridden = false;    // 고친 값인가
+    };
+    // 정면(단면) 하우징 구멍 선(수평, 축선 ± 반지름) → 그 구멍. plateUuid 가 비면 모든 하우징에서 찾음
+    static bool housingHoleAtLine(MyGraphicsScene *scene, const QLineF &line, const QString &plateUuid,
+                                  HousingHoleRef &out);
+    // 구멍 지름 고치기 (undo 매크로 하나, 하우징 다시 그림). holeDiameter ≤ 0 = 고침 지움. 바뀌었으면 true
+    static bool setHoleDiameter(IAppContext *ctx, MyGraphicsScene *scene, const QString &placementUuid,
+                                double partDiameter, double holeDiameter);
     // 이 자리로 놓으면 지나게 될 하우징 벽 수 (설정창을 띄울지 판단)
     //   depth = 놓을 깊이 (없으면 하우징마다 가운데)
     static int wallCount(MyGraphicsScene *scene, const QString &sourceUuid, const QPointF &origin, bool flip,
@@ -331,6 +348,16 @@ public:
     static QStringList boxHiddenForSelection(MyGraphicsScene *scene);
     // ERASE: 지운 태그 중 선이 하나도 안 남은 배치 = 사용자가 배치를 지운 것 → 기록도 지움 (같은 undo 매크로 안에서)
     static int syncAfterErase(MyGraphicsScene *scene, QUndoStack *undo, const QSet<QString> &touchedTags);
+    // ERASE 뒤: 원본(부품도)을 지운 배치 = 원본 없는 배치 → 배치 선·기록도 지움 (2026-12-08, 사용자 보고:
+    //   부품 배치 후 원본을 지워도 배치 부품이 계속 남았음). 같은 undo 매크로 안에서. 반환 = 지운 배치 수
+    //   (0 보다 크면 부르는 쪽이 refreshHousings 로 하우징 구멍을 다시 계산)
+    static int purgeOrphans(IAppContext *ctx, MyGraphicsScene *scene);
+    // 원본이 살아 있나 (taggedParts = 도면에 남은 MECH_DATA_PART_ID 태그들)
+    static bool sourceAlive(MyGraphicsScene *scene, const QString &sourceUuid, const QSet<QString> &taggedParts);
+
+private:
+    // 배치 기록들과 그 선을 지움 (합치기 목록에서도 뺌). 하우징 갱신·undo 매크로는 부르는 쪽
+    static void removeRecords(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &targets);
 };
 
 #endif // PARTPLACEMENT_H

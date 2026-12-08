@@ -668,7 +668,9 @@ void splitTriAtPoints(const QPointF &a, const QPointF &b, const QPointF &c, cons
 //   모두 들어가 틈·T 자 이음이 없는 닫힌 입체가 된다 (Blender MANIFOLD 불리언은 닫힌 메시만 받음).
 //   ① 겹친 점·한 줄로 늘어선 점을 뺀 고리를 귀 자르기(ear clipping) ② 뺀 점이 삼각형 변 위에 놓이면 그 자리에서 쪼갬.
 //   결과는 반시계(+Z 법선)
-QVector<QPointF> earClipRing(QPolygonF ring)
+// keyhole = true: 구멍을 이은 고리(다리 양쪽 꼭짓점이 같은 자리에 두 번 나옴) — 귀 안 판정에서 귀 꼭짓점과
+//   같은 자리의 점은 뺌 (빼지 않으면 다리 끝점이 늘 귀 안으로 잡혀 귀를 못 자름)
+QVector<QPointF> earClipRing(QPolygonF ring, bool keyhole = false)
 {
     QVector<QPointF> out;
     if (ring.size() >= 2 && ring.first() == ring.last())
@@ -721,6 +723,10 @@ QVector<QPointF> earClipRing(QPolygonF ring)
                 if (k == i || k == (i + n - 1) % n || k == (i + 1) % n)
                     continue;
                 const QPointF &t = v.at(k);
+                if (keyhole && (std::hypot(t.x() - p.x(), t.y() - p.y()) < 1e-9 ||
+                                std::hypot(t.x() - c.x(), t.y() - c.y()) < 1e-9 ||
+                                std::hypot(t.x() - q.x(), t.y() - q.y()) < 1e-9))
+                    continue;
                 const double d1 = (c.x() - p.x()) * (t.y() - p.y()) - (c.y() - p.y()) * (t.x() - p.x());
                 const double d2 = (q.x() - c.x()) * (t.y() - c.y()) - (q.y() - c.y()) * (t.x() - c.x());
                 const double d3 = (p.x() - q.x()) * (t.y() - q.y()) - (p.y() - q.y()) * (t.x() - q.x());
@@ -744,6 +750,109 @@ QVector<QPointF> earClipRing(QPolygonF ring)
     // ② 뺀 점(과 다른 꼭짓점)이 변 위에 놓인 삼각형은 그 점에서 쪼갬
     for (int i = 0; i + 2 < tris.size(); i += 3)
         splitTriAtPoints(tris.at(i), tris.at(i + 1), tris.at(i + 2), all, out, 0);
+    return out;
+}
+
+// 세 점 p→q→r 의 방향 (반시계 > 0)
+double orient3(const QPointF &p, const QPointF &q, const QPointF &r)
+{
+    return (q.x() - p.x()) * (r.y() - p.y()) - (q.y() - p.y()) * (r.x() - p.x());
+}
+
+// 구멍 정렬: 오른쪽 끝(x 최대)이 큰 것 먼저
+bool holeRightFirst(const QPolygonF &a, const QPolygonF &b)
+{
+    return a.boundingRect().right() > b.boundingRect().right();
+}
+
+// 선분 a-b 와 c-d 가 서로 가로지르는가 (끝점끼리 닿는 것·한 줄 위는 아님)
+bool segCross(const QPointF &a, const QPointF &b, const QPointF &c, const QPointF &d)
+{
+    const double d1 = orient3(a, b, c), d2 = orient3(a, b, d), d3 = orient3(c, d, a), d4 = orient3(c, d, b);
+    const double e = 1e-12;
+    return ((d1 > e && d2 < -e) || (d1 < -e && d2 > e)) && ((d3 > e && d4 < -e) || (d3 < -e && d4 > e));
+}
+
+// 구멍 있는 단면의 끝 뚜껑 삼각형 (2026-12-08, 사용자 보고: 측면도 바깥원(고리 모양) 파내기 → Blender 에서 모델이
+//   통째로 사라짐). 띠 분할 뚜껑은 꼭짓점이 옆면과 안 맞아(T 자 이음) 커터가 열린 메시가 되고, Manifold 빼기가
+//   열린 입력에서 빈 결과를 냈음. → 구멍마다 바깥 고리 꼭짓점과 다리로 이어 한 고리로 만든 뒤 귀 자르기 —
+//   고리 꼭짓점만 써서 옆면과 꼭짓점이 딱 맞음 (닫힌 입체). 실패하면 빈 값 (호출한 쪽이 띠 분할로)
+QVector<QPointF> keyholeCaps(const QList<QPolygonF> &rings)
+{
+    QVector<QPointF> out;
+    QList<QPolygonF> outers, holes;
+    for (int r = 0; r < rings.size(); ++r) {
+        QPolygonF g = rings.at(r);
+        if (g.size() >= 2 && g.first() == g.last())
+            g.removeLast();
+        if (g.size() < 3)
+            continue;
+        (signedArea(g) > 0.0 ? outers : holes) << g;
+    }
+    if (outers.isEmpty())
+        return out;
+    // 구멍 → 그것을 품은 가장 작은 바깥 고리
+    QList<QList<QPolygonF>> groups;
+    for (int o = 0; o < outers.size(); ++o)
+        groups << QList<QPolygonF>();
+    for (int h = 0; h < holes.size(); ++h) {
+        int best = -1;
+        double bestA = 1e300;
+        for (int o = 0; o < outers.size(); ++o)
+            if (outers.at(o).containsPoint(holes.at(h).first(), Qt::OddEvenFill) && signedArea(outers.at(o)) < bestA) {
+                best = o;
+                bestA = signedArea(outers.at(o));
+            }
+        if (best < 0)
+            return QVector<QPointF>();                  // 어느 바깥 고리에도 안 든 구멍 — 모름
+        groups[best] << holes.at(h);
+    }
+    for (int o = 0; o < outers.size(); ++o) {
+        QVector<QPointF> poly(outers.at(o).begin(), outers.at(o).end());
+        QList<QPolygonF> hs = groups.at(o);
+        // 오른쪽(가장 큰 x) 구멍부터 이음
+        std::sort(hs.begin(), hs.end(), holeRightFirst);
+        for (int h = 0; h < hs.size(); ++h) {
+            const QPolygonF &hole = hs.at(h);
+            int m = 0;
+            for (int k = 1; k < hole.size(); ++k)
+                if (hole.at(k).x() > hole.at(m).x())
+                    m = k;
+            const QPointF M = hole.at(m);
+            // 가까운 꼭짓점부터: 다리 M-V 가 지금 고리·남은 구멍들의 변을 가로지르지 않는 것
+            QList<QPair<double, int>> cand;
+            for (int v = 0; v < poly.size(); ++v)
+                cand << qMakePair(std::hypot(poly.at(v).x() - M.x(), poly.at(v).y() - M.y()), v);
+            std::sort(cand.begin(), cand.end());
+            int vSel = -1;
+            for (int c = 0; c < cand.size() && vSel < 0; ++c) {
+                const QPointF V = poly.at(cand.at(c).second);
+                bool blocked = false;
+                for (int k = 0; k < poly.size() && !blocked; ++k)
+                    blocked = segCross(M, V, poly.at(k), poly.at((k + 1) % poly.size()));
+                for (int g = h; g < hs.size() && !blocked; ++g)
+                    for (int k = 0; k < hs.at(g).size() && !blocked; ++k)
+                        blocked = segCross(M, V, hs.at(g).at(k), hs.at(g).at((k + 1) % hs.at(g).size()));
+                if (!blocked)
+                    vSel = cand.at(c).second;
+            }
+            if (vSel < 0)
+                return QVector<QPointF>();
+            // poly[0..v] + 구멍(m 부터 한 바퀴, m 으로 돌아옴) + poly[v..]
+            QVector<QPointF> merged;
+            for (int k = 0; k <= vSel; ++k)
+                merged << poly.at(k);
+            for (int k = 0; k <= hole.size(); ++k)
+                merged << hole.at((m + k) % hole.size());
+            for (int k = vSel; k < poly.size(); ++k)
+                merged << poly.at(k);
+            poly = merged;
+        }
+        const QVector<QPointF> t = earClipRing(QPolygonF(poly), true);
+        if (t.isEmpty())
+            return QVector<QPointF>();
+        out += t;
+    }
     return out;
 }
 
@@ -1138,6 +1247,70 @@ void placePrismParts(MyGraphicsScene *scene, Model3D &model, bool forView, const
 //   전체 Z 아래·위 끝, 그 뷰 가로 방향(s) 양 끝 — 과 겹치면 그 꼭짓점을 바깥으로 kCutterOver 만큼 민다.
 //   (겹친 채로 두면 커터 면과 부품 바깥면이 한 평면이라 불리언이 두께 0 인 막을 남겨 포켓이 막혔음, 2026-11-27 —
 //    밑면 보조 투상도에서 판 밑변(Z=0)까지 그린 포켓의 바닥면 넓이가 포켓만큼 더 컸음)
+// 3D 보기 창(화면용)에서 묶음 Z 구간 모양에 빼기로 넣는 판 측면·보조 투상도 파내기인가
+//   (모서리 R·경로 R·정면 R 조각은 따로 처리하므로 뺌)
+bool isViewBossCut(const ExtrudeInfo &ei)
+{
+    return ei.plateBoss && ei.cut && !ei.edgeFillet && !ei.filletPath && !ei.filletFront && !ei.rings.isEmpty();
+}
+
+// 판 돌기 파내기 커터 c(자기 기록 self)의 구멍 고리(섬) 중, 다른 판 돌기 파내기가 그 자리를 같은 깊이 범위 이상
+//   이미 비우는 것은 메워서 커터를 꽉 찬 모양으로 (2026-12-08, 사용자 보고: 측면도 바깥원(고리) 파내기 — 고리 커터의
+//   안쪽 원통 면이 관통 구멍 커터 면과 딱 겹쳐 Blender 빼기에 얇은 조각이 남았음). 같은 재료를 빼므로 결과는 같음
+//   비교: 법선이 나란한(같은 축) 다른 파내기의 바깥 고리 사각이 섬 사각을 덮고, 법선 방향 범위가 이 커터 범위를 덮을 때
+void fillCoveredIslands(ExtrudeInfo &c, const ExtrudeInfo &self, const QList<ExtrudeInfo> &cuts)
+{
+    const double ang = qDegreesToRadians(self.angleDeg);
+    const QPointF n(std::cos(ang), std::sin(ang)), u(-std::sin(ang), std::cos(ang));
+    const double sOff = self.a0.x() * u.x() + self.a0.y() * u.y();
+    const double tOff = self.a0.x() * n.x() + self.a0.y() * n.y();
+    const double tol = 1e-3;
+    QList<QPolygonF> kept;
+    for (int r = 0; r < c.rings.size(); ++r) {
+        const QPolygonF &g = c.rings.at(r);
+        if (signedArea(g) >= 0.0) {
+            kept << g;
+            continue;
+        }
+        const QRectF hb = g.boundingRect().translated(sOff, 0.0);   // (절대 s, Z)
+        bool covered = false;
+        for (int k = 0; k < cuts.size() && !covered; ++k) {
+            const ExtrudeInfo &o = cuts.at(k);
+            if (o.uuid == self.uuid)
+                continue;
+            const double oa = qDegreesToRadians(o.angleDeg);
+            const QPointF on(std::cos(oa), std::sin(oa)), ou(-std::sin(oa), std::cos(oa));
+            const double dn = on.x() * n.x() + on.y() * n.y();
+            if (std::fabs(std::fabs(dn) - 1.0) > 1e-6)
+                continue;                               // 축이 다름
+            const double su = ou.x() * u.x() + ou.y() * u.y();   // ±1
+            const double osOff = o.a0.x() * ou.x() + o.a0.y() * ou.y();
+            const double otOff = o.a0.x() * on.x() + o.a0.y() * on.y();
+            // o 의 바깥 고리 사각 (이 커터의 절대 s, Z 로)
+            for (int q = 0; q < o.rings.size() && !covered; ++q) {
+                if (signedArea(o.rings.at(q)) <= 0.0)
+                    continue;
+                const QRectF ob = o.rings.at(q).boundingRect();
+                const double s0 = su * (osOff + ob.left()), s1 = su * (osOff + ob.right());
+                const QRectF obs(QPointF(std::min(s0, s1), ob.top()), QPointF(std::max(s0, s1), ob.bottom()));
+                if (!(obs.left() <= hb.left() + tol && obs.right() >= hb.right() - tol && obs.top() <= hb.top() + tol &&
+                      obs.bottom() >= hb.bottom() - tol))
+                    continue;
+                // 법선 방향 범위 (이 커터 축의 절대 t)
+                const double t0 = dn * (otOff + o.x0), t1 = dn * (otOff + o.x1);
+                covered = std::min(t0, t1) <= tOff + self.x0 + tol && std::max(t0, t1) >= tOff + self.x1 - tol;   // 내밀기 전 범위
+                // 섬 모양이 사각보다 작을 수 있어도, 덮는 쪽 바깥 고리가 섬 고리와 같은 모양이어야 안전 —
+                //   사각만 덮고 모양이 다르면(섬이 원, 덮는 쪽도 원 = 같은 사각) 그대로 메움. 사각 크기가 다르면 메우지 않음
+                if (covered)
+                    covered = std::fabs(obs.width() - hb.width()) < 0.05 && std::fabs(obs.height() - hb.height()) < 0.05;
+            }
+        }
+        if (!covered)
+            kept << g;
+    }
+    c.rings = kept;
+}
+
 void openCutterAtOuterFaces(MyGraphicsScene *scene, const ExtrudeInfo &ei, ExtrudeInfo &c)
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(ei.host))
@@ -3294,6 +3467,16 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
     filletCorners(scene, filletRanges, filletBlends, filletBalls);
     QHash<QString, int> cutCount;
     QList<Model3DMeshPart> cutParts;               // 파내기 커터 — 합치기 뒤에 빼도록 맨 끝에 넣음
+    // 판 측면·보조 투상도 파내기 모음 — 고리 커터의 섬이 다른 파내기로 이미 비는지 볼 때 (fillCoveredIslands)
+    QList<ExtrudeInfo> plateBossCuts;
+    for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude") || !it.value().props.value(QStringLiteral("PlateBoss")).toBool() ||
+            !it.value().props.value(QStringLiteral("Cut")).toBool())
+            continue;
+        ExtrudeInfo bc;
+        if (ExtrudeFeature::resolve(scene, it.key(), bc) && isViewBossCut(bc))
+            plateBossCuts << bc;
+    }
     QHash<QString, Model3DMeshGroup> cutMarks;     // 호스트별 파낸 입구 표시 (3D 보기 창은 커터를 빼지 않음)
     // 화면용: 부품 합치기 빼기(Cutter)가 있는 묶음 A — 아래 루프에서는 건너뛰고 끝에서 Z 구간별 모양으로 만든다
     QSet<QString> slicedGroups;
@@ -3306,6 +3489,18 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             if (ExtrudeFeature::resolve(scene, it.key(), bi) && bi.standalone && bi.boolRole == ExtrudeInfo::BoolCutter &&
                 reg->hasSymbol(bi.boolTarget))
                 slicedGroups.insert(bi.boolTarget);
+            // 판 측면·보조 투상도에서 붙인 파내기도 묶음 모양에 계산 (2026-12-08, 사용자 보고: 측면도 원 관통 파내기가
+            //   3D 보기에 안 보였음 — 보기 창은 커터를 빼지 않아 입구 표시만 있었고, 빼기 판이 있는 묶음은 그마저 빠졌음)
+            if (isViewBossCut(bi)) {
+                QString host = bi.host;
+                const QString into = reg->hasSymbol(host)
+                                         ? reg->symbolInfo(host).props.value(QStringLiteral("BoolInto")).toString()
+                                         : QString();
+                if (!into.isEmpty() && reg->hasSymbol(into))
+                    host = into;
+                if (reg->hasSymbol(host))
+                    slicedGroups.insert(host);
+            }
             // 정면도(단면 외형)에서 넣은 모서리 R 도 묶음 모양에 계산 — 3D 보기 창은 커터를 빼지 않아
             //   Blender 에만 R 이 보였음 (2026-12-01)
             //   측면·평면·단면 평면에서 넣은 바깥 R(깎기)도 같은 이유로 묶음 모양에 계산 (2026-12-05, 사용자 보고:
@@ -3385,6 +3580,8 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             //   커터가 되어 Blender 빼기가 하우징 전체를 지웠음 (R 조각만 남음, 2026-12-01)
             if (ei.plateBoss && !ei.edgeFillet)
                 openCutterAtOuterFaces(scene, ei, c);
+            if (isViewBossCut(ei))
+                fillCoveredIslands(c, ei, plateBossCuts);
             // 바깥 모서리 R 커터: 바깥(빈 곳) 두 변을 0.3 내밂 (합친 판 겹침 0.1 보다 넉넉히, 이웃 재료는 안 닿게 작게)
             //   (2026-12-05, 사용자 보고: Blender 모서리에 작은 홈 — 합친 받침판은 윗면이 위 리브와 겹치게 0.1 올라가
             //    있어, 0.05 만 내민 곧은 커터는 0.05 두께 턱을 남기고 0.8 내민 감김 커터와 만나는 곳에 단차가 생겼음)
@@ -3645,6 +3842,30 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             Slab fs{ExtrudeFeature::ringsPath(fi.rings), fi.x0, fi.x1, fi.cut};
             fs.filletAdd = !fi.cut;
             slabs << fs;
+        }
+        // 판 측면·보조 투상도 파내기 = 빼기 (정면 단면과 같은 Z 띠 조각, 2026-12-08)
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+            if (it.value().type != QLatin1String("MechExtrude") ||
+                !it.value().props.value(QStringLiteral("PlateBoss")).toBool())
+                continue;
+            ExtrudeInfo ci;
+            if (!ExtrudeFeature::resolve(scene, it.key(), ci) || !isViewBossCut(ci))
+                continue;
+            if (ci.host != *g && !(reg->hasSymbol(ci.host) &&
+                                   reg->symbolInfo(ci.host).props.value(QStringLiteral("BoolInto")).toString() == *g))
+                continue;
+            // 고리 섬이 다른 파내기로 이미 비면 메움 — 섬 원과 관통 구멍 원이 딱 겹치면 경로 빼기가 깨져
+            //   관통 구멍이 막히고 점 조각이 남았음 (2026-12-08)
+            {
+                ExtrudeInfo filled = ci;
+                fillCoveredIslands(filled, ci, plateBossCuts);
+                ci.rings = filled.rings;
+            }
+            QList<QPainterPath> bp;
+            QList<double> bz0, bz1;
+            BoolMenu::bossBands(ci, bp, bz0, bz1);
+            for (int k = 0; k < bp.size(); ++k)
+                slabs << Slab{bp.at(k), bz0.at(k), bz1.at(k), true};
         }
         // 이 판을 지나가는 판 부품 배치 = 빼기
         {
@@ -4445,6 +4666,8 @@ Model3DMeshPart MechModel3D::extrudePart(const ExtrudeInfo &info, const QString 
             tri += t;
         }
     }
+    if (tri.isEmpty() && !allOuter)
+        tri = keyholeCaps(info.rings);              // 구멍 있는 단면: 다리 이음 + 귀 자르기 (닫힌 입체)
     if (tri.isEmpty())
         tri = Model3DMesh::triangulate(info.rings);
     for (int i = 0; i + 2 < tri.size(); i += 3) {

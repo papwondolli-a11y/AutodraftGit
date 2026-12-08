@@ -1,6 +1,7 @@
 #ifndef EXTRUDEFEATURE_H
 #define EXTRUDEFEATURE_H
 
+#include "partsymmetry.h"
 #include <QList>
 #include <QMap>
 #include <QPainterPath>
@@ -196,6 +197,10 @@ public:
                                      const QString &viewId, int viewKind, const QRectF &box, const QList<QPointF> &picks,
                                      const QPainterPath &region, const QString &name, double depth, bool merge,
                                      QString *error, bool cut = false, bool through = false);
+    // 판 돌기·파내기의 대칭 짝 기록 (켜진 대칭면 조합마다, 원래 자리와 같으면 뺌). props = 원래 기록의 props
+    static void registerBossMirrors(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid,
+                                    const QMap<QString, QVariant> &props, const PartSymmetry::Planes &planes,
+                                    const QString &name, const QPointF &ref, const ExtrudeInfo *geom = nullptr);
     // 판 정면 파내기 등록 (판 공간 안에 그린 닫힌 모양 → 앞면에서 −Z 로 depth, through = 관통)
     static QString registerPlateFrontCut(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,
                                          const QRectF &box, const QList<QPointF> &picks, const QPainterPath &region,

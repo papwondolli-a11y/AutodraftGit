@@ -251,7 +251,7 @@ void HolePTool::mouseMove(QPointF pos) {
     MyHole tmp = m_pendingData;
     tmp.position = MyVector(finalPos);
     HoleItem tmpItem(tmp);
-    updateGhostPreview(HoleSymLink::withMirrors(m_scene, tmpItem.geometryPath(), finalPos), currentLayerName());
+    updateGhostPreview(HoleSymLink::withMirrors(m_scene, tmpItem.geometryPath(), finalPos, ctx), currentLayerName());
 }
 
 // anchor(기준점)에서 distance만큼 떨어진 위치에 0도부터 시작해서 count개의 구멍을
@@ -281,12 +281,17 @@ void HolePTool::placeArrayAndReset(const MyVector &anchor, double distance) {
             made << createHoleAt(pos, anchor);
         }
         // 대칭 편집이 켜진 부품이면 거울 자리에도 짝 구멍 (볼트서클이 대칭면 위면 자기 자신과 겹쳐 안 만듦)
-        HoleSymLink::mirrorNew(ctx, m_scene, made);
+        // 대칭 짝 구멍 범위는 아래 다시 그리기에 합침 (같은 부품을 두 번 다시 그리지 않게, 2026-12-08)
+        QRectF mirrorArea;
+        HoleSymLink::mirrorNew(ctx, m_scene, made, &mirrorArea);
         // [3D 기계용] 단면 회전체 측면도에 뚫은 구멍 → 3D·다른 투상도·정면 구멍 단면 갱신
         //   구멍을 놓은 자리(원형 배열 범위)와 겹치는 부품만 다시 그림
         {
             const double rr = std::abs(distance) + std::max(1.0, m_pendingData.diameter);
-            ProjectionView::syncHoleLinks(ctx, m_scene, QRectF(anchor.x - rr, anchor.y - rr, 2.0 * rr, 2.0 * rr));
+            QRectF area(anchor.x - rr, anchor.y - rr, 2.0 * rr, 2.0 * rr);
+            if (!mirrorArea.isNull())
+                area = area.united(mirrorArea);
+            ProjectionView::syncHoleLinks(ctx, m_scene, area);
         }
         ctx->undoStack()->endMacro();
     } else {

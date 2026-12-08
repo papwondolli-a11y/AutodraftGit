@@ -355,8 +355,28 @@ QString partLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &partU
     {
         const QString into = scene->symbolRegistry()->symbolInfo(partUuid).props.value(QStringLiteral("BoolInto")).toString();
         const QString grp = (!into.isEmpty() && scene->symbolRegistry()->hasSymbol(into)) ? into : partUuid;
-        if (ExtrudeFeature::sketchHidden(scene, grp))
+        if (ExtrudeFeature::sketchHidden(scene, grp)) {
             best = BoolMenu::rememberedLayer(ctx, scene, partUuid);
+            // 도면을 막 연 뒤에는 기억(g_layerMemo)이 비어 있음 → 지금 도면에 있는 결과 외형선·단면도·
+            //   투상도 선의 레이어로 기억을 채운 뒤 다시 읽는다 (처음 만든 투상도가 현재 레이어로
+            //   그려지던 문제, 2026-12-08)
+            if (best.isEmpty()) {
+                BoolMenu::rememberLayer(ctx, scene, partUuid);
+                best = BoolMenu::rememberedLayer(ctx, scene, partUuid);
+            }
+            // 그래도 없으면 숨긴 스케치 선의 레이어라도 쓴다 (현재 레이어보다 원본에 가까움)
+            if (best.isEmpty() && count.isEmpty() && PlateView::isPlate(scene, partUuid)) {
+                const QSet<QGraphicsItem *> sketch = ExtrudeFeature::sketchItemsOf(scene, partUuid);
+                for (QSet<QGraphicsItem *>::const_iterator it = sketch.constBegin(); it != sketch.constEnd(); ++it) {
+                    const CadItem *ci = dynamic_cast<const CadItem *>(*it);
+                    if (!ci || dynamic_cast<const HatchItem *>(*it) || !(*it)->data(MECH_VIEW_ID).toString().isEmpty())
+                        continue;
+                    const QString l = ci->layerName();
+                    if (!l.isEmpty() && l != hidName && l != cenName)
+                        count[l] += 1;
+                }
+            }
+        }
         if (!best.isEmpty())
             return best;
     }
@@ -1330,6 +1350,9 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
         // 단면 회전체(영역 방식)도 같은 이유로 — 지운 회전체가 저장 모양으로 부품 3D 보기에 계속 나왔음 (2026-12-04)
         ExtrudeTargets::purgeDeadRevolves(ctx, scene, eraseBox);
     }
+    // 원본(부품도)을 지운 부품 배치도 지움 — 배치 선이 도면에 남고 3D·하우징 구멍에도 계속 나왔음 (2026-12-08)
+    if (PartPlacement::purgeOrphans(ctx, scene) > 0)
+        PartPlacement::refreshHousings(ctx, scene, true);   // 지운 배치의 하우징 구멍도 없앰
     int n = 0;
     {
         // 기록 정리는 위에서 끝남 — 다시 그리는 동안은 판 모양·구멍 계산을 한 번만 (ERASE 지연 줄이기)

@@ -71,9 +71,13 @@ public slots:
     void onRevolveCylFitEdited(const QString &text);
     void onRevolveFitEdited(const QString &text); // 일반 회전체 원통면 끼워맞춤 (콤보 property "fitKey")
     void onRevolveMirrorToggled(bool on);
+    // [3D 기계용] 축 구간 끼워맞춤 공차 콤보 편집 (콤보 property "seg" = 구간 번호, 2026-12-08)
+    void onShaftFitEdited(const QString &text);
     // [3D 기계용] 회전체 배치 깊이 (2026-12-03)
     void onPlacementDepthModeChanged(int index);
     void onPlacementDepthFinished();
+    // [3D 기계용] 하우징 구멍 선의 구멍 지름 편집 완료 (2026-12-08)
+    void onHousingHoleDiaFinished();
 
 private:
     // [3D 기계용] 선 하나를 골랐고 그 선이 판(단독 돌출)의 경계 스케치나 투상도 선이면
@@ -90,6 +94,10 @@ private:
     void showSymbolProperties(const SymbolInfo &info);
     // [3D 기계용] 축: 마지막으로 클릭한 지점의 구간 + 구간 표
     void showShaftProperties(const SymbolInfo &info, const QString &uuid);
+    // 축 구간 공차 콤보 값을 축 기록(Params)에 적용 — 되돌리기 가능.
+    //   축 데이터(3D·간섭 검사용)만 바꾸고 도면 지름 치수 글은 그대로 둔다.
+    //   표를 다시 그리므로 시그널 처리 중이 아니라 이벤트 루프로 돌아온 뒤(QTimer 0) 실행
+    void applyShaftFits();
     // [3D 기계용] 회전체 (2026-12-03): 원기둥이면 지름·길이·모따기·끼워맞춤·표시 편집,
     //   일반 단면 회전체면 길이·최대 지름(읽기) + 원통면마다 끼워맞춤 · 미러 편집. 배치 수
     void showRevolveProperties(const SymbolInfo &info, const QString &uuid);
@@ -100,6 +108,9 @@ private:
     // [3D 기계용] 배치 선 하나를 골랐을 때 배치 표 (원본·자리·깊이 기준·값·축 Z·뒤집기·하우징 구멍)
     void showPlacementProperties(const QString &placementUuid);
     void applyPlacementDepth();
+    // [3D 기계용] 부품 배치가 낸 하우징 구멍 선이면 아래 표(m_bottomTable)에 3D 구멍 지름 표 덧붙임 (2026-12-08)
+    void showHousingHoleSection();
+    void applyHousingHoleDia();
     static QString formatSymbolType(const QString &type);
     void rebuildSymbol(MyGraphicsScene *scene, const QString &groupId,
                        const SymbolInfo &oldInfo, const SymbolInfo &newInfo);
@@ -120,6 +131,8 @@ private:
     // 바꿔 updateDisplay()가 위젯을 삭제하기 때문.
     void confirmAndSyncHoleSections(CadItem *ci);
     void flushPendingSectionSync();
+    // [3D 기계용] 바뀐 구멍(+ 대칭 짝) 자리와 겹치는 부품의 투상도를 다시 그림 (단면 정면·평면도 숨은선 등, 2026-12-08)
+    void syncHoleProjections(const QList<CadItem *> &holes);
 
     // [신규] 켜져 있는 카운터보어/카운터싱크 지름을 구멍의 현재 탭 규격에 맞춰 갱신한다
     // (MyHole::suggestedCbDiameter/suggestedCsDiameter). cb/cs로 대상을 고른다.
@@ -173,12 +186,27 @@ private:
     bool m_revPendingMirror = false;
     bool m_revApplyQueued = false;              // 적용 예약 중 (같은 편집이 여러 번 오지 않게)
 
+    // [3D 기계용] 축 구간 공차 편집 (2026-12-08)
+    QString m_shaftUuid;                        // 표에 띄운 축
+    QPointer<MyGraphicsScene> m_shaftScene;
+    QList<QPointer<QComboBox>> m_shaftFitBoxes; // 구간별 끼워맞춤 콤보 (property "seg")
+    bool m_shaftApplyQueued = false;            // 적용 예약 중
+
     // [3D 기계용] 배치 표 (2026-12-03)
     QString m_plcUuid;
     QPointer<MyGraphicsScene> m_plcScene;
     QPointer<QComboBox> m_plcMode;              // 가운데 · 앞면 · 뒷면 · 절대
     QPointer<QDoubleSpinBox> m_plcVal;
     bool m_plcApplyQueued = false;
+
+    // [3D 기계용] 하우징 구멍 선 표 (2026-12-08)
+    QString m_hhPlacement;                      // 구멍을 낸 배치
+    QPointer<MyGraphicsScene> m_hhScene;
+    QPointer<QDoubleSpinBox> m_hhSpin;          // 구멍 지름
+    double m_hhPartD = 0.0;                     // 그 자리 부품 지름 (고침 값 키)
+    double m_hhPendingDia = 0.0;
+    double m_hhShownDia = 0.0;                  // 표에 띄운 지름 (같은 값이면 적용 안 함)
+    bool m_hhApplyQueued = false;
 };
 
 #endif // PROPERTYDOCK_H

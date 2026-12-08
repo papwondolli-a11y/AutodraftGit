@@ -206,7 +206,21 @@ struct Solid {
     double t1 = 0.0;
     bool merge = true;
     bool cut = false;      // 파내기 (재료에서 뺌)
+    // 고리 사각 (e1, e2 좌표) — 점·시선이 사각 밖이면 고리 검사를 건너뜀 (속도, 2026-12-08: 원 파내기가 여럿이면
+    //   투상도 하나에 가림 판정이 1 초 넘게 걸렸음). hasBox = false 면 사각을 쓰지 않음
+    QRectF box;
+    bool hasBox = false;
 };
+
+// 고리 사각 채우기 (rings 를 정한 뒤 부름)
+void setSolidBox(Solid &s)
+{
+    QRectF b;
+    for (int r = 0; r < s.rings.size(); ++r)
+        b = b.isNull() ? s.rings.at(r).boundingRect() : b.united(s.rings.at(r).boundingRect());
+    s.box = b;
+    s.hasBox = !s.rings.isEmpty();
+}
 
 Solid plateSolid(const ExtrudeInfo &ei)
 {
@@ -216,6 +230,7 @@ Solid plateSolid(const ExtrudeInfo &ei)
     s.e1 = QVector3D(1.0f, 0.0f, 0.0f);
     s.e2 = QVector3D(0.0f, 1.0f, 0.0f);
     s.rings = ei.rings;
+    setSolidBox(s);
     s.t0 = ei.x0;
     s.t1 = ei.x1;
     return s;
@@ -238,6 +253,7 @@ Solid bossSolid(const ExtrudeInfo &b)
         s.e2 = QVector3D(0.0f, 0.0f, 1.0f);
     }
     s.rings = b.rings;
+    setSolidBox(s);
     // 투상은 실제 판 표면부터 (돌기 합치기 겹침 빼고). 합친 판 B 는 겹침 없이 제 Z 범위 그대로
     s.t0 = b.x0 + ((b.merge && !b.cut && !b.standalone) ? kBossOverlap : 0.0);
     s.t1 = b.x1;
@@ -285,6 +301,8 @@ bool insideStrict(const Solid &s, const QVector3D &P, double tol)
     if (t <= s.t0 + tol || t >= s.t1 - tol)
         return false;
     const QPointF q(QVector3D::dotProduct(d, s.e1), QVector3D::dotProduct(d, s.e2));
+    if (s.hasBox && !s.box.contains(q))
+        return false;                                   // 사각 밖 = 고리 밖
     return ringsContain(s.rings, q) && ringsDist(s.rings, q) > tol;
 }
 
@@ -309,6 +327,8 @@ bool rayHits(const Solid &s, const QVector3D &P, const QVector3D &V, double tol)
     const QPointF p0(QVector3D::dotProduct(d, s.e1), QVector3D::dotProduct(d, s.e2));
     const QPointF vp(QVector3D::dotProduct(V, s.e1), QVector3D::dotProduct(V, s.e2));
     const QPointF qa = p0 + vp * la, qb = p0 + vp * lb;
+    if (s.hasBox && !QRectF(qa, qb).normalized().adjusted(-1e-9, -1e-9, 1e-9, 1e-9).intersects(s.box))
+        return false;                                   // 시선 조각이 고리 사각을 지나지 않음
     // 2D 선분 qa→qb 와 고리 변의 교차 매개변수로 구간을 나눠 가운데 점 검사
     QList<double> mu;
     mu << 0.0 << 1.0;
@@ -348,6 +368,8 @@ bool insideMargin(const Solid &s, const QVector3D &P, double m)
     if (t < s.t0 + m || t > s.t1 - m)
         return false;
     const QPointF q(QVector3D::dotProduct(d, s.e1), QVector3D::dotProduct(d, s.e2));
+    if (s.hasBox && !s.box.adjusted(m, m, -m, -m).contains(q))
+        return false;                                   // 사각(여유 −m 만큼 넓힘) 밖
     return ringsContain(s.rings, q) || ringsDist(s.rings, q) < -m;
 }
 
@@ -461,6 +483,8 @@ void solidRayIntervals(const Solid &s, const QVector3D &P, const QVector3D &V, d
     const QPointF p0(QVector3D::dotProduct(d, s.e1), QVector3D::dotProduct(d, s.e2));
     const QPointF vp(QVector3D::dotProduct(V, s.e1), QVector3D::dotProduct(V, s.e2));
     const QPointF qa = p0 + vp * la, qb = p0 + vp * lb;
+    if (s.hasBox && !QRectF(qa, qb).normalized().adjusted(-1e-9, -1e-9, 1e-9, 1e-9).intersects(s.box))
+        return;                                         // 시선 조각이 고리 사각을 지나지 않음
     const QPointF sd = qb - qa;
     if (dot2(sd, sd) < 1e-18) {                         // 시선이 축과 나란함 → 단면 위 한 점
         if (ringsContain(s.rings, qa))
@@ -584,10 +608,10 @@ struct StatusRun {
 };
 
 template <class C>
-QList<StatusRun> classifyRuns(const C &cls)
+QList<StatusRun> classifyRuns(const C &cls, int K = 24)
 {
-    const int K = 24;
-    int s[K];
+    K = std::clamp(K, 2, 24);
+    int s[24];
     for (int k = 0; k < K; ++k)
         s[k] = cls.status((k + 0.5) / K);
     QList<StatusRun> runs;
@@ -631,7 +655,10 @@ void addClassified(ProjDrawing &out, const QVector3D &A, const QVector3D &B, con
     if (QLineF(a2, b2).length() < tol)
         return;
     EdgeClassifier cls{A, B, &vp, &solids, self, tol, dropOn, reach};
-    const QList<StatusRun> runs = classifyRuns(cls);
+    // 짧은 선분(원을 나눈 조각 등)은 표본을 줄임 — 판정이 바뀌는 곳은 이분 탐색이 그대로 찾음 (속도, 2026-12-08)
+    //   tol = 크기 × 1e-5 → 2000·tol = 부품 크기의 2 %
+    const double len3 = (B - A).length();
+    const QList<StatusRun> runs = classifyRuns(cls, len3 < 2000.0 * tol ? 6 : 24);
     for (int i = 0; i < runs.size(); ++i) {
         if (runs.at(i).st == 0)
             continue;
@@ -1386,6 +1413,90 @@ static bool groupRingsAtZ(MyGraphicsScene *scene, const QString &uuid, const Ext
 }
 
 namespace {
+// ─── 이미 뚫린 구멍에 덮인 배치 구멍 빼기 (2026-12-08) ──────────────────────────
+//   카운터보어 구멍(Ø33·Ø40) 안으로 축을 배치하면 축 하우징 구멍(축 지름 + 틈, 예 Ø29)이 사용자 구멍 속 빈자리에
+//   생겨 재료를 깎지 않는데도 측면도에 원(외형선)으로 그려졌음 — 부품 안보이기를 하면 축 외형처럼 드러남.
+//   배치 구멍의 전체 길이에서 같은 축선의 기존 구멍 반지름이 배치 구멍 반지름 이상이면 그 배치 구멍은 뺀다.
+
+// 구멍 입구에서 t 만큼 들어간 곳의 빈자리 반지름 (구멍 밖 = -1)
+double holeRadiusAt(const PlateHole &h, double t)
+{
+    const MyHole &m = h.hole;
+    const double len = m.throughHole ? h.thickness : std::min(h.thickness, m.depth);
+    if (t < -1e-6 || t > len + 1e-6)
+        return -1.0;
+    double r = 0.5 * m.diameter;
+    if (m.hasCounterbore && t <= m.cbDepth + 1e-6)
+        r = std::max(r, 0.5 * m.cbDiameter);
+    if (m.hasCountersink) {
+        const double half = qDegreesToRadians(0.5 * m.csAngle);
+        r = std::max(r, 0.5 * m.csDiameter - t * std::tan(half));
+    }
+    return r;
+}
+
+// 축 방향(도면 X)으로 놓인 구멍인가 — 배치 구멍은 모두 ±X
+bool alongX(const PlateHole &h)
+{
+    return std::fabs(std::fabs(h.dir.x()) - 1.0f) < 1e-4f && std::fabs(h.dir.y()) < 1e-4f && std::fabs(h.dir.z()) < 1e-4f;
+}
+
+// 배치 구멍 ph 가 기존 구멍들(others)에 길이 전체가 덮이는가
+bool coveredByHoles(const PlateHole &ph, const QList<PlateHole> &others)
+{
+    if (!alongX(ph))
+        return false;
+    const double tol = 1e-3;
+    QList<const PlateHole *> same;                      // 같은 축선의 기존 구멍
+    for (int i = 0; i < others.size(); ++i) {
+        const PlateHole &o = others.at(i);
+        if (alongX(o) && std::fabs(o.entry.y() - ph.entry.y()) < 0.01 && std::fabs(o.entry.z() - ph.entry.z()) < 0.01)
+            same << &o;
+    }
+    if (same.isEmpty())
+        return false;
+    const double len = ph.hole.throughHole ? ph.thickness : std::min(ph.thickness, ph.hole.depth);
+    if (len <= 1e-9)
+        return false;
+    // 배치 구멍 길이를 따라 나눠 재봄 (구멍마다 단 끝을 나눔점으로, 사이도 고르게 몇 점 — 접시머리 원뿔용)
+    QList<double> cuts{0.0, len};
+    if (ph.hole.hasCounterbore && ph.hole.cbDepth > 0.0 && ph.hole.cbDepth < len)
+        cuts << ph.hole.cbDepth;
+    const double px0 = ph.entry.x(), pd = ph.dir.x();
+    for (int i = 0; i < same.size(); ++i) {
+        const PlateHole &o = *same.at(i);
+        const double olen = o.hole.throughHole ? o.thickness : std::min(o.thickness, o.hole.depth);
+        QList<double> ots{0.0, olen};
+        if (o.hole.hasCounterbore)
+            ots << o.hole.cbDepth;
+        for (int k = 0; k < ots.size(); ++k) {
+            const double x = o.entry.x() + o.dir.x() * ots.at(k);
+            const double t = (x - px0) * pd;            // 배치 구멍 입구에서 잰 거리
+            if (t > 0.0 && t < len)
+                cuts << t;
+        }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    for (int c = 0; c + 1 < cuts.size(); ++c) {
+        const double t0 = cuts.at(c), t1 = cuts.at(c + 1);
+        if (t1 - t0 < 1e-6)
+            continue;
+        for (int k = 1; k <= 4; ++k) {
+            const double t = t0 + (t1 - t0) * k / 5.0;
+            const double need = holeRadiusAt(ph, t);
+            const double x = px0 + pd * t;
+            double have = -1.0;
+            for (int i = 0; i < same.size(); ++i) {
+                const PlateHole &o = *same.at(i);
+                have = std::max(have, holeRadiusAt(o, (x - o.entry.x()) * o.dir.x()));
+            }
+            if (have < need - tol)
+                return false;
+        }
+    }
+    return true;
+}
+
 // 판 구멍 목록 캐시 — 하우징 갱신 한 번(PartPlacement 계산 캐시 범위) 동안만 유효.
 //   투상도 준비·뷰마다·단면 외형마다 같은 판의 구멍을 다시 찾으며 도면 전체를 훑던 것을 한 번으로 (속도)
 int g_holeCacheGen = -1;
@@ -1528,7 +1639,14 @@ QList<PlateHole> PlateView::computeHoles(MyGraphicsScene *scene, const QString &
         out << h;
     }
     // 조립 2단계: 배치한 축이 이 단면 하우징의 벽을 지나는 곳의 구멍 (3D 커터·투상도 숨은선이 같은 경로로 나옴)
-    out << PartPlacement::housingHoles(scene, uuid);
+    //   이미 뚫린 구멍(사용자 구멍) 속 빈자리에만 생기는 배치 구멍은 뺌 — 깎을 재료가 없음 (2026-12-08)
+    {
+        const QList<PlateHole> existing = out;
+        const QList<PlateHole> hh = PartPlacement::housingHoles(scene, uuid);
+        for (int i = 0; i < hh.size(); ++i)
+            if (!coveredByHoles(hh.at(i), existing))
+                out << hh.at(i);
+    }
     // CHAMFER 로 넣은 구멍 면 모따기 (판 기록 BoreChamfers — 배치로 생긴 구멍처럼 구멍 객체가 없는 구멍, 2026-12-07)
     BoreChamfer::apply(scene, uuid, out);
     return out;

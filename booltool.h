@@ -11,6 +11,7 @@
 #include <QTransform>
 
 class QGraphicsItem;
+struct ExtrudeInfo;
 class QLabel;
 class QLineEdit;
 class QRadioButton;
@@ -120,6 +121,9 @@ public:
     static void setFrontSection(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, bool on);
     // [정면 단면으로 보기]의 절단 깊이 = 합친 부품 Z 범위(평면도 깊이)의 가운데. 3D 는 이 깊이 앞쪽을 잘라 보여 줌
     static bool frontSectionDepth(MyGraphicsScene *scene, const QString &a, double &zMid);
+    // 판 측면·보조 투상도에서 붙인 돌기·파내기(plateBoss)를 Z 띠 조각(정면 도면 모양 × Z 구간)으로 (2026-12-08)
+    //   정면 단면과 같은 계산 — 3D 보기 창의 Z 구간 모양(커터를 빼지 않는 화면용)에도 씀. paths/z0s/z1s 는 같은 길이
+    static void bossBands(const ExtrudeInfo &boss, QList<QPainterPath> &paths, QList<double> &z0s, QList<double> &z1s);
     // 단면도 (단면도 만들기 C-C): 합친 부품(또는 판) A 를 Z = z 평면에서 자른 재료 (정면 좌표, 구멍 자리 뺌)
     //   zLo/zHi = 부품 전체 Z 범위. 재료가 없으면 false
     static bool cutRegion(MyGraphicsScene *scene, const QString &a, double z, QPainterPath &region, double *zLo = nullptr,
@@ -147,6 +151,9 @@ public:
 private:
     // 결과 외형선 (뷰 태그 "boolout:<A>") 그리기 / 지우기 — undo 매크로 안에서
     static void drawOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
+
+public:
+    // 판 a 의 결과 외형선(boolout:<a>)·정면 단면 절단선 지우기 (undo) — 부품 합치기에서 B 혼자 외형을 지울 때도 씀
     static void removeOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
 };
 

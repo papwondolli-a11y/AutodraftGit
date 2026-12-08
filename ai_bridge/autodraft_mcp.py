@@ -972,6 +972,15 @@ TOOLS = [
             "required": ["at"]},
     },
     {
+        "name": "housing_hole",
+        "description": ("부품 배치가 낸 하우징 구멍(축 여유 구멍·베어링 자리 H7) 읽기·지름 고치기 — 속성 목록 '3D 하우징 구멍' 표와 같음. "
+                        "id = 단면 정면의 구멍 선(축선 ± 반지름 높이의 수평 외형선) id(get_entities). 응답: placement·housing·partDiameter·holeDiameter·tolerance·overridden. "
+                        "diameter 를 주면 그 지름으로 고침(같은 부품 지름 자리는 모든 벽에서 같이, 공차 표기는 빠짐, 단면·투상도·3D 반영), 0 = 원래 규칙으로."),
+        "inputSchema": {"type": "object", "properties": {
+            "id": {"type": "number"}, "diameter": {"type": "number"}},
+            "required": ["id"]},
+    },
+    {
         "name": "create_rectangle",
         "description": ("그리기 탭 '사각형'과 같은 모양: center 중심, sizeX×sizeY, radius 모서리 R, "
                         "corners = 필렛할 모서리 ['tl','tr','br','bl'] (생략 = 전체), lines = true 면 LINE+ARC 로, 아니면 닫힌 폴리라인(bulge 호)."),
