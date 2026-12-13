@@ -39,6 +39,9 @@
 #include "subwindowcontrols.h"
 #include "subwindowfloatcontroller.h"
 #include "thememanager.h"
+#include "claudeconnectdialog.h"
+#include "claudechatdock.h"
+#include "claudewindowtiler.h"
 #include "toptoolbar.h"
 #include "mdithemesynccontroller.h"
 #include "windowgeometrycontroller.h"
@@ -196,6 +199,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), dwgNo(1) {
           &MainWindow::onModel3DView);
   connect(myMenuBar, &CustomMenuBar::mechModel3DViewRequested, this,
           &MainWindow::onMechModel3DView);
+  connect(myMenuBar, &CustomMenuBar::claudeConnectRequested, this,
+          &MainWindow::onClaudeConnectWizard);
+  connect(myMenuBar, &CustomMenuBar::claudeTileRequested, this,
+          &MainWindow::onClaudeTile);
+  connect(myMenuBar, &CustomMenuBar::claudeChatRequested, this,
+          &MainWindow::onClaudeChat);
 
   m_subControls = new SubWindowControls(this);
   m_mdiController = new MdiController(mdiArea, m_subControls, this);
@@ -781,6 +790,48 @@ void MainWindow::onAiBridgeToggled(bool on) {
   if (m_customTitleBar)
     m_customTitleBar->setAiBridgeChecked(on);
   QSettings().setValue(QStringLiteral("ai/bridgeEnabled"), on);
+}
+
+// 메뉴 AI > Claude 연결 마법사: MCP 브리지를 Claude 앱에 등록하고 AI 연결을 켠다.
+void MainWindow::onClaudeConnectWizard() {
+  ClaudeConnectDialog dlg(m_aiBridge && m_aiBridge->isListening(), this);
+  connect(&dlg, &ClaudeConnectDialog::bridgeEnableRequested, this, [this, &dlg]() {
+    onAiBridgeToggled(true);
+    dlg.setBridgeState(m_aiBridge && m_aiBridge->isListening());
+  });
+  dlg.exec();
+}
+
+// 메뉴 AI > Claude와 나란히 보기: 모니터 하나에서 Claude Desktop 과 도면을 함께 본다.
+void MainWindow::onClaudeTile() {
+  QString msg;
+  if (ClaudeWindowTiler::tile(this, m_geomController, &msg))
+    m_commandDock->logMessage(tr("Claude 창을 왼쪽에, AutoDraft 를 오른쪽에 배치했습니다."),
+                              CommandDock::Info);
+  else
+    QMessageBox::information(this, tr("Claude와 나란히 보기"), msg);
+}
+
+// 메뉴 AI > Claude 채팅 창: AutoDraft 안의 Claude Code 채팅 도크를 연다.
+void MainWindow::onClaudeChat() {
+  if (!m_claudeChatDock) {
+    m_claudeChatDock = new ClaudeChatDock(
+        [this]() { return m_aiBridge && m_aiBridge->isListening(); }, this);
+    connect(m_claudeChatDock, &ClaudeChatDock::bridgeEnableRequested, this,
+            [this]() { onAiBridgeToggled(true); });
+    connect(m_claudeChatDock, &ClaudeChatDock::connectWizardRequested, this,
+            &MainWindow::onClaudeConnectWizard);
+    // 보낼 때 붙이는 상황 요약: 선택 객체 수·종류, 마지막 클릭·커서 위치 (도면 좌표 mm)
+    // 보낼 때 붙이는 상황 요약: 선택 객체 id·종류·값·축 구간, 클릭·커서·화면 중앙, 축척 (브리지와 같은 id)
+    m_claudeChatDock->setContextProvider([this]() -> QString {
+      return m_aiBridge ? m_aiBridge->selectionSummary() : QString();
+    });
+    addDockWidget(Qt::RightDockWidgetArea, m_claudeChatDock);
+    if (m_propertyDock)
+      tabifyDockWidget(m_propertyDock, m_claudeChatDock);
+  }
+  m_claudeChatDock->show();
+  m_claudeChatDock->raise();
 }
 
 // ==========================================================

@@ -1,5 +1,7 @@
 #include "bearinginserttool.h"
 
+#include "angularcontactbearingdata.h"
+#include "angularcontactbearingtool.h"
 #include "commanddock.h"
 #include "deepgroovebearingdata.h"
 #include "deepgroovebearingtool.h"
@@ -7,6 +9,12 @@
 #include "mygraphicsscene.h"
 #include "projectionview.h"
 #include "scenesymbolregistry.h"
+#include "selfaligningbearingdata.h"
+#include "selfaligningbearingtool.h"
+#include "cylindricalrollerbearingdata.h"
+#include "cylindricalrollerbearingtool.h"
+#include "sphericalrollerbearingdata.h"
+#include "sphericalrollerbearingtool.h"
 #include "taperedrollerbearingdata.h"
 #include "taperedrollerbearingtool.h"
 #include "tooldefaults.h"
@@ -44,6 +52,96 @@ void applyDeepSettings(MyGraphicsScene *scene, DeepGrooveBearingParams &p)
     p.drawHatch = df.getBool("DrawHatch", p.drawHatch);
     p.drawFull = df.getBool("DrawFull", p.drawFull);
     p.hatchScale = df.getDouble("HatchScale", 0.0);
+}
+
+void applyAngularSettings(MyGraphicsScene *scene, AngularContactBearingParams &p)
+{
+    ToolDefaults df("AngularContactBearingTool", scene);
+    p.drawDims = df.getBool("DrawDims", p.drawDims);
+    p.drawCenter = df.getBool("DrawCenter", p.drawCenter);
+    p.drawHatch = df.getBool("DrawHatch", p.drawHatch);
+    p.drawFull = df.getBool("DrawFull", p.drawFull);
+    p.hatchScale = df.getDouble("HatchScale", 0.0);
+}
+
+AngularContactBearingParams angularParams(MyGraphicsScene *scene, const AngularContactBearingSpec &sp)
+{
+    AngularContactBearingParams p;
+    p.name = sp.name;
+    p.d = sp.d;
+    p.D = sp.D;
+    p.B = sp.B;
+    p.r = sp.r;
+    p.r1 = sp.r1;
+    applyAngularSettings(scene, p);
+    return p;
+}
+
+void applySelfAligningSettings(MyGraphicsScene *scene, SelfAligningBearingParams &p)
+{
+    ToolDefaults df("SelfAligningBearingTool", scene);
+    p.drawDims = df.getBool("DrawDims", p.drawDims);
+    p.drawCenter = df.getBool("DrawCenter", p.drawCenter);
+    p.drawHatch = df.getBool("DrawHatch", p.drawHatch);
+    p.drawFull = df.getBool("DrawFull", p.drawFull);
+    p.hatchScale = df.getDouble("HatchScale", 0.0);
+}
+
+SelfAligningBearingParams selfAligningParams(MyGraphicsScene *scene, const SelfAligningBearingSpec &sp)
+{
+    SelfAligningBearingParams p;
+    p.name = sp.name;
+    p.d = sp.d;
+    p.D = sp.D;
+    p.B = sp.B;
+    p.r = sp.r;
+    applySelfAligningSettings(scene, p);
+    return p;
+}
+
+void applyCylinderSettings(MyGraphicsScene *scene, CylindricalRollerBearingParams &p)
+{
+    ToolDefaults df("CylindricalRollerBearingTool", scene);
+    p.drawDims = df.getBool("DrawDims", p.drawDims);
+    p.drawCenter = df.getBool("DrawCenter", p.drawCenter);
+    p.drawHatch = df.getBool("DrawHatch", p.drawHatch);
+    p.drawFull = df.getBool("DrawFull", p.drawFull);
+    p.hatchScale = df.getDouble("HatchScale", 0.0);
+}
+
+CylindricalRollerBearingParams cylinderParams(MyGraphicsScene *scene, const CylindricalRollerBearingSpec &sp)
+{
+    CylindricalRollerBearingParams p;
+    p.name = sp.name;
+    p.d = sp.d;
+    p.D = sp.D;
+    p.B = sp.B;
+    p.r = sp.r;
+    p.r1 = sp.r1;
+    applyCylinderSettings(scene, p);
+    return p;
+}
+
+void applySphericalSettings(MyGraphicsScene *scene, SphericalRollerBearingParams &p)
+{
+    ToolDefaults df("SphericalRollerBearingTool", scene);
+    p.drawDims = df.getBool("DrawDims", p.drawDims);
+    p.drawCenter = df.getBool("DrawCenter", p.drawCenter);
+    p.drawHatch = df.getBool("DrawHatch", p.drawHatch);
+    p.drawFull = df.getBool("DrawFull", p.drawFull);
+    p.hatchScale = df.getDouble("HatchScale", 0.0);
+}
+
+SphericalRollerBearingParams sphericalParams(MyGraphicsScene *scene, const SphericalRollerBearingSpec &sp)
+{
+    SphericalRollerBearingParams p;
+    p.name = sp.name;
+    p.d = sp.d;
+    p.D = sp.D;
+    p.B = sp.B;
+    p.r = sp.r;
+    applySphericalSettings(scene, p);
+    return p;
 }
 
 void applyTaperSettings(MyGraphicsScene *scene, TaperedRollerBearingParams &p)
@@ -121,17 +219,37 @@ bool BearingInsertTool::planAt(MyGraphicsScene *scene, const QPointF &pos, doubl
     return true;
 }
 
-QList<BearingFitCheck> BearingInsertTool::candidates(const BearingInsertPlan &plan, bool tapered)
+QList<BearingFitCheck> BearingInsertTool::candidates(const BearingInsertPlan &plan, InsertBearingKind kind)
 {
     QList<BearingFitCheck> out;
     if (!plan.pick.ok)
         return out;
     const double d = plan.pick.params.segments.at(plan.pick.seg).diameter;
-    if (tapered) {
+    if (kind == InsertBearingKind::TaperedRoller) {
         const QList<TaperedRollerBearingSpec> &all = TaperedRollerBearingTable::all();
         for (int i = 0; i < all.size(); ++i)
             if (std::fabs(all.at(i).d - d) < 1e-6)
                 out << check(plan, all.at(i).name, all.at(i).d, all.at(i).D, all.at(i).T);
+    } else if (kind == InsertBearingKind::AngularContact) {
+        const QList<AngularContactBearingSpec> &all = AngularContactBearingTable::all();
+        for (int i = 0; i < all.size(); ++i)
+            if (std::fabs(all.at(i).d - d) < 1e-6)
+                out << check(plan, all.at(i).name, all.at(i).d, all.at(i).D, all.at(i).B);
+    } else if (kind == InsertBearingKind::SelfAligning) {
+        const QList<SelfAligningBearingSpec> &all = SelfAligningBearingTable::all();
+        for (int i = 0; i < all.size(); ++i)
+            if (std::fabs(all.at(i).d - d) < 1e-6)
+                out << check(plan, all.at(i).name, all.at(i).d, all.at(i).D, all.at(i).B);
+    } else if (kind == InsertBearingKind::CylindricalRoller) {
+        const QList<CylindricalRollerBearingSpec> &all = CylindricalRollerBearingTable::all();
+        for (int i = 0; i < all.size(); ++i)
+            if (std::fabs(all.at(i).d - d) < 1e-6)
+                out << check(plan, all.at(i).name, all.at(i).d, all.at(i).D, all.at(i).B);
+    } else if (kind == InsertBearingKind::SphericalRoller) {
+        const QList<SphericalRollerBearingSpec> &all = SphericalRollerBearingTable::all();
+        for (int i = 0; i < all.size(); ++i)
+            if (std::fabs(all.at(i).d - d) < 1e-6)
+                out << check(plan, all.at(i).name, all.at(i).d, all.at(i).D, all.at(i).B);
     } else {
         const QList<DeepGrooveBearingSpec> &all = DeepGrooveBearingTable::all();
         for (int i = 0; i < all.size(); ++i)
@@ -141,11 +259,27 @@ QList<BearingFitCheck> BearingInsertTool::candidates(const BearingInsertPlan &pl
     return out;
 }
 
-double BearingInsertTool::widthOf(bool tapered, const QString &name)
+double BearingInsertTool::widthOf(InsertBearingKind kind, const QString &name)
 {
-    if (tapered) {
+    if (kind == InsertBearingKind::TaperedRoller) {
         const TaperedRollerBearingSpec sp = TaperedRollerBearingTable::find(name);
         return sp.name.isEmpty() ? 0.0 : sp.T;
+    }
+    if (kind == InsertBearingKind::AngularContact) {
+        const AngularContactBearingSpec sp = AngularContactBearingTable::find(name);
+        return sp.name.isEmpty() ? 0.0 : sp.B;
+    }
+    if (kind == InsertBearingKind::SelfAligning) {
+        const SelfAligningBearingSpec sp = SelfAligningBearingTable::find(name);
+        return sp.name.isEmpty() ? 0.0 : sp.B;
+    }
+    if (kind == InsertBearingKind::CylindricalRoller) {
+        const CylindricalRollerBearingSpec sp = CylindricalRollerBearingTable::find(name);
+        return sp.name.isEmpty() ? 0.0 : sp.B;
+    }
+    if (kind == InsertBearingKind::SphericalRoller) {
+        const SphericalRollerBearingSpec sp = SphericalRollerBearingTable::find(name);
+        return sp.name.isEmpty() ? 0.0 : sp.B;
     }
     const DeepGrooveBearingSpec sp = DeepGrooveBearingTable::find(name);
     return sp.name.isEmpty() ? 0.0 : sp.B;
@@ -158,7 +292,7 @@ double BearingInsertTool::centerFor(const BearingInsertPlan &plan, double width,
     return fromLeft ? plan.pick.xFrom + distance + width * 0.5 : plan.pick.xTo - distance - width * 0.5;
 }
 
-QPainterPath BearingInsertTool::ghost(MyGraphicsScene *scene, const BearingInsertPlan &plan, bool tapered,
+QPainterPath BearingInsertTool::ghost(MyGraphicsScene *scene, const BearingInsertPlan &plan, InsertBearingKind kind,
                                       const QString &name, double centerX)
 {
     QPointF a0;
@@ -168,7 +302,7 @@ QPainterPath BearingInsertTool::ghost(MyGraphicsScene *scene, const BearingInser
         return QPainterPath();
     const double a = qDegreesToRadians(ang);
     const QPointF c = a0 + QPointF(std::cos(a), std::sin(a)) * centerX;
-    if (tapered) {
+    if (kind == InsertBearingKind::TaperedRoller) {
         const TaperedRollerBearingSpec sp = TaperedRollerBearingTable::find(name);
         TaperedRollerBearingParams p;
         p.name = sp.name;
@@ -184,6 +318,30 @@ QPainterPath BearingInsertTool::ghost(MyGraphicsScene *scene, const BearingInser
         p.drawHatch = false;
         return TaperedRollerBearingTool::buildPath(p, c, ang + (plan.leftSide ? 180.0 : 0.0));
     }
+    if (kind == InsertBearingKind::AngularContact) {
+        AngularContactBearingParams p = angularParams(scene, AngularContactBearingTable::find(name));
+        p.drawDims = false;                     // 미리보기는 외형만
+        p.drawHatch = false;
+        return AngularContactBearingTool::buildPath(p, c, ang + (plan.leftSide ? 180.0 : 0.0));
+    }
+    if (kind == InsertBearingKind::SelfAligning) {
+        SelfAligningBearingParams p = selfAligningParams(scene, SelfAligningBearingTable::find(name));
+        p.drawDims = false;                     // 미리보기는 외형만
+        p.drawHatch = false;
+        return SelfAligningBearingTool::buildPath(p, c, ang);
+    }
+    if (kind == InsertBearingKind::CylindricalRoller) {
+        CylindricalRollerBearingParams p = cylinderParams(scene, CylindricalRollerBearingTable::find(name));
+        p.drawDims = false;                     // 미리보기는 외형만
+        p.drawHatch = false;
+        return CylindricalRollerBearingTool::buildPath(p, c, ang);
+    }
+    if (kind == InsertBearingKind::SphericalRoller) {
+        SphericalRollerBearingParams p = sphericalParams(scene, SphericalRollerBearingTable::find(name));
+        p.drawDims = false;                     // 미리보기는 외형만
+        p.drawHatch = false;
+        return SphericalRollerBearingTool::buildPath(p, c, ang);
+    }
     const DeepGrooveBearingSpec sp = DeepGrooveBearingTable::find(name);
     DeepGrooveBearingParams p;
     p.name = sp.name;
@@ -197,7 +355,7 @@ QPainterPath BearingInsertTool::ghost(MyGraphicsScene *scene, const BearingInser
     return DeepGrooveBearingTool::buildPath(p, c, ang);
 }
 
-QString BearingInsertTool::insert(IAppContext *ctx, MyGraphicsScene *scene, const BearingInsertPlan &plan, bool tapered,
+QString BearingInsertTool::insert(IAppContext *ctx, MyGraphicsScene *scene, const BearingInsertPlan &plan, InsertBearingKind kind,
                                   const QString &name, bool setK5, double centerX)
 {
     if (!ctx || !scene || !plan.pick.ok)
@@ -213,7 +371,7 @@ QString BearingInsertTool::insert(IAppContext *ctx, MyGraphicsScene *scene, cons
     if (undo)
         undo->beginMacro(QObject::tr("베어링 넣기"));
     QString placed;
-    if (tapered) {
+    if (kind == InsertBearingKind::TaperedRoller) {
         const TaperedRollerBearingSpec sp = TaperedRollerBearingTable::find(name);
         if (!sp.name.isEmpty()) {
             TaperedRollerBearingParams p;
@@ -229,6 +387,36 @@ QString BearingInsertTool::insert(IAppContext *ctx, MyGraphicsScene *scene, cons
             const double xc = qIsNaN(centerX) ? centerFor(plan, sp.T, true, 0.0) : centerX;
             // 콘 후면(로컬 +x)이 턱 쪽: 왼쪽 턱이면 180° 돌림
             TaperedRollerBearingTool::placeDirect(ctx, scene, p, a0 + u * xc, ang + (plan.leftSide ? 180.0 : 0.0));
+            placed = sp.name;
+        }
+    } else if (kind == InsertBearingKind::AngularContact) {
+        const AngularContactBearingSpec sp = AngularContactBearingTable::find(name);
+        if (!sp.name.isEmpty()) {
+            const double xc = qIsNaN(centerX) ? centerFor(plan, sp.B, true, 0.0) : centerX;
+            // 내륜 후면(로컬 +x)이 턱 쪽: 왼쪽 턱이면 180° 돌림
+            AngularContactBearingTool::placeDirect(ctx, scene, angularParams(scene, sp), a0 + u * xc,
+                                                   ang + (plan.leftSide ? 180.0 : 0.0));
+            placed = sp.name;
+        }
+    } else if (kind == InsertBearingKind::SelfAligning) {
+        const SelfAligningBearingSpec sp = SelfAligningBearingTable::find(name);
+        if (!sp.name.isEmpty()) {
+            const double xc = qIsNaN(centerX) ? centerFor(plan, sp.B, true, 0.0) : centerX;
+            SelfAligningBearingTool::placeDirect(ctx, scene, selfAligningParams(scene, sp), a0 + u * xc, ang);
+            placed = sp.name;
+        }
+    } else if (kind == InsertBearingKind::CylindricalRoller) {
+        const CylindricalRollerBearingSpec sp = CylindricalRollerBearingTable::find(name);
+        if (!sp.name.isEmpty()) {
+            const double xc = qIsNaN(centerX) ? centerFor(plan, sp.B, true, 0.0) : centerX;
+            CylindricalRollerBearingTool::placeDirect(ctx, scene, cylinderParams(scene, sp), a0 + u * xc, ang);
+            placed = sp.name;
+        }
+    } else if (kind == InsertBearingKind::SphericalRoller) {
+        const SphericalRollerBearingSpec sp = SphericalRollerBearingTable::find(name);
+        if (!sp.name.isEmpty()) {
+            const double xc = qIsNaN(centerX) ? centerFor(plan, sp.B, true, 0.0) : centerX;
+            SphericalRollerBearingTool::placeDirect(ctx, scene, sphericalParams(scene, sp), a0 + u * xc, ang);
             placed = sp.name;
         }
     } else {
@@ -281,9 +469,17 @@ BearingInsertDialog::BearingInsertDialog(const BearingInsertPlan &plan, QWidget 
                               this));
     QHBoxLayout *kinds = new QHBoxLayout();
     m_deep = new QRadioButton(tr("깊은 홈 볼"), this);
+    m_angular = new QRadioButton(tr("앵귤러 볼"), this);
+    m_selfAlign = new QRadioButton(tr("자동조심 볼"), this);
+    m_cylinder = new QRadioButton(tr("원통 롤러"), this);
+    m_spherical = new QRadioButton(tr("자동조심 롤러"), this);
     m_taper = new QRadioButton(tr("테이퍼 롤러"), this);
     m_deep->setChecked(true);
     kinds->addWidget(m_deep);
+    kinds->addWidget(m_angular);
+    kinds->addWidget(m_selfAlign);
+    kinds->addWidget(m_cylinder);
+    kinds->addWidget(m_spherical);
     kinds->addWidget(m_taper);
     kinds->addStretch(1);
     lay->addLayout(kinds);
@@ -310,13 +506,18 @@ BearingInsertDialog::BearingInsertDialog(const BearingInsertPlan &plan, QWidget 
     connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(m_deep, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
+    connect(m_angular, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
+    connect(m_selfAlign, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
+    connect(m_cylinder, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
+    connect(m_spherical, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
+    connect(m_taper, &QRadioButton::toggled, this, &BearingInsertDialog::refill);
     lay->addWidget(bb);
     refill();
 }
 
 void BearingInsertDialog::refill()
 {
-    m_rows = BearingInsertTool::candidates(m_plan, tapered());
+    m_rows = BearingInsertTool::candidates(m_plan, kind());
     m_table->setRowCount(m_rows.size());
     int firstOk = -1;
     for (int i = 0; i < m_rows.size(); ++i) {
@@ -335,7 +536,18 @@ void BearingInsertDialog::refill()
         m_table->selectRow(firstOk >= 0 ? firstOk : 0);
 }
 
-bool BearingInsertDialog::tapered() const { return m_taper->isChecked(); }
+InsertBearingKind BearingInsertDialog::kind() const
+{
+    if (m_taper->isChecked())
+        return InsertBearingKind::TaperedRoller;
+    if (m_selfAlign->isChecked())
+        return InsertBearingKind::SelfAligning;
+    if (m_cylinder->isChecked())
+        return InsertBearingKind::CylindricalRoller;
+    if (m_spherical->isChecked())
+        return InsertBearingKind::SphericalRoller;
+    return m_angular->isChecked() ? InsertBearingKind::AngularContact : InsertBearingKind::DeepGroove;
+}
 QString BearingInsertDialog::name() const
 {
     const int r = m_table->currentRow();
@@ -402,7 +614,7 @@ void BearingInsertTool::placeAtCenter(double centerX)
     ShaftPick::clearOverlay(m_scene);
     if (m_scene)
         m_scene->setGhostPath(QPainterPath(), false);
-    const QString placed = insert(ctx, m_scene, m_plan, m_tapered, m_name, m_k5, centerX);
+    const QString placed = insert(ctx, m_scene, m_plan, m_kind, m_name, m_k5, centerX);
     if (ctx && ctx->commandDock()) {
         // 기준면에서 거리 (보고용)
         const bool fromLeft = (m_fromShoulder == m_plan.leftSide);
@@ -459,7 +671,7 @@ void BearingInsertTool::mouseMove(QPointF pos)
         return;
     if (m_state == PlaceBearing) {
         // 베어링 미리보기가 축선을 따라 움직임 (구간 안)
-        m_scene->setGhostPath(ghost(m_scene, m_plan, m_tapered, m_name, mouseCenter(pos)), true,
+        m_scene->setGhostPath(ghost(m_scene, m_plan, m_kind, m_name, mouseCenter(pos)), true,
                               QColor(55, 138, 221), 1.2);
         return;
     }
@@ -508,7 +720,12 @@ void BearingInsertTool::mousePress(QPointF pos, Qt::MouseButton button)
         return;
     }
     QWidget *parent = QApplication::activeWindow();
-    if (candidates(pl, false).isEmpty() && candidates(pl, true).isEmpty()) {
+    if (candidates(pl, InsertBearingKind::DeepGroove).isEmpty() &&
+        candidates(pl, InsertBearingKind::AngularContact).isEmpty() &&
+        candidates(pl, InsertBearingKind::SelfAligning).isEmpty() &&
+        candidates(pl, InsertBearingKind::CylindricalRoller).isEmpty() &&
+        candidates(pl, InsertBearingKind::SphericalRoller).isEmpty() &&
+        candidates(pl, InsertBearingKind::TaperedRoller).isEmpty()) {
         QMessageBox::information(parent, tr("베어링 넣기"),
                                  tr("안지름 Ø%1 인 베어링이 규격표에 없습니다.")
                                      .arg(num(pl.pick.params.segments.at(pl.pick.seg).diameter)));
@@ -522,12 +739,12 @@ void BearingInsertTool::mousePress(QPointF pos, Qt::MouseButton button)
     ShaftPick::clearOverlay(m_scene);
     // 위치 지정 단계로
     m_plan = pl;
-    m_tapered = dlg.tapered();
+    m_kind = dlg.kind();
     m_name = dlg.name();
     m_k5 = dlg.setK5();
-    m_width = widthOf(m_tapered, m_name);
+    m_width = widthOf(m_kind, m_name);
     m_fromShoulder = true;
     m_state = PlaceBearing;
-    m_scene->setGhostPath(ghost(m_scene, m_plan, m_tapered, m_name, mouseCenter(pos)), true, QColor(55, 138, 221), 1.2);
+    m_scene->setGhostPath(ghost(m_scene, m_plan, m_kind, m_name, mouseCenter(pos)), true, QColor(55, 138, 221), 1.2);
     showPrompt();
 }

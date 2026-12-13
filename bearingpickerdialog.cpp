@@ -79,6 +79,30 @@ QPainterPath BearingPickerDialog::previewPathFor(BearingKind kind) {
         p.drawCenter = false;
         return DeepGrooveBearingTool::buildPath(p, origin);
     }
+    case BearingKind::AngularContact: {
+        AngularContactBearingParams p;
+        p.drawDims = false;
+        p.drawCenter = false;
+        return AngularContactBearingTool::buildPath(p, origin);
+    }
+    case BearingKind::SelfAligning: {
+        SelfAligningBearingParams p;
+        p.drawDims = false;
+        p.drawCenter = false;
+        return SelfAligningBearingTool::buildPath(p, origin);
+    }
+    case BearingKind::CylindricalRoller: {
+        CylindricalRollerBearingParams p;
+        p.drawDims = false;
+        p.drawCenter = false;
+        return CylindricalRollerBearingTool::buildPath(p, origin);
+    }
+    case BearingKind::SphericalRoller: {
+        SphericalRollerBearingParams p;
+        p.drawDims = false;
+        p.drawCenter = false;
+        return SphericalRollerBearingTool::buildPath(p, origin);
+    }
     case BearingKind::TaperedRoller: {
         TaperedRollerBearingParams p;
         p.drawDims = false;
@@ -101,13 +125,17 @@ void BearingPickerDialog::setupUI() {
     row->setSpacing(14);
 
     struct Entry { BearingKind kind; QString label; };
-    static const Entry kEntries[3] = {
+    static const Entry kEntries[7] = {
         { BearingKind::DeepGroove,    tr("깊은홈볼베어링") },
+        { BearingKind::AngularContact, tr("앵귤러볼베어링") },
+        { BearingKind::SelfAligning,  tr("자동조심볼베어링") },
+        { BearingKind::CylindricalRoller, tr("원통롤러베어링") },
+        { BearingKind::SphericalRoller, tr("자동조심롤러베어링") },
         { BearingKind::TaperedRoller, tr("테이퍼롤러베어링") },
         { BearingKind::Thrust,        tr("스러스트베어링") },
     };
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 7; ++i) {
         BearingIconButton *btn = new BearingIconButton(kEntries[i].label, previewPathFor(kEntries[i].kind),
                                                        kEntries[i].kind, this);
         connect(btn, &QAbstractButton::clicked, this, &BearingPickerDialog::onIconClicked);

@@ -89,6 +89,9 @@
 #include "hhbolttool.h"
 #include "hbbolttool.h"
 #include "boltpickerdialog.h"
+#include "nuttool.h"
+#include "washertool.h"
+#include "keytool.h"
 #include "bearingpickerdialog.h"
 #include "polygontool.h"
 #include "placeparttool.h"
@@ -113,12 +116,44 @@
 #include "depthmovetool.h"
 #include "shafttool.h"
 #include "deepgroovebearingtool.h"
+#include "angularcontactbearingtool.h"
+#include "selfaligningbearingtool.h"
+#include "cylindricalrollerbearingtool.h"
+#include "sphericalrollerbearingtool.h"
 #include "taperedrollerbearingtool.h"
 #include "thrustbearingtool.h"
 #include "bearinginserttool.h"
 
 static CommandBase *createDeepGrooveBearingCommand(IAppContext *c) {
   return new ToolCommand<DeepGrooveBearingTool>(c);
+}
+
+static CommandBase *createAngularContactBearingCommand(IAppContext *c) {
+  return new ToolCommand<AngularContactBearingTool>(c);
+}
+
+static CommandBase *createSelfAligningBearingCommand(IAppContext *c) {
+  return new ToolCommand<SelfAligningBearingTool>(c);
+}
+
+static CommandBase *createCylindricalRollerBearingCommand(IAppContext *c) {
+  return new ToolCommand<CylindricalRollerBearingTool>(c);
+}
+
+static CommandBase *createSphericalRollerBearingCommand(IAppContext *c) {
+  return new ToolCommand<SphericalRollerBearingTool>(c);
+}
+
+static CommandBase *createHexNutCommand(IAppContext *c) {
+  return new ToolCommand<NutTool>(c);
+}
+
+static CommandBase *createWasherCommand(IAppContext *c) {
+  return new ToolCommand<WasherTool>(c);
+}
+
+static CommandBase *createKeyCommand(IAppContext *c) {
+  return new ToolCommand<KeyTool>(c);
 }
 
 static CommandBase *createTaperedRollerBearingCommand(IAppContext *c) {
@@ -345,6 +380,10 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mech3d.depthmove", createDepthMoveCommand);
   factory.registerCommand("mechtools.shaft", createShaftCommand);
   factory.registerCommand("mechtools.deepgroovebearing", createDeepGrooveBearingCommand);
+  factory.registerCommand("mechtools.angularcontactbearing", createAngularContactBearingCommand);
+  factory.registerCommand("mechtools.selfaligningbearing", createSelfAligningBearingCommand);
+  factory.registerCommand("mechtools.cylindricalrollerbearing", createCylindricalRollerBearingCommand);
+  factory.registerCommand("mechtools.sphericalrollerbearing", createSphericalRollerBearingCommand);
   factory.registerCommand("mechtools.taperedrollerbearing", createTaperedRollerBearingCommand);
   factory.registerCommand("mechtools.thrustbearing", createThrustBearingCommand);
   factory.registerCommand("mechtools.bearinginsert", createBearingInsertCommand);
@@ -503,15 +542,9 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mech.hbbolt", [](IAppContext *c) {
     return new ToolCommand<HBBoltTool>(c);
   });
-  factory.registerCommand("mech.nut", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("너트"));
-  });
-  factory.registerCommand("mech.washer", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("와셔"));
-  });
-  factory.registerCommand("mech.key", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("키"));
-  });
+  factory.registerCommand("mech.nut", createHexNutCommand);
+  factory.registerCommand("mech.washer", createWasherCommand);
+  factory.registerCommand("mech.key", createKeyCommand);
   factory.registerCommand("mech.pin", [](IAppContext *c) {
     return new NotImplementedCommand(c, tr("핀"));
   });
@@ -1884,23 +1917,23 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
 
   {
     CommandInfo info(QStringLiteral("tab.mech.nut"), tr("기계 Tools"),
-                     tr("  너트  "), QString(), QString());
+                     tr("  너트  "), QString(":/icons/nut.png"), QStringLiteral("hnut"));
     mgr->registerCommand(factory.createCommand("mech.nut", ctx), info,
-                         QString());
+                         QStringLiteral("hnut"));
   }
 
   {
     CommandInfo info(QStringLiteral("tab.mech.washer"), tr("기계 Tools"),
-                     tr("  와셔  "), QString(), QString());
+                     tr("  와셔  "), QString(":/icons/washer.png"), QStringLiteral("washer"));
     mgr->registerCommand(factory.createCommand("mech.washer", ctx), info,
-                         QString());
+                         QStringLiteral("washer"));
   }
 
   {
     CommandInfo info(QStringLiteral("tab.mech.key"), tr("기계 Tools"),
-                     tr("   키   "), QString(), QString());
+                     tr("   키   "), QString(":/icons/key.png"), QStringLiteral("key"));
     mgr->registerCommand(factory.createCommand("mech.key", ctx), info,
-                         QString());
+                         QStringLiteral("key"));
   }
 
   {
@@ -1920,7 +1953,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // 베어링 넣기: 축 구간 클릭 → 안지름이 맞는 규격(검사) → 턱에 붙여 그림
   {
     CommandInfo info(QStringLiteral("tab.mech.bearinginsert"), tr("기계 Tools"),
-                     tr("베어링 넣기"), QString(), QStringLiteral("bearingin"));
+                     tr("베어링 넣기"), QString(":/icons/deepgroovebearing.png"), QStringLiteral("bearingin"));
     mgr->registerCommand(factory.createCommand("mechtools.bearinginsert", ctx), info,
                          QStringLiteral("bearingin"));
   }
@@ -2073,6 +2106,42 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      QStringLiteral("dgbearing"));
     mgr->registerCommand(factory.createCommand("mechtools.deepgroovebearing", ctx), info,
                          QStringLiteral("dgbearing"));
+  }
+
+  // 탭바 기계 Tools — 앵귤러 볼베어링: 계열·호칭번호(BEARING5.DAT) 선택 → 단면도·치수 자동 생성
+  {
+    CommandInfo info(QStringLiteral("mechtools.angularcontactbearing"), tr("기계 Tools"),
+                     tr("앵귤러볼베어링"), QString(),
+                     QStringLiteral("acbearing"));
+    mgr->registerCommand(factory.createCommand("mechtools.angularcontactbearing", ctx), info,
+                         QStringLiteral("acbearing"));
+  }
+
+  // 탭바 기계 Tools — 자동조심 볼베어링: 계열·호칭번호(BEARING6.DAT) 선택 → 단면도·치수 자동 생성
+  {
+    CommandInfo info(QStringLiteral("mechtools.selfaligningbearing"), tr("기계 Tools"),
+                     tr("자동조심볼베어링"), QString(),
+                     QStringLiteral("sabearing"));
+    mgr->registerCommand(factory.createCommand("mechtools.selfaligningbearing", ctx), info,
+                         QStringLiteral("sabearing"));
+  }
+
+  // 탭바 기계 Tools — 원통 롤러베어링(NU형): 계열·호칭번호(BEARING7.DAT) 선택 → 단면도·치수 자동 생성
+  {
+    CommandInfo info(QStringLiteral("mechtools.cylindricalrollerbearing"), tr("기계 Tools"),
+                     tr("원통롤러베어링"), QString(),
+                     QStringLiteral("crbearing"));
+    mgr->registerCommand(factory.createCommand("mechtools.cylindricalrollerbearing", ctx), info,
+                         QStringLiteral("crbearing"));
+  }
+
+  // 탭바 기계 Tools — 자동조심 롤러베어링: 계열·호칭번호(BEARING8.DAT) 선택 → 단면도·치수 자동 생성
+  {
+    CommandInfo info(QStringLiteral("mechtools.sphericalrollerbearing"), tr("기계 Tools"),
+                     tr("자동조심롤러베어링"), QString(),
+                     QStringLiteral("srbearing"));
+    mgr->registerCommand(factory.createCommand("mechtools.sphericalrollerbearing", ctx), info,
+                         QStringLiteral("srbearing"));
   }
 
   // 탭바 기계 Tools — 테이퍼롤러베어링: 계열·호칭번호(BEARING1.DAT) 선택 → 컵·콘·롤러 단면도·치수 자동 생성

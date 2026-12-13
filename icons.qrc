@@ -224,5 +224,8 @@
         <file>icons/dimmerge.png</file>
         <file>icons/dimsplit.png</file>
         <file>icons/shaft.png</file>
+        <file>icons/nut.png</file>
+        <file>icons/washer.png</file>
+        <file>icons/key.png</file>
     </qresource>
 </RCC>

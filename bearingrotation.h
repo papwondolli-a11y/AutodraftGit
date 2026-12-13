@@ -12,7 +12,7 @@
 #include <QtMath>
 #include <vector>
 
-// 베어링 3종(깊은홈볼·테이퍼롤러·스러스트) 공용 — 기준점 o 둘러 deg(도, 반시계) 회전하는 보조 함수.
+// 베어링 7종(깊은홈볼·앵귤러볼·자동조심볼·원통롤러·자동조심롤러·테이퍼롤러·스러스트) 공용 — 기준점 o 둘러 deg(도, 반시계) 회전하는 보조 함수.
 namespace BearingRotation {
 
 struct Rot {

@@ -261,6 +261,10 @@ void MyGraphicsView::setupBottomLeftOrigin() {
 void MyGraphicsView::mousePressEvent(QMouseEvent *event) {
   // QAbstractScrollArea/QGraphicsView에서 event->pos()는 이미 viewport 로컬 좌표계임
   QPointF scenePos = mapToScene(event->pos());
+  if (event->button() == Qt::LeftButton) {
+    m_lastClickScenePos = scenePos;
+    m_hasLastClick = true;
+  }
 
   // [패닝] 휠 버튼은 View에서 직접 처리
   if (event->button() == Qt::MiddleButton) {
@@ -318,6 +322,8 @@ void MyGraphicsView::mouseMoveEvent(QMouseEvent *event) {
     viewport()->update();
   }
 
+  m_lastCursorScenePos = scenePos;
+  m_hasLastCursor = true;
   emit mouseMoved(scenePos);
 
   // [중요] Scene으로 이벤트 전달

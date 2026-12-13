@@ -3,6 +3,7 @@
 
 #include <QString>
 #include <QVector>
+#include <cmath>
 
 // ─────────────────────────────────────────────────────────────────────────
 // MechPartStandards — 기계부품(볼트/너트/와셔 등) 표준 규격 데이터
@@ -13,7 +14,7 @@
 //
 // 아래 5개 규격표(kKsB1002HexBolts 등)는 모두 "함수 호출" 형태다(예전엔
 // extern const QVector<...>로 컴파일 시점에 고정된 전역 상수였음). 지금은
-// Data/mechparts/*.json(mechpartsjsonloader.h)에서 재컴파일 없이 값을 읽어오고,
+// Data/mechparts/bolt/*.json(mechpartsjsonloader.h)에서 재컴파일 없이 값을 읽어오고,
 // 파일이 없거나 손상됐으면 이 파일에 남아있는 하드코딩 기본값으로 대체한다.
 // 함수 호출 시점(다이얼로그 생성 등, main() 진입 이후)까지 로딩을 미루는 게
 // 중요하다 — QCoreApplication::applicationDirPath()는 앱 인스턴스가 생성된
@@ -39,11 +40,11 @@ struct HexBoltSize {
 };
 
 // KS B 1002 육각볼트 M6~M30 규격 목록 (실무에서 흔히 쓰는 사이즈 위주)
-// — Data/mechparts/hexbolt.json에서 로드, 없으면 내장 기본값 사용
+// — Data/mechparts/bolt/hexbolt.json에서 로드, 없으면 내장 기본값 사용
 const QVector<HexBoltSize> &kKsB1002HexBolts();
 
 // KS 표준 호칭길이(L) 계열, mm (일반 목적용 우선 길이 계열)
-// — Data/mechparts/boltlengths.json에서 로드, 없으면 내장 기본값 사용
+// — Data/mechparts/bolt/boltlengths.json에서 로드, 없으면 내장 기본값 사용
 const QVector<int> &kKsPreferredBoltLengths();
 
 // 나사부 길이(b) 계산 — KS B 1002 / ISO 4014 공통 공식
@@ -70,7 +71,7 @@ struct WrenchBoltSize {
 };
 
 // KS(=ISO 4762) 렌치볼트(육각구멍붙이볼트) M3~M52 규격 목록 — Lisp\wbolt.lsp 표 그대로
-// — Data/mechparts/wrenchbolt.json에서 로드, 없으면 내장 기본값 사용
+// — Data/mechparts/bolt/wrenchbolt.json에서 로드, 없으면 내장 기본값 사용
 const QVector<WrenchBoltSize> &kKsWrenchBolts();
 
 // 접시머리렌치볼트(육각구멍붙이 접시머리볼트, 플랫헤드 소켓캡스크류) 한 호칭경(예: M10)에
@@ -92,7 +93,7 @@ struct HHBoltSize {
 };
 
 // hhbolt.lsp 표에 정의된 M3~M16 규격 목록 (그 외 호칭경은 원본 lsp에도 없음)
-// — Data/mechparts/hhbolt.json에서 로드, 없으면 내장 기본값 사용
+// — Data/mechparts/bolt/hhbolt.json에서 로드, 없으면 내장 기본값 사용
 const QVector<HHBoltSize> &kKsHHBolts();
 
 // 둥근머리렌치볼트(육각구멍붙이 둥근머리볼트, 버튼헤드 소켓캡스크류) 한 호칭경(예: M10)에
@@ -115,7 +116,91 @@ struct HBBoltSize {
 };
 
 // hb.lsp 표에 정의된 M3~M16 규격 목록 (그 외 호칭경은 원본 lsp에도 없음)
-// — Data/mechparts/hbbolt.json에서 로드, 없으면 내장 기본값 사용
+// — Data/mechparts/bolt/hbbolt.json에서 로드, 없으면 내장 기본값 사용
 const QVector<HBBoltSize> &kKsHBBolts();
+
+// 육각너트 종류 — 치수는 같고 모따기만 다르다
+enum class HexNutType {
+    Type1,   // 1종: 윗면만 모따기 (hnut.lsp)
+    Type2    // 2종: 양면 모따기 (hnut2.lsp)
+};
+
+// 육각너트 한 호칭경에 대응하는 규격 치수. hnut.lsp / hnut2.lsp 에 내장된 규격표(두 파일이 같음)를
+// 옮긴 것으로, 옛 KS/JIS 계열이다(M10 대변 17 등). 원본과 다르게 한 값:
+//   M3.5 호칭경 3 → 3.5, M42 높이 32 → 34 (JIS B 1181 부속서 값),
+//   M22 대변 32 → 34 (육각볼트 표와 같게 맞춤),
+//   피치 = 육각볼트 표와 같은 보통나사 값 (원본은 M3·M4·M5 가 옛 피치, M39 와 M45 이상 대부분은 0 이었다.
+//   M72 이상은 보통나사가 없어 피치 6)
+struct HexNutSize {
+    QString label;          // 호칭경 표기, 예: "M10"
+    double  d = 0;          // 호칭경 = 암나사 골지름(mm) — Lisp an2
+    double  pitch = 0;      // 나사 피치(mm) — Lisp ph
+    double  s = 0;          // 대변거리(mm) — Lisp b
+    double  m = 0;          // 너트 높이(mm) — Lisp h
+    double  chamferD = 0;   // 모따기 후 남는 원 지름(mm) — Lisp d
+
+    double e() const { return s / 0.8660254037844387; }        // 대각거리 — Lisp dg
+    double minorD() const { return d - 1.082532 * pitch; }     // 암나사 안지름 — Lisp gd
+};
+
+// 육각너트 M2~M130 규격 목록 — Data/mechparts/nut/hexnut.json에서 로드, 없으면 내장 기본값 사용
+const QVector<HexNutSize> &kKsHexNuts();
+
+// 와셔 종류
+enum class WasherType {
+    Plain,   // 평와셔
+    Spring   // 스프링 와셔 (2호 일반용)
+};
+
+// 와셔 한 호칭에 대응하는 규격 치수 (평와셔·스프링 와셔 공통)
+//   평와셔     : M6 이상 = KS B 1326 보통 와셔, M5 이하(이 표에 없음) = JIS B 1256 보통형 A급(= ISO 7089)
+//   스프링 와셔: KS B 1324 2호 (= JIS B 1251 2호)
+// psps.lsp 의 표와는 평와셔 M6 이상, 스프링 와셔 M3 외 전부가 같다.
+struct WasherSize {
+    QString label;        // 호칭 표기, 예: "M10"
+    double  d = 0;        // 나사 호칭경(mm)
+    double  holeD = 0;    // 안지름(mm) — Lisp nd / lt
+    double  outerD = 0;   // 바깥지름(mm) — Lisp do / lf
+    double  t = 0;        // 두께(mm) — Lisp dt / tn (스프링 와셔는 조인 상태 = 자유 높이의 약 1/2)
+};
+
+// Data/mechparts/washer/plainwasher.json, springwasher.json 에서 로드, 없으면 내장 기본값 사용
+const QVector<WasherSize> &kKsPlainWashers();
+const QVector<WasherSize> &kKsSpringWashers();
+
+// 키 종류 (값은 도구 기본값에 저장되므로 순서를 바꾸지 않는다)
+enum class KeyType {
+    BothRound  = 0,   // 평행키 양쪽 둥근형
+    BothSquare = 1,   // 평행키 양쪽 네모형
+    OneRound   = 2,   // 평행키 한쪽 둥근형 (배치 방향의 끝이 둥글다)
+    Woodruff   = 3    // 반달키 (둥근 바닥)
+};
+
+// 키를 보는 방향
+enum class KeyView {
+    Top,     // 윗면 (b x L)
+    Front    // 옆면 (h x L)
+};
+
+// 키 한 호칭에 대응하는 규격 치수 (평행키·반달키 공통)
+//   b, h, d0, c : JIS B 1301. c 는 규격 범위의 작은 값
+//   적용 축지름 : KEY.DAT / KE3.DAT. 없으면 0
+struct KeySize {
+    QString label;          // 호칭 표기: 평행키 "10x8"(b x h), 반달키 "6x22"(b x d0)
+    double  b = 0;          // 폭(mm)
+    double  h = 0;          // 높이(mm)
+    double  d0 = 0;         // 반달키 지름(mm), 평행키는 0
+    double  c = 0;          // 모서리 모따기(mm)
+    double  shaftMin = 0;   // 적용 축지름(mm) 초과
+    double  shaftMax = 0;   // 적용 축지름(mm) 이하
+
+    // 반달키 윗면 길이 = 지름 d0 인 원을 높이 h 에서 자른 현
+    double chordLength() const { return 2.0 * std::sqrt(h * (d0 - h)); }
+};
+
+// Data/mechparts/key/parallelkey.json, woodruffkey.json, keylengths.json 에서 로드, 없으면 내장 기본값 사용
+const QVector<KeySize> &kKsParallelKeys();
+const QVector<KeySize> &kKsWoodruffKeys();
+const QVector<int>     &kKsKeyLengths();     // 평행키 표준 길이 계열
 
 #endif // MECHPARTSTANDARDS_H

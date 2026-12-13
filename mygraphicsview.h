@@ -26,6 +26,13 @@ public:
   // [신규] 분리/도킹 시 OpenGL 컨텍스트 소멸을 방지하고 m_ghostOverlay를 안전하게 보존하며 뷰포트를 재연결
   void recreateOpenGLViewport();
 
+  // [AI get_context] 도면 화면 위에서 마지막으로 있던 커서 / 마지막 왼쪽 클릭 위치
+  // (씬 = 도면 좌표, mm). 사용자가 Claude 창에 입력하는 동안에도 값이 남아 있다.
+  bool hasLastCursor() const { return m_hasLastCursor; }
+  QPointF lastCursorScenePos() const { return m_lastCursorScenePos; }
+  bool hasLastClick() const { return m_hasLastClick; }
+  QPointF lastClickScenePos() const { return m_lastClickScenePos; }
+
 signals:
   // 좌표값 표시(상태바) 용도로만 사용 (로직용 아님)
   void mouseMoved(QPointF pos);
@@ -48,6 +55,10 @@ protected:
 #endif
 
 private:
+  bool m_hasLastCursor = false;
+  QPointF m_lastCursorScenePos;
+  bool m_hasLastClick = false;
+  QPointF m_lastClickScenePos;
   bool m_isPanning = false;
   QPointF m_lastPanPosF;
   QPointF m_lastPanScenePos;

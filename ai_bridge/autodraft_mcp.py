@@ -17,14 +17,25 @@ import sys
 import tempfile
 import time
 
-PIPE_PATH = r"\\.\pipe\AutoDraftAI"
+# 데이터 파일(layouts 등)을 찾는 기준 폴더. PyInstaller 로 만든 autodraft_mcp.exe 는
+# __file__ 이 임시 폴더를 가리키므로 exe 가 있는 폴더를 쓴다.
+BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+            else os.path.dirname(os.path.abspath(__file__)))
+
+# AUTODRAFT_PIPE 로 연결 이름을 바꿀 수 있다(앱도 같은 변수를 읽는다) — 개발 빌드 시험용
+PIPE_PATH = "\\\\.\\pipe\\" + (os.environ.get("AUTODRAFT_PIPE", "").strip() or "AutoDraftAI")
 SERVER_NAME = "autodraft"
 SERVER_VERSION = "0.9.0"
 
 INSTRUCTIONS_FULL = """AutoDraft(CAD) 조작 도구 사용 규칙.
 
 [기본] 좌표·치수는 mm, X는 동쪽(오른쪽), Y는 북쪽(위쪽)이 +. 원점은 어디든 괜찮다.
-[순서] ping 으로 연결 확인 → 사용자가 파일을 지정했으면 open_drawing(그 도면의 레이어·축척을 따른다, 축척 설정 불필요), 아니면 new_drawing → set_drawing_scale(보통 60) → 그리기 → 매 단계 뒤 screenshot 으로 결과를 눈으로 확인 → 잘못되면 undo.
+[순서] ping 으로 연결 확인 → 사용자가 파일을 지정했으면 open_drawing(그 도면의 레이어·축척을 따른다, 축척 설정 불필요), 사용자가 새 도면을 원하면 new_drawing → set_drawing_scale(건축 평면 보통 60, 기계 부품 1) → 그리기. 이미 열려 있는 도면(ping 의 hasActiveDrawing=true)에 그리라고 하면 new_drawing 도 set_drawing_scale 도 하지 않고 그 도면의 축척(ping 의 drawingScale)을 그대로 쓴다 → 그리기 → 매 단계 뒤 screenshot 으로 결과를 눈으로 확인 → 잘못되면 undo.
+[가리키는 말] 사용자가 '이거·이것들·선택한 것·여기·이 위치·방금 찍은 곳'처럼 도면의 무언가를 가리키면 먼저 get_context 를 호출한다: selected(선택된 객체와 id), lastClick(마지막 클릭 위치), cursor(마지막 커서 위치)로 대상을 정한다. 선택이 비어 있고 위치도 없으면 추측하지 말고 사용자에게 객체를 선택하거나 도면을 클릭해 달라고 한다.
+[축척] 도면 축척은 사용자가 정한 것이다. 사용자가 축척을 바꾸라고 했거나 내가 방금 new_drawing 으로 만든 도면이 아니면 set_drawing_scale 을 부르지 않는다(바꾸면 도면의 모든 치수·글자 크기가 바뀐다). 그린 것이 작거나 크게 보이면 축척을 바꾸지 말고 screenshot 의 region 으로 확대해 본다.
+[현재 좌표] 사용자는 도면을 직접 옮기고 고친다. 예전에 내가 그린 좌표·id 를 기억으로 재사용하지 말고, 고치기 전에 get_context/get_entities/shaft_info 로 지금 위치와 id 를 다시 읽는다. 특정 객체를 지울 때는 undo 가 아니라 erase_entities(ids)를 쓴다 — undo 는 사용자가 마지막에 한 작업(이동 등)을 되돌릴 수 있다.
+[축 고치기] 축의 길이·지름·공차·모따기·키홈·나사를 바꾸거나 구간을 지우라는 요청은 edit_shaft 한 번으로 끝낸다(id = 선택된 축 외형/치수 id, set 에 바꿀 값). 치수 id 를 주면 그 치수가 재는 구간을 고친다. shaft_info·erase_entities·create_shaft 를 따로 부르지 않는다. 결과는 응답의 changed·totalLength 로 확인하고 screenshot 은 생략한다.
+[빠른 수정] 값 바꾸기·지우기·옮기기·축 구간 고치기 같은 작은 수정은 그 일을 하는 도구 하나만 부르고 한 줄로 답한다. 메시지 앞의 [AutoDraft 상황]에 선택 객체 id 가 있으면 get_context·ping 없이 바로 쓴다.
 [검증] 도구가 돌려준 값(paramsUsed, room.interiorRect, core.*)으로 면적·위치를 직접 계산해 확인하고, 숫자만 믿지 말고 screenshot 으로 모양도 본다. 면적 요구(예: 32평형)가 있으면 합계를 계산해 보고하라.
 [방] create_room 은 내부 유효 치수(dimensions:"interior")로 쓰는 것이 편하다. 이웃한 방은 벽 두께(기본 200mm)만큼 띄워 배치하고, 이미 그려진 이웃 벽을 공유하는 변은 walls 에서 뺀다(뺀 쪽 벽 끝은 이웃 벽 면에서 멈춘다). 문·창은 그 변의 벽이 이미 그려진 뒤에 낸다(다른 방이 그린 벽이면 그 방을 먼저 만든다).
 [코어] create_core 는 계단실/홀(칸막이 없는 한 공간)+엘리베이터를 한 번에 만든다. 응답의 core(stairRoomInterior, hallInterior, shaftInterior, outerBounds)를 읽어 이웃 방의 위치를 맞춘다(코어 벽선과 방 벽선을 한 줄로 이어 붙이면 깔끔하다).
@@ -35,7 +46,7 @@ INSTRUCTIONS_FULL = """AutoDraft(CAD) 조작 도구 사용 규칙.
 [벽 접합 규칙] 벽(다중선)이 만나는 모양에 따라 처리한다. T자(한 벽이 다른 벽을 만나 끝남)는 "합쳐진 T"로 처리한다: 줄기 벽의 벽선은 통과 벽의 가까운 면 선에서 끝나고, 통과 벽의 가까운 면 선은 줄기 벽 폭만큼 끊기며(바깥 쪽 선은 연속), 줄기 벽의 중심선은 통과 벽 중심선까지 이어진다 — 벽선끼리 겹치거나 침범하면 안 된다. 통과 벽은 줄기와 별개의 끊기지 않는 직선 다중선 하나로 그리고(여러 벽을 한 경로/그룹으로 묶지 않는다), 줄기는 통과 벽 중심선까지 겹쳐 그린 뒤 multiline_tcorner(clickA=통과 벽 위의 점, clickB=줄기 벽의 자를 끝 쪽 점)로 처리한다. L자(두 벽이 꺾여 만남)는 multiline_lcorner 를 쓰거나, 처음부터 create_multiline 의 points 한 경로로 이어 그려 코너를 처리한다(바깥 벽선↔바깥, 안쪽↔안쪽). 승강로 입구쪽 벽(문 앞 개구부 양쪽 벽조각)이 대표적이며, 왼쪽은 L, 승강로 반대쪽 벽에 닿는 쪽은 T 이다. 그린 뒤 screenshot 으로 접합부를 확대해 벽선 겹침·틈이 없는지 확인한다.
 [평면 벽 구성 절차] 방이 여러 개인 평면(칸막이가 있는 아파트·사무실 등)은 위 벽 접합 규칙을 반드시 지킨다. build_plan/create_room 이 방마다 사각형 벽을 따로 그리면 칸막이가 두 겹으로 겹치고 접합이 규칙에서 벗어나므로, 이웃한 방끼리 벽을 공유하는 평면은 이 방식으로 벽을 그리지 않는다. 절차: (1) 코어(create_core)만 build_plan 으로 먼저 만든다. (2) 외벽은 create_multiline 한 경로로 그려 L 코너를 처리하고, 복도 등 통과 벽은 끊기지 않는 직선 하나로 그린다. (3) 칸막이(줄기)는 통과 벽의 가까운 면 선에서 끝나게 그리고 T 접합한다. multiline_tcorner 결과는 반드시 확대 screenshot 으로 확인한다 — 가까운 면이 줄기 폭만큼 끊기고 먼 쪽 면이 연속이어야 하는데, 먼 쪽 면이 끊기거나 줄기가 연장되지 않으면 그 T 는 undo 하고, 벽체선/중심선 레이어에 create_line 으로 면 선을 직접 그린다(통과 벽 가까운 면은 줄기 폭 두 조각, 먼 면은 연속, 줄기 벽선은 가까운 면에서 끝, 중심선은 통과 벽 중심선까지). (4) 그다음 방은 별도 group 의 build_plan 으로 walls:[] 를 주어 벽 없이 문·창·실명·치수만 만든다(문·창이 이미 그려진 벽선을 트림한다). 벽을 그릴 때 set_group 으로 이름표를 붙이고, 끝나면 set_group("") 으로 해제한다. 칸막이 없이 이어지는 공간(예: 거실+주방)은 사이 벽을 아예 그리지 않는다. 코어 외벽에 닿는 접합은 코어가 만든 선이라 끊기지 않는다 — 필요하면 해당 선을 edit_entity/create_line 으로 줄기 폭만큼 끊는다.
 [기본 배치] 사용자가 방 배치를 따로 지정하지 않고 32평형 평면도를 그려달라고 하면 build_default_layout 한 번으로 기본 배치(32-test.cdb 를 좌우 반전한 배치: 코어 왼쪽 위·현관=코어 홀 아래·거실 아래 중앙·안방 오른쪽 아래·침실2 왼쪽 아래·침실3/욕실2/드레스룸 오른쪽 위·욕실1 현관 옆·주방&식당 코어 옆으로 거실과 오픈)를 그린다. 벽 접합 규칙은 이미 반영되어 있다. 전체 위치는 origin 으로 옮긴다(도면틀 A2 중앙: [2300,-1100]). 배치를 바꾸라는 요청은 layouts/default_32.json 의 방 사각형·벽 선을 고친 값으로 같은 규칙(위 [평면 벽 구성 절차])에 따라 다시 그린다. 그린 뒤 screenshot 으로 확인하고 면적(㎡·평)을 보고한다.
-[기계부품] create_bolt 로 기계부품 탭의 육각볼트(M3~M42, 호칭길이 L)를 그린다. 크기는 실제 mm 이므로 축척 1:60 도면에서는 작게 보인다 — screenshot 의 region 으로 확대해 확인한다. 직접 선을 그어 볼트를 흉내 내지 않는다.
+[기계부품] create_bolt 로 기계부품 탭의 육각볼트(M3~M42, 호칭길이 L)를 그린다. 크기는 실제 mm 이므로 축척 1:60 도면에서는 작게 보인다 — 축척을 바꾸지 말고 screenshot 의 region 으로 확대해 확인한다(축·베어링 등 다른 기계 부품도 같다). 직접 선을 그어 볼트를 흉내 내지 않는다.
 [구멍] 구멍은 원(create_circle)으로 흉내 내지 말고 구멍 도구를 쓴다. create_hole(그리기 탭 구멍: at 한 점 + countX/Y·spacingX/Y 격자, 또는 refLine1/refLine2 기준선 두 점 + offsetX/Y 로 모서리 기준 배치), create_hole_polar(구멍 P: anchor 에서 distance 만큼 떨어진 곳에 range·count 원형 배열 = 볼트서클, 또는 refCircle1/2 로 원·호 두 개 선택), create_hole_section(구멍 단면: 이미 그린 구멍의 중심 hole 과 상단면 기준점 at, 깊이 방향 direction(도), 재료 두께 thickness). 구멍 규격은 diameter(드릴 지름), through/depth(관통·막힘), thread("M10x1.5"; diameter 생략 시 탭드릴 지름 = 호칭지름 - 피치), counterbore{diameter,depth}, countersink{diameter,angle}, tolerance("H7"), renderMode(full/right/left), centerline, layers 로 준다. 구멍 단면은 평면의 구멍(create_hole*)이 먼저 있어야 한다. 응답의 paramsUsed 로 실제 값을 확인하고 screenshot 으로 모양을 본다.
 [개별 도구] create_multiline(벽), create_door, create_window, create_stair, create_elevator 는 세부 조정용. 벽(다중선)을 먼저 그린 뒤 문·창을 내야 개구부가 트림된다.
 [도어 종류] create_door(와 방의 doors 항목)의 kind 로 평면도어 탭의 11종을 고른다: single 외여닫이, single113, double 쌍여닫이(width1·width2 로 문1·문2 폭), double114, biswing 양방여닫이, doublebiswing 양방쌍여닫이, revolving 회전문(width=문 크기, wings=날개 수), simple 계열 4종(문틀 없는 단순문). 모든 종류가 같은 hinge/toward/side 입력을 쓴다.
@@ -91,6 +102,17 @@ TOOLS = [
             "type": {"type": "string", "description": "객체 종류 (예: Line, Circle, Text)"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
             "offset": {"type": "integer", "minimum": 0}}},
+    },
+    {
+        "name": "get_context",
+        "description": ("사용자가 지금 AutoDraft 에서 보고·고른 것(읽기 전용): selected = 선택된 객체(get_entities 와 같은 형식, "
+                        "id 로 바로 수정·삭제), selectedCount, cursor = 도면 화면 위의 마지막 커서 위치 [x,y] mm, "
+                        "lastClick = 마지막 왼쪽 클릭 위치 [x,y] mm, visibleArea = 화면에 보이는 범위 [x,y,w,h], "
+                        "drawing(도면 이름), currentLayer, activeTool. 선택된 것이 축(create_shaft)의 외형·선·치수면 selected[].shaft 에 "
+                        "축 이름·구간 번호·segments(전체 구간 표)·axisStart·measures(치수가 재는 것)가 붙는다. 사용자가 '이거·이것들·선택한 것·여기·이 위치'처럼 "
+                        "가리키는 말을 하면 먼저 호출한다."),
+        "inputSchema": {"type": "object", "properties": {
+            "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "돌려줄 선택 객체 수 (기본 100)"}}},
     },
     {
         "name": "create_line",
@@ -405,7 +427,8 @@ TOOLS = [
     {
         "name": "set_drawing_scale",
         "description": ("도면 축척을 분모로 설정한다(60 = 1:60). 계단 UP/DN 문자 같은 축척 비례 요소의 크기가 이 값에 따라 정해지므로 "
-                        "새 도면에서 계단·치수를 그리기 전에 설정할 것. 현재 값은 ping 의 drawingScale 로 확인."),
+                        "내가 new_drawing 으로 만든 새 도면에서 계단·치수를 그리기 전에 설정한다. 이미 열려 있는 사용자 도면의 축척은 사용자가 바꾸라고 할 때만 바꾼다 "
+                        "(도면의 모든 치수·글자 크기가 바뀐다). 현재 값은 ping 의 drawingScale 로 확인."),
         "inputSchema": {"type": "object", "properties": {
             "scale": {"type": "number", "minimum": 1, "maximum": 10000, "description": "축척 분모 (예: 1/60 도면 → 60)"}},
             "required": ["scale"]},
@@ -418,7 +441,7 @@ TOOLS = [
                         "호출 1회 = 실행 취소 1단계. origin 은 계단실 내부의 남서쪽 모서리. 모든 치수는 내부 유효 치수. "
                         "계단은 기본 디딤판 291·계단참 700(UP/DN 연결선이 북쪽 벽에서 약 400 떨어짐)이고, 승강로는 인승 규격(persons)에서 정해지며 안 들어가면 자동으로 키운다. "
                         "응답의 core 로 각 공간의 내부 사각형(stairRoomInterior, hallInterior, shaftInterior)과 바깥 경계(outerBounds)를 확인하고 "
-                        "warnings 로 실패한 부분을 확인. 도면 축척(set_drawing_scale)을 먼저 설정할 것."),
+                        "warnings 로 실패한 부분을 확인. 새 도면이면 도면 축척(set_drawing_scale)을 먼저 설정할 것(열려 있는 사용자 도면은 그 축척 그대로)."),
         "inputSchema": {"type": "object", "properties": {
             "origin": POINT,
             "persons": {"type": "integer", "minimum": 1, "description": "엘리베이터 인승 (기본 8)"},
@@ -467,7 +490,7 @@ TOOLS = [
                         "(3점 이상이면 연속 치수). orientation: horizontal = 가로 길이를 재며 lineAt 은 치수선의 y 좌표, vertical = 세로 길이를 재며 lineAt 은 치수선의 x 좌표, "
                         "aligned = 두 점과 평행하게 offset(수직 거리, 부호로 쪽 선택), auto = 점 배열로 판단. overallAt 을 주면 처음~끝 점의 전체 치수를 그 좌표의 치수선에 "
                         "한 줄 더 만든다(보통 개별 치수선 바깥쪽). 레이어는 layer > 도면 치수 스타일 > DIM(없으면 생성). "
-                        "치수 문자 크기는 도면 치수 스타일(축척에 비례)을 따르므로 set_drawing_scale 이후에 만들고 screenshot 으로 확인할 것. 호출 1회 = 실행 취소 1단계."),
+                        "치수 문자 크기는 도면 치수 스타일(축척에 비례)을 따른다(새 도면이면 set_drawing_scale 이후에 만든다, 사용자 도면의 축척은 바꾸지 않는다). screenshot 으로 확인할 것. 호출 1회 = 실행 취소 1단계."),
         "inputSchema": {"type": "object", "properties": {
             "points": {"type": "array", "items": POINT, "minItems": 2,
                        "description": "측정 점들 [[x,y],...] (mm). 기본은 벽 중심선 좌표(중심선↔중심선 거리). 예: 방 중심선 사각형의 모서리"},
@@ -789,20 +812,44 @@ TOOLS = [
     {
         "name": "insert_bearing",
         "description": ("기계 Tools '베어링 넣기': 축(create_shaft) 구간 위 점(at, 붙일 턱 쪽 끝 가까이)을 주면 안지름 = 구간 지름인 규격 중 "
-                        "name(생략 = 검사 '맞음' 첫 규격)을 축선에 맞춰 턱에 붙여 그린다. type = deepgroove(기본)|tapered, "
+                        "name(생략 = 검사 '맞음' 첫 규격)을 축선에 맞춰 턱에 붙여 그린다. type = deepgroove(기본)|angular(앵귤러 볼, 내륜 후면이 턱 쪽)|selfaligning(자동조심 볼)|cylindrical(원통 롤러 NU형, name 예: NU205)|spherical(자동조심 롤러, name 예: 22205)|tapered, "
                         "k5 = 축 공차를 k5 로(축 데이터만). 치수·중심선·해칭·전체그리기는 각 베어링 도구 설정을 따름. 응답 candidates = 규격·검사(폭·턱 높이·끼울 쪽)."),
         "inputSchema": {"type": "object", "properties": {
-            "at": POINT, "type": {"type": "string", "enum": ["deepgroove", "tapered"]}, "name": {"type": "string"},
+            "at": POINT, "type": {"type": "string", "enum": ["deepgroove", "angular", "selfaligning", "cylindrical", "spherical", "tapered"]}, "name": {"type": "string"},
             "k5": {"type": "boolean"},
             "distance": {"type": "number", "description": "기준면에서 베어링 옆면까지 거리 (생략 = 턱에 붙임)"},
             "from": {"type": "string", "enum": ["shoulder", "end"], "description": "거리 기준: 고른 턱(기본) | 구간 반대쪽 끝"}},
             "required": ["at"]},
     },
     {
+        "name": "edit_shaft",
+        "description": ("축(create_shaft)을 한 번에 고친다 — 축 치수·구간을 바꾸는 요청은 이 도구 하나로 끝낸다. "
+                        "id = 축 외형·축 선·축 치수 id(선택 요약/get_context 의 id 그대로) 또는 at = 외형 위 점. "
+                        "segment = 고칠 구간 번호(1부터, 생략하면 id 가 가리키는 구간 — 길이 치수 id 면 그 치수가 재는 구간). "
+                        "set = {length, diameter, fit, chamferLeft, chamferRight, keyway(null = 키홈 없앰, 객체 = create_shaft 의 keyway 형식)}, "
+                        "removeSegment = true 면 그 구간 삭제, thread = 끝 나사(create_shaft 형식). "
+                        "다른 구간의 키홈·나사·공차는 그대로 두고 같은 자리에 다시 그리며, 실행 취소 한 단계다. "
+                        "응답 changed(바뀐 내용), segments, totalLength, shaftId(다시 그린 축 외형의 새 id — 이어서 고칠 때 이 id 를 쓴다. 예전 id 는 사라진다)."),
+        "inputSchema": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "at": POINT,
+            "segment": {"type": "integer", "minimum": 1},
+            "set": {"type": "object", "properties": {
+                "length": {"type": "number"}, "diameter": {"type": "number"}, "fit": {"type": "string"},
+                "chamferLeft": {"type": "number"}, "chamferRight": {"type": "number"},
+                "keyway": {"type": ["object", "null"]}}},
+            "removeSegment": {"type": "boolean"},
+            "thread": {"type": "object"}}},
+    },
+    {
         "name": "shaft_info",
-        "description": ("축(create_shaft) 외형 위의 한 점(at)이 속한 구간 정보: 지름·공차(편차)·길이·위치·키홈·모따기·나사. "
-                        "선택 도구로 축을 클릭했을 때와 같은 계산이며 도면에 그 구간 강조와 말풍선을 띄운다."),
-        "inputSchema": {"type": "object", "properties": {"at": POINT}, "required": ["at"]},
+        "description": ("축(create_shaft)의 구간 정보: 지름·공차(편차)·길이·위치·키홈·모따기·나사. "
+                        "id(축 외형·축 선·축 치수 객체 id — get_context 의 selected id 를 그대로) 또는 at(외형 위 점, ±2mm)으로 지정. "
+                        "축은 옮겨졌을 수 있으니 예전에 그린 좌표가 아니라 get_context/get_entities 의 현재 id·좌표를 쓴다. "
+                        "응답: segment, segments(축 전체 구간 표 = create_shaft segments 형식), axisStart(현재 왼쪽 끝면 중심 = create_shaft at), "
+                        "measures/measuresText(치수 id 면 그 치수가 재는 것: segmentLength|diameter|multiSegmentLength), "
+                        "itemIds(이 축이 만든 외형·선·치수 id — 다시 그릴 때 erase_entities 로 지움). 도면에 그 구간 강조와 말풍선을 띄운다."),
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "integer", "description": "축 외형·축 선·축 치수의 객체 id"},
+                                                         "at": POINT}},
     },
     {
         "name": "draw_isometric",
@@ -1046,8 +1093,14 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "redo",
+        "description": "undo 로 되돌린 작업 1단계를 다시 실행한다(Ctrl+Y 와 같음). 응답 redone = 다시 실행한 작업 이름.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "undo",
-        "description": "마지막 작업 1단계를 되돌린다. 잘못 그렸을 때 사용.",
+        "description": ("마지막 작업 1단계를 되돌린다. 방금 내가 그린 것이 잘못됐을 때만 사용. 사용자가 그 사이에 옮기거나 고쳤을 수 있으므로 "
+                        "특정 객체를 지우는 용도로 쓰지 않는다(그때는 erase_entities 에 id)."),
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
@@ -1135,7 +1188,7 @@ TOOLS.append({
         "origin": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[dx, dy] 평행이동 (mm). 기본 [0,0]"}}},
 })
 
-LAYOUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "layouts", "default_32.json")
+LAYOUT_FILE = os.path.join(BASE_DIR, "layouts", "default_32.json")
 
 
 def _find_core_line(entities, match, dx, dy):
@@ -1248,13 +1301,16 @@ CONNECTION = AutoDraftConnection()
 #   이 파일이 있으면 "실험 모드": 어떤 조건에서든 같은 중립 안내문만 쓴다(안내문이 조건을 흐리지 않게).
 #   실험을 끝내려면 파일을 지우고 Claude 앱을 재시작한다.
 # ─────────────────────────────────────────────────────────────────────────────
-PROFILE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tool_profile.txt")
+PROFILE_FILE = os.path.join(BASE_DIR, "tool_profile.txt")
 BASIC_TOOLS = ["ping", "get_layers", "get_entities", "create_line", "create_circle", "new_drawing", "open_drawing", "undo"]
 PROFILES = {"basic": BASIC_TOOLS, "basic_s": BASIC_TOOLS + ["screenshot"], "full": None}
 
 INSTRUCTIONS_NEUTRAL = """AutoDraft(CAD) 조작 도구. 좌표·치수는 mm, X는 동쪽(오른쪽), Y는 북쪽(위쪽)이 +.
+열려 있는 사용자 도면의 축척(set_drawing_scale)은 사용자가 바꾸라고 할 때만 바꾼다.
 사용할 수 있는 도구는 지금 목록에 있는 것뿐이다(목록에 없는 도구는 호출할 수 없다). 각 도구의 설명과 응답(paramsUsed, warnings 등)을 따른다.
-결과를 확인할 수 있는 도구(get_entities, screenshot)가 있으면 활용하고, 잘못되면 undo 로 되돌린다."""
+결과를 확인할 수 있는 도구(get_entities, screenshot)가 있으면 활용하고, 잘못되면 undo 로 되돌린다.
+사용자가 '이거·선택한 것·여기'처럼 가리키면 get_context(있으면)로 선택 객체와 클릭 위치를 확인한다.
+사용자가 도면을 옮겼을 수 있으니 예전 좌표를 재사용하지 말고 현재 id·좌표를 다시 읽는다. 특정 객체는 undo 가 아니라 erase_entities 로 지운다."""
 
 
 def current_profile():

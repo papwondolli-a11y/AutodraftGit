@@ -26,6 +26,9 @@ signals:
     void model3DCheckRequested(); // 메뉴 "3D Layer" > 3D 모델 검사
     void model3DViewRequested();  // 메뉴 "3D 건축용" > 3D 보기
     void mechModel3DViewRequested(); // 메뉴 "3D 기계용" > 부품 3D 보기
+    void claudeConnectRequested();   // 메뉴 "AI" > Claude 연결 마법사
+    void claudeTileRequested();      // 메뉴 "AI" > Claude와 나란히 보기
+    void claudeChatRequested();      // 메뉴 "AI" > Claude 채팅 창 (Claude Code)
 
     void newFileRequested();
     void openFileRequested();

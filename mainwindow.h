@@ -92,6 +92,7 @@ private:
 
   AppContext *m_appContext = nullptr;   // AppContext 소유
   class AiBridgeServer *m_aiBridge = nullptr; // AI(MCP) local bridge server
+  class ClaudeChatDock *m_claudeChatDock = nullptr; // AI > Claude 채팅 창 (처음 열 때 생성)
   CommandDock *m_commandDock = nullptr; // CommandDock 소유
   CustomMenuBar *myMenuBar;
   LineTypeDock *m_lineTypeDock = nullptr;
@@ -138,6 +139,9 @@ private slots:
   void onModel3DCheck();  // [3D Layer] 메뉴 → 3D 모델 추출 결과 요약
   void onModel3DView();   // [3D 건축용] 메뉴 → 3D 보기 창
   void onMechModel3DView(); // [3D 기계용] 메뉴 → 부품 3D 보기 창
+  void onClaudeConnectWizard(); // [AI] 메뉴 → Claude 연결 마법사
+  void onClaudeTile();          // [AI] 메뉴 → Claude와 나란히 보기
+  void onClaudeChat();          // [AI] 메뉴 → Claude 채팅 도크 (Claude Code)
 
   // [신규] CustomTitleBar의 시그널을 받을 슬롯들 (람다 대체용)
   void onActionSave();

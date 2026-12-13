@@ -139,3 +139,32 @@ void WindowGeometryController::toggleMaximizeRestore() {
     // 재조회를 거치지 않고 여기서 바로, 우리가 확정한 상태로 갱신한다.
     emit maximizedStateChanged(m_isMaximized);
 }
+
+void WindowGeometryController::placeNormalPhysical(const QRect &physicalRect) {
+    if (!m_targetWindow) return;
+    if (m_targetWindow->isMaximized() || m_targetWindow->isFullScreen())
+        m_targetWindow->showNormal();
+
+    QScreen *screen = m_targetWindow->screen();
+    const qreal dpr = screen ? screen->devicePixelRatio() : 1.0;
+    m_normalGeometry = QRect(qRound(physicalRect.x() / dpr), qRound(physicalRect.y() / dpr),
+                             qRound(physicalRect.width() / dpr),
+                             qRound(physicalRect.height() / dpr));
+
+    QPointer<QWidget> win(m_targetWindow);
+    const QRect r = physicalRect;
+    // toggleMaximizeRestore() 와 같은 이유로 한 틱 뒤에 Win32 로 직접 배치한다.
+    QTimer::singleShot(0, this, [win, r]() {
+        if (!win) return;
+        HWND hwnd = reinterpret_cast<HWND>(win->winId());
+        if (!hwnd) return;
+        if (::IsZoomed(hwnd))
+            ::ShowWindow(hwnd, SW_RESTORE);
+        ::SetWindowPos(hwnd, nullptr, r.x(), r.y(), r.width(), r.height(),
+                       SWP_NOZORDER | SWP_FRAMECHANGED);
+        win->setWindowState(win->windowState() & ~Qt::WindowMaximized);
+    });
+
+    m_isMaximized = false;
+    emit maximizedStateChanged(false);
+}

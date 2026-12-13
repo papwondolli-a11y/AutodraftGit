@@ -81,6 +81,15 @@ bool InputManager::handleKeyPress(QObject *watched, QKeyEvent *keyEvent) {
         watched->parent()->property("noRedirect").toBool()) {
       return false;
     }
+    // 키 이벤트가 창(QWidgetWindow) 단계에서 먼저 잡히는 경우, watched 는 입력
+    // 컨트롤이 아니다. 실제 포커스 위젯이 noRedirect 로 표시된 입력창이면
+    // (예: AI > Claude 채팅 창의 입력칸) 스페이스·방향키·Enter 를 가로채지 않는다.
+    if (QWidget *fw = QApplication::focusWidget()) {
+      if (fw->property("noRedirect").toBool() ||
+          (fw->parentWidget() && fw->parentWidget()->property("noRedirect").toBool())) {
+        return false;
+      }
+    }
   }
 
   // 0. ESC 키 전역 처리 (선택 해제 및 커맨드라인 초기화)

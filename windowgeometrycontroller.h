@@ -16,6 +16,10 @@ public:
     // ratio(예: 2.0/3.0)만큼을 복원 크기로 계산해 적용한다.
     void setCustomNormalSizeByScreenRatio(double ratio);
 
+    // [신규] 창을 "일반" 상태로 두고 화면 픽셀(물리 좌표) 사각형에 배치한다.
+    // AI > Claude와 나란히 보기 에서 쓴다. 최대화 상태 기억(m_isMaximized)도 함께 맞춘다.
+    void placeNormalPhysical(const QRect &physicalRect);
+
 public slots:
     void toggleMaximizeRestore();
 

@@ -1,4 +1,5 @@
 #include "deepgroovebearingdata.h"
+#include "mechpartsjsonloader.h"
 
 #include <QtGlobal>
 
@@ -8,6 +9,8 @@ struct Row {
     double d, D, B, r;
 };
 
+// 하드코딩 기본값(fallback): Data/mechparts/bearing/deepgroovebearing.json 이 없거나 손상됐을 때만 쓰인다.
+// 규격 추가/수정은 JSON 파일에서 한다.
 // 호칭 / d / D / B / r(min)
 const Row kRows[] = {
     {"693", 3, 8, 3, 0.15},     {"694", 4, 11, 4, 0.15},    {"695", 5, 13, 4, 0.2},
@@ -97,7 +100,8 @@ const Row kRows[] = {
 
 const QList<DeepGrooveBearingSpec> &DeepGrooveBearingTable::all() {
     static QList<DeepGrooveBearingSpec> list;
-    if (list.isEmpty()) {
+    if (list.isEmpty()) list = loadDeepGrooveBearingsFromJson();
+    if (list.isEmpty()) {   // JSON 로드 실패 → 내장 기본값
         const int n = int(sizeof(kRows) / sizeof(kRows[0]));
         for (int i = 0; i < n; ++i) {
             DeepGrooveBearingSpec s;

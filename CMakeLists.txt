@@ -90,6 +90,9 @@ set(SOURCES
     linetypeselectdialog.cpp
     custommenubar.cpp
     helpdialog.cpp
+    claudeconnectdialog.cpp
+    claudechatdock.cpp
+    claudewindowtiler.cpp
     customstatusbar.cpp
     customtabwidget.cpp
     doctabwidget.cpp
@@ -237,6 +240,18 @@ set(SOURCES
     deepgroovebearingdata.cpp
     deepgroovebearingdialog.cpp
     deepgroovebearingtool.cpp
+    angularcontactbearingdata.cpp
+    angularcontactbearingdialog.cpp
+    angularcontactbearingtool.cpp
+    selfaligningbearingdata.cpp
+    selfaligningbearingdialog.cpp
+    selfaligningbearingtool.cpp
+    cylindricalrollerbearingdata.cpp
+    cylindricalrollerbearingdialog.cpp
+    cylindricalrollerbearingtool.cpp
+    sphericalrollerbearingdata.cpp
+    sphericalrollerbearingdialog.cpp
+    sphericalrollerbearingtool.cpp
     taperedrollerbearingdata.cpp
     taperedrollerbearingdialog.cpp
     taperedrollerbearingtool.cpp
@@ -324,6 +339,12 @@ set(SOURCES
     hbbolttool.cpp
     hbboltsetupdialog.cpp
     boltpickerdialog.cpp
+    nuttool.cpp
+    nutsetupdialog.cpp
+    washertool.cpp
+    washersetupdialog.cpp
+    keytool.cpp
+    keysetupdialog.cpp
     bearingpickerdialog.cpp
     bearinglayer.cpp
     polygontool.cpp
@@ -426,6 +447,9 @@ set(HEADERS
     createlayerdialog.h
     custommenubar.h
     helpdialog.h
+    claudeconnectdialog.h
+    claudechatdock.h
+    claudewindowtiler.h
     customstatusbar.h
     customtabwidget.h
     doctabwidget.h
@@ -584,6 +608,18 @@ set(HEADERS
     deepgroovebearingdata.h
     deepgroovebearingdialog.h
     deepgroovebearingtool.h
+    angularcontactbearingdata.h
+    angularcontactbearingdialog.h
+    angularcontactbearingtool.h
+    selfaligningbearingdata.h
+    selfaligningbearingdialog.h
+    selfaligningbearingtool.h
+    cylindricalrollerbearingdata.h
+    cylindricalrollerbearingdialog.h
+    cylindricalrollerbearingtool.h
+    sphericalrollerbearingdata.h
+    sphericalrollerbearingdialog.h
+    sphericalrollerbearingtool.h
     taperedrollerbearingdata.h
     taperedrollerbearingdialog.h
     taperedrollerbearingtool.h
@@ -674,6 +710,12 @@ set(HEADERS
     hbbolttool.h
     hbboltsetupdialog.h
     boltpickerdialog.h
+    nuttool.h
+    nutsetupdialog.h
+    washertool.h
+    washersetupdialog.h
+    keytool.h
+    keysetupdialog.h
     bearingpickerdialog.h
     bearinglayer.h
     polygontool.h

@@ -52,6 +52,8 @@
 #include "myhole.h"
 #include "mechpartstandards.h"
 #include "drawsubwindow.h"
+#include "mygraphicsview.h"
+#include "abstracttool.h"
 #include "filecommands.h"
 #include "filemanager.h"
 #include "lineardimensionitem.h"
@@ -195,7 +197,10 @@ AiBridgeServer::AiBridgeServer(IAppContext *ctx, QObject *parent)
           &AiBridgeServer::onNewConnection);
 }
 
-bool AiBridgeServer::start(const QString &serverName) {
+bool AiBridgeServer::start(const QString &requestedName) {
+  // AUTODRAFT_PIPE 환경 변수로 연결 이름을 바꿀 수 있다 (개발 빌드를 사용 중인 AutoDraft 와 따로 시험할 때)
+  const QString envName = qEnvironmentVariable("AUTODRAFT_PIPE").trimmed();
+  const QString serverName = envName.isEmpty() ? requestedName : envName;
   m_serverName = serverName;
   // 이전 실행이 비정상 종료되어 남은 소켓 정리
   QLocalServer::removeServer(serverName);
@@ -295,6 +300,8 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolGetLayers();
   if (tool == QLatin1String("get_entities"))
     return toolGetEntities(args);
+  if (tool == QLatin1String("get_context"))
+    return toolGetContext(args);
   if (tool == QLatin1String("create_line"))
     return toolCreateLine(args);
   if (tool == QLatin1String("create_circle"))
@@ -383,6 +390,8 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolNewDrawing();
   if (tool == QLatin1String("undo"))
     return toolUndo();
+  if (tool == QLatin1String("redo"))
+    return toolRedo();
   if (tool == QLatin1String("set_layer_height"))
     return toolSetLayerHeight(args);
   if (tool == QLatin1String("get_model_3d"))
@@ -391,6 +400,8 @@ QJsonObject AiBridgeServer::dispatchTool(const QJsonObject &req) {
     return toolView3D(args);
   if (tool == QLatin1String("export_3d_obj"))
     return toolExport3DObj(args);
+  if (tool == QLatin1String("edit_shaft"))
+    return toolEditShaft(args);
   if (tool == QLatin1String("create_shaft"))
     return toolCreateShaft(args);
   if (tool == QLatin1String("create_bearing"))
@@ -552,6 +563,130 @@ QJsonObject AiBridgeServer::toolGetEntities(const QJsonObject &args) {
                                  "호출하거나 layer/type 으로 좁히세요.")
                       .arg(offset + entities.size()));
   return result;
+}
+
+// 사용자가 지금 보고·고른 것: 선택된 객체(get_entities 와 같은 형식), 도면 화면 위의
+// 마지막 커서 위치와 마지막 왼쪽 클릭 위치(도면 좌표 mm), 도면 이름, 현재 레이어, 실행 중 도구.
+// "이거/선택한 것/여기" 같은 요청을 처리할 때 Claude 가 먼저 부른다. 읽기 전용.
+QJsonObject AiBridgeServer::toolGetContext(const QJsonObject &args) {
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  MyGraphicsScene *scene = m_ctx ? m_ctx->activeScene() : nullptr;
+  result.insert(QStringLiteral("hasActiveDrawing"), scene != nullptr);
+  if (m_ctx && m_ctx->layerManager() && m_ctx->layerManager()->getCurrentLayer())
+    result.insert(QStringLiteral("currentLayer"),
+                  m_ctx->layerManager()->getCurrentLayer()->name());
+  if (!scene)
+    return result;
+
+  auto pt = [](const QPointF &p) {
+    return QJsonArray{qRound(p.x() * 10.0) / 10.0, qRound(p.y() * 10.0) / 10.0};
+  };
+
+  if (DrawSubWindow *dw = m_ctx->activeDrawWindow()) {
+    result.insert(QStringLiteral("drawing"), dw->windowTitle());
+    if (AbstractTool *t = dw->tool())
+      result.insert(QStringLiteral("activeTool"), QString::fromLatin1(t->metaObject()->className()));
+  }
+  if (MyGraphicsView *view = m_ctx->activeView()) {
+    if (view->hasLastCursor())
+      result.insert(QStringLiteral("cursor"), pt(view->lastCursorScenePos()));
+    if (view->hasLastClick())
+      result.insert(QStringLiteral("lastClick"), pt(view->lastClickScenePos()));
+    // 지금 화면에 보이는 도면 범위 [x, y, w, h]
+    const QRectF vis = view->mapToScene(view->viewport()->rect()).boundingRect();
+    result.insert(QStringLiteral("visibleArea"),
+                  QJsonArray{qRound(vis.x()), qRound(vis.y()), qRound(vis.width()),
+                             qRound(vis.height())});
+  }
+
+  int limit = args.value(QStringLiteral("limit")).toInt(100);
+  limit = qBound(1, limit, kMaxEntityLimit);
+  QJsonArray selected;
+  int total = 0;
+  int shaftRefs = 0;
+  const QList<QGraphicsItem *> items = scene->selectedItems();
+  for (QGraphicsItem *item : items) {
+    if (dynamic_cast<BlockItem *>(item->parentItem()) != nullptr)
+      continue;
+    if (!dynamic_cast<CadItem *>(item))
+      continue;
+    if (selected.size() < limit) {
+      QJsonObject o = describeItem(item);
+      // 축(create_shaft)의 외형·치수·선이면 어느 축의 무슨 구간인지 (축을 고칠 때 shaft_info 를 따로 부를 필요 없음)
+      if (shaftRefs < 20) {
+        const QJsonObject sr = shaftRefForItem(scene, item);
+        if (!sr.isEmpty()) {
+          o.insert(QStringLiteral("shaft"), sr);
+          ++shaftRefs;
+        }
+      }
+      selected.append(o);
+    }
+    ++total;
+  }
+  result.insert(QStringLiteral("selectedCount"), total);
+  result.insert(QStringLiteral("selected"), selected);
+  if (total > selected.size())
+    result.insert(QStringLiteral("note"),
+                  QStringLiteral("선택이 더 있습니다. limit 을 올려 다시 호출하세요."));
+  return result;
+}
+
+QString AiBridgeServer::selectionSummary() {
+  MyGraphicsScene *scene = m_ctx ? m_ctx->activeScene() : nullptr;
+  if (!scene)
+    return QString();
+  QStringList parts;
+  QStringList sel;
+  int total = 0;
+  for (QGraphicsItem *item : scene->selectedItems()) {
+    if (dynamic_cast<BlockItem *>(item->parentItem()) != nullptr)
+      continue;
+    CadItem *cad = dynamic_cast<CadItem *>(item);
+    if (!cad)
+      continue;
+    ++total;
+    if (sel.size() >= 12)
+      continue;
+    const QMap<QString, QVariant> pr = cad->getProperties();
+    QString s = QStringLiteral("id %1 %2").arg(idForItem(item)).arg(pr.value(QStringLiteral("Type")).toString());
+    const QString content = pr.value(QStringLiteral("Content")).toString();
+    if (!content.isEmpty())
+      s += QStringLiteral(" \"%1\"").arg(content.left(30));
+    s += QStringLiteral(" [%1]").arg(cad->layerName());
+    const QJsonObject sr = shaftRefForItem(scene, item);
+    if (!sr.isEmpty()) {
+      s += QStringLiteral(" → %1 구간 %2/%3").arg(sr.value(QStringLiteral("part")).toString())
+               .arg(sr.value(QStringLiteral("segment")).toInt())
+               .arg(sr.value(QStringLiteral("segments")).toArray().size());
+      const QJsonObject sg = sr.value(QStringLiteral("segments")).toArray()
+                                 .at(sr.value(QStringLiteral("segment")).toInt() - 1).toObject();
+      s += QStringLiteral(" (Ø%1 %2 길이 %3)").arg(sg.value(QStringLiteral("diameter")).toDouble())
+               .arg(sg.value(QStringLiteral("fit")).toString())
+               .arg(sg.value(QStringLiteral("length")).toDouble());
+      if (sr.contains(QStringLiteral("measuresText")))
+        s += QStringLiteral(" 치수=%1").arg(sr.value(QStringLiteral("measuresText")).toString());
+      s += QStringLiteral(" shaftId %1").arg(sr.value(QStringLiteral("shaftOutlineId")).toInt());
+    }
+    sel << s;
+  }
+  if (total == 0)
+    parts << QStringLiteral("선택: 없음");
+  else
+    parts << QStringLiteral("선택 %1개: %2%3").arg(total).arg(sel.join(QStringLiteral("; ")))
+                 .arg(total > sel.size() ? QStringLiteral(" …") : QString());
+  auto fmt = [](const QPointF &p) { return QStringLiteral("(%1, %2)").arg(qRound(p.x())).arg(qRound(p.y())); };
+  if (MyGraphicsView *v = m_ctx->activeView()) {
+    if (v->hasLastClick())
+      parts << QStringLiteral("마지막 클릭 %1").arg(fmt(v->lastClickScenePos()));
+    if (v->hasLastCursor())
+      parts << QStringLiteral("커서 %1").arg(fmt(v->lastCursorScenePos()));
+    const QRectF vis = v->mapToScene(v->viewport()->rect()).boundingRect();
+    parts << QStringLiteral("화면 중앙 %1").arg(fmt(vis.center()));
+  }
+  parts << QStringLiteral("축척 1:%1").arg(scene->drawingScale());
+  return parts.join(QStringLiteral(" · "));
 }
 
 QJsonObject AiBridgeServer::toolCreateLine(const QJsonObject &args) {
@@ -5328,9 +5463,25 @@ QJsonObject AiBridgeServer::toolUndo() {
     return fail(QStringLiteral("실행 취소 스택을 사용할 수 없습니다."));
   if (!m_ctx->undoStack()->canUndo())
     return fail(QStringLiteral("되돌릴 작업이 없습니다."));
+  const QString text = m_ctx->undoStack()->undoText();
   m_ctx->undoStack()->undo();
   QJsonObject result;
   result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("undone"), text);
+  return result;
+}
+
+// 다시 실행 (Ctrl+Y 와 같음)
+QJsonObject AiBridgeServer::toolRedo() {
+  if (!m_ctx || !m_ctx->undoStack())
+    return fail(QStringLiteral("실행 취소 스택을 사용할 수 없습니다."));
+  if (!m_ctx->undoStack()->canRedo())
+    return fail(QStringLiteral("다시 실행할 작업이 없습니다."));
+  const QString text = m_ctx->undoStack()->redoText();
+  m_ctx->undoStack()->redo();
+  QJsonObject result;
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("redone"), text);
   return result;
 }
 
@@ -6165,7 +6316,7 @@ QJsonObject AiBridgeServer::toolCreateRevolve(const QJsonObject &args) {
 // ─────────────────────────────────────────────────────────────────────────────
 // [3D 기계용] 투상도: part = 부품 이름(예 "하우징-1"), kind = left|right|top, at = 놓을 점
 // ─────────────────────────────────────────────────────────────────────────────
-// 베어링 넣기: at = 축 구간 위 점(붙일 턱 쪽 끝 가까이), type = deepgroove|tapered, name(생략 = 첫 "맞음"), k5, dims
+// 베어링 넣기: at = 축 구간 위 점(붙일 턱 쪽 끝 가까이), type = deepgroove|angular|selfaligning|cylindrical|spherical|tapered, name(생략 = 첫 "맞음"), k5, dims
 QJsonObject AiBridgeServer::toolInsertBearing(const QJsonObject &args) {
   QJsonObject err;
   MyGraphicsScene *scene = requireScene(err);
@@ -6177,8 +6328,19 @@ QJsonObject AiBridgeServer::toolInsertBearing(const QJsonObject &args) {
   BearingInsertPlan pl;
   if (!BearingInsertTool::planAt(scene, at, 2.0, pl))
     return fail(QStringLiteral("그 점 근처에 축 외형이 없습니다."));
-  const bool tapered = args.value(QStringLiteral("type")).toString() == QLatin1String("tapered");
-  const QList<BearingFitCheck> cands = BearingInsertTool::candidates(pl, tapered);
+  const QString type = args.value(QStringLiteral("type")).toString();
+  InsertBearingKind kind = InsertBearingKind::DeepGroove;
+  if (type == QLatin1String("tapered"))
+    kind = InsertBearingKind::TaperedRoller;
+  else if (type == QLatin1String("angular"))
+    kind = InsertBearingKind::AngularContact;
+  else if (type == QLatin1String("selfaligning"))
+    kind = InsertBearingKind::SelfAligning;
+  else if (type == QLatin1String("cylindrical"))
+    kind = InsertBearingKind::CylindricalRoller;
+  else if (type == QLatin1String("spherical"))
+    kind = InsertBearingKind::SphericalRoller;
+  const QList<BearingFitCheck> cands = BearingInsertTool::candidates(pl, kind);
   QJsonArray list;
   QString name = args.value(QStringLiteral("name")).toString();
   for (int i = 0; i < cands.size(); ++i) {
@@ -6193,10 +6355,10 @@ QJsonObject AiBridgeServer::toolInsertBearing(const QJsonObject &args) {
     return fail(QStringLiteral("안지름이 맞는 규격이 없습니다."));
   double centerX = qQNaN();
   if (args.contains(QStringLiteral("distance")))
-    centerX = BearingInsertTool::centerFor(pl, BearingInsertTool::widthOf(tapered, name),
+    centerX = BearingInsertTool::centerFor(pl, BearingInsertTool::widthOf(kind, name),
                                            args.value(QStringLiteral("from")).toString() != QLatin1String("end"),
                                            args.value(QStringLiteral("distance")).toDouble());
-  const QString placed = BearingInsertTool::insert(m_ctx, scene, pl, tapered, name,
+  const QString placed = BearingInsertTool::insert(m_ctx, scene, pl, kind, name,
                                                    args.value(QStringLiteral("k5")).toBool(false), centerX);
   QJsonObject result;
   result.insert(QStringLiteral("ok"), !placed.isEmpty());
@@ -6214,15 +6376,30 @@ QJsonObject AiBridgeServer::toolShaftInfo(const QJsonObject &args) {
   MyGraphicsScene *scene = requireScene(err);
   if (!scene)
     return err;
-  QPointF at;
-  if (!readPoint(args.value(QStringLiteral("at")), at))
-    return fail(QStringLiteral("at = 축 위의 점 [x, y] 가 필요합니다."));
-  const QList<QGraphicsItem *> near = scene->items(QRectF(at.x() - 2.0, at.y() - 2.0, 4.0, 4.0));
   ShaftPickInfo info;
-  for (int i = 0; i < near.size() && !info.ok; ++i)
-    ShaftPick::pick(scene, near.at(i), at, info);
-  if (!info.ok)
-    return fail(QStringLiteral("그 점 근처에 축 외형이 없습니다."));
+  QJsonObject ref;
+  if (args.contains(QStringLiteral("id"))) {
+    // 객체 id: 축 외형·축 선·축 치수 어느 것이든 → 그 축과 구간 (좌표가 몇 mm 어긋나도 됨)
+    QGraphicsItem *item = itemById(scene, args.value(QStringLiteral("id")).toInt());
+    if (!item)
+      return fail(QStringLiteral("id %1 객체가 없습니다. get_context / get_entities 로 id 를 확인하세요.")
+                      .arg(args.value(QStringLiteral("id")).toInt()));
+    ref = shaftRefForItem(scene, item, &info);
+    if (!info.ok)
+      return fail(QStringLiteral("id %1 객체 근처에 축(create_shaft)이 없습니다.").arg(args.value(QStringLiteral("id")).toInt()));
+  } else {
+    QPointF at;
+    if (!readPoint(args.value(QStringLiteral("at")), at))
+      return fail(QStringLiteral("at = 축 위의 점 [x, y] 또는 id = 축·축 치수 객체 id 가 필요합니다."));
+    const QList<QGraphicsItem *> near = scene->items(QRectF(at.x() - 2.0, at.y() - 2.0, 4.0, 4.0));
+    for (int i = 0; i < near.size() && !info.ok; ++i)
+      ShaftPick::pick(scene, near.at(i), at, info);
+    if (!info.ok)
+      return fail(QStringLiteral("그 점 근처에 축 외형이 없습니다. 축은 옮겨졌을 수 있으니 예전 좌표를 쓰지 말고 "
+                                 "get_context 의 selected id 나 get_entities 로 현재 위치를 확인하세요 "
+                                 "(shaft_info 는 id 로도 부를 수 있습니다)."));
+    ref = shaftRefForItem(scene, nullptr, &info);
+  }
   ShaftPick::setLast(info);
   ShaftPick::showOverlay(scene, info);
   QJsonObject result;
@@ -6232,7 +6409,369 @@ QJsonObject AiBridgeServer::toolShaftInfo(const QJsonObject &args) {
   result.insert(QStringLiteral("headline"), info.headline);
   result.insert(QStringLiteral("details"), QJsonArray::fromStringList(info.details));
   result.insert(QStringLiteral("line"), info.commandLine);
+  for (auto it = ref.constBegin(); it != ref.constEnd(); ++it)
+    if (!result.contains(it.key()))
+      result.insert(it.key(), it.value());
+  // 이 축이 만든 객체(외형·선·중심선·치수) id — 축을 다시 그릴 때 erase_entities 로 지운다(undo 대신)
+  QJsonArray ids;
+  for (QGraphicsItem *it : shaftItems(scene, info.uuid, info.params.bodyLayer))
+    ids.append(idForItem(it));
+  if (!ids.isEmpty())
+    result.insert(QStringLiteral("itemIds"), ids);
   return result;
+}
+
+// 축(uuid)이 만든 객체: 외형 + 외형 둘레(치수 간격 포함)의 축 레이어 선·중심선·치수·해칭
+QList<QGraphicsItem *> AiBridgeServer::shaftItems(MyGraphicsScene *scene, const QString &uuid,
+                                                  const QString &bodyLayer) {
+  QList<QGraphicsItem *> out;
+  QGraphicsItem *outline = nullptr;
+  for (QGraphicsItem *it : scene->items())
+    if (it->data(MECH_DATA_PART_ID).toString() == uuid) {
+      outline = it;
+      break;
+    }
+  if (!outline)
+    return out;
+  const QRectF ob = outline->sceneBoundingRect();
+  const double margin = qMax(60.0, ob.height() * 2.0);
+  const QRectF zone = ob.adjusted(-margin, -margin, margin, margin);
+  for (QGraphicsItem *it : scene->items(zone, Qt::ContainsItemBoundingRect)) {
+    if (dynamic_cast<BlockItem *>(it->parentItem()) != nullptr)
+      continue;
+    CadItem *cad = dynamic_cast<CadItem *>(it);
+    if (!cad)
+      continue;
+    const QString ty = cad->getProperties().value(QStringLiteral("Type")).toString();
+    const QString ly = cad->layerName();
+    if (it == outline || ty == QLatin1String("Dimension") || ly.startsWith(QLatin1String("SHAFT")) ||
+        ly == QStringLiteral("중심선") || (!bodyLayer.isEmpty() && ly == bodyLayer) ||
+        ty == QLatin1String("Hatch"))
+      out << it;
+  }
+  return out;
+}
+
+// 축 한 번에 고치기: id(축 외형·선·치수) 또는 at 으로 축을 찾고, segment(1부터, 생략 = 그 id 가 가리키는 구간)에
+// set{length, diameter, fit, chamferLeft, chamferRight, keyway(null = 없앰 | 객체)} 적용,
+// removeSegment = 그 구간 삭제, thread = 끝 나사(create_shaft 형식). 기존 키홈·나사는 그대로 두고
+// 같은 자리에 다시 그린다 — 지우기+그리기가 실행 취소 한 단계.
+QJsonObject AiBridgeServer::toolEditShaft(const QJsonObject &args) {
+  QJsonObject err;
+  MyGraphicsScene *scene = requireScene(err);
+  if (!scene)
+    return err;
+  ShaftPickInfo info;
+  if (args.contains(QStringLiteral("id"))) {
+    QGraphicsItem *item = itemById(scene, args.value(QStringLiteral("id")).toInt());
+    if (!item)
+      return fail(QStringLiteral("id %1 객체가 없습니다.").arg(args.value(QStringLiteral("id")).toInt()));
+    shaftRefForItem(scene, item, &info);
+  } else {
+    QPointF at;
+    if (!readPoint(args.value(QStringLiteral("at")), at))
+      return fail(QStringLiteral("id(축 외형·선·치수 id) 또는 at(외형 위 점)이 필요합니다."));
+    for (QGraphicsItem *it : scene->items(QRectF(at.x() - 2.0, at.y() - 2.0, 4.0, 4.0)))
+      if (ShaftPick::pick(scene, it, at, info))
+        break;
+  }
+  if (!info.ok)
+    return fail(QStringLiteral("축(create_shaft)을 찾지 못했습니다."));
+  QPointF a0;
+  double ang = 0.0;
+  QString nm;
+  if (!ProjectionView::partFrame(scene, info.uuid, a0, ang, nm))
+    return fail(QStringLiteral("축 위치를 읽지 못했습니다."));
+  if (std::abs(ang) > 1e-6)
+    return fail(QStringLiteral("기울어진 축(%1°)은 고칠 수 없습니다. 수평 축만 됩니다.").arg(ang));
+
+  ShaftParams p = info.params;
+  const int n = p.segments.size();
+  const int seg = args.value(QStringLiteral("segment")).toInt(info.seg + 1) - 1;
+  if (seg < 0 || seg >= n)
+    return fail(QStringLiteral("segment 는 1~%1 입니다.").arg(n));
+  QStringList changed;
+  if (args.value(QStringLiteral("removeSegment")).toBool(false)) {
+    if (n <= 1)
+      return fail(QStringLiteral("구간이 하나뿐인 축은 구간을 지울 수 없습니다."));
+    p.segments.removeAt(seg);
+    changed << QStringLiteral("구간 %1 삭제").arg(seg + 1);
+  } else if (args.contains(QStringLiteral("set"))) {
+    const QJsonObject set = args.value(QStringLiteral("set")).toObject();
+    ShaftSegment &sg = p.segments[seg];
+    if (set.contains(QStringLiteral("length"))) {
+      changed << QStringLiteral("길이 %1→%2").arg(sg.length).arg(set.value(QStringLiteral("length")).toDouble());
+      sg.length = set.value(QStringLiteral("length")).toDouble();
+    }
+    if (set.contains(QStringLiteral("diameter"))) {
+      changed << QStringLiteral("지름 %1→%2").arg(sg.diameter).arg(set.value(QStringLiteral("diameter")).toDouble());
+      sg.diameter = set.value(QStringLiteral("diameter")).toDouble();
+    }
+    if (set.contains(QStringLiteral("fit"))) {
+      sg.fit = set.value(QStringLiteral("fit")).toString();
+      changed << QStringLiteral("공차 %1").arg(sg.fit.isEmpty() ? QStringLiteral("없음") : sg.fit);
+    }
+    if (set.contains(QStringLiteral("chamferLeft"))) {
+      sg.chamferLeft = set.value(QStringLiteral("chamferLeft")).toDouble();
+      changed << QStringLiteral("왼쪽 모따기 C%1").arg(sg.chamferLeft);
+    }
+    if (set.contains(QStringLiteral("chamferRight"))) {
+      sg.chamferRight = set.value(QStringLiteral("chamferRight")).toDouble();
+      changed << QStringLiteral("오른쪽 모따기 C%1").arg(sg.chamferRight);
+    }
+    if (set.contains(QStringLiteral("keyway"))) {
+      const QJsonValue kv = set.value(QStringLiteral("keyway"));
+      if (kv.isObject()) {
+        QString kwErr;
+        ShaftKeyway kw;
+        if (!readShaftKeyway(kv.toObject(), seg, n, sg.diameter, kw, kwErr))
+          return fail(QStringLiteral("구간 %1: %2").arg(seg + 1).arg(kwErr));
+        sg.keyway = kw;
+        changed << QStringLiteral("키홈 설정");
+      } else {
+        sg.keyway.enabled = false;
+        changed << QStringLiteral("키홈 없앰");
+      }
+    }
+  }
+  if (args.contains(QStringLiteral("thread"))) {
+    QString thErr;
+    if (!readShaftThread(args.value(QStringLiteral("thread")), p, thErr))
+      return fail(thErr);
+    changed << QStringLiteral("나사 설정");
+  }
+  if (changed.isEmpty())
+    return fail(QStringLiteral("바꿀 내용이 없습니다. set{length|diameter|fit|chamferLeft|chamferRight|keyway}, "
+                               "removeSegment, thread 중 하나를 주세요."));
+  const QStringList problems = ShaftBuilder::validate(p);
+  if (!problems.isEmpty())
+    return fail(QStringLiteral("축 입력 오류: %1").arg(problems.join(QStringLiteral(" / "))));
+
+  const QList<QGraphicsItem *> gone = shaftItems(scene, info.uuid, info.params.bodyLayer);
+  ShaftPick::clearOverlay(scene);
+  ShaftPick::clearLast();
+  QUndoStack *undo = m_ctx->undoStack();
+  if (undo)
+    undo->beginMacro(QStringLiteral("AI: 축 고치기"));
+  const QSet<QString> touched = ProjectionView::viewIdsOf(gone);
+  for (QGraphicsItem *it : gone) {
+    if (undo)
+      undo->push(new RemoveEntityCommand(scene, it));
+  }
+  ProjectionView::syncAfterErase(m_ctx, scene, touched);
+  const QSet<QGraphicsItem *> before = snapshotItems(scene);
+  {
+    SnapSuspender guard(m_ctx->snapManager());
+    ShaftTool *tool = new ShaftTool();
+    ShaftTool::setHeadlessParams(p);
+    m_ctx->startTool(tool);
+    ShaftTool::clearHeadless();
+    tool->mousePress(a0, Qt::LeftButton);
+    m_ctx->finishCurrentTool();
+  }
+  if (undo)
+    undo->endMacro();
+  QJsonObject result = newItemsResult(scene, before, QStringLiteral("축을 다시 그리지 못했습니다."));
+  result.remove(QStringLiteral("entities"));
+  // 다시 그린 축 외형 id (이어서 고칠 때 이 id 를 쓴다)
+  for (QGraphicsItem *it : scene->items())
+    if (!before.contains(it) && !it->data(MECH_DATA_PART_ID).toString().isEmpty()) {
+      result.insert(QStringLiteral("shaftId"), idForItem(it));
+      break;
+    }
+  result.insert(QStringLiteral("changed"), QJsonArray::fromStringList(changed));
+  result.insert(QStringLiteral("erased"), int(gone.size()));
+  QJsonArray segs;
+  for (const ShaftSegment &sg : p.segments) {
+    QJsonObject so;
+    so.insert(QStringLiteral("diameter"), sg.diameter);
+    so.insert(QStringLiteral("length"), sg.length);
+    if (!sg.fit.isEmpty())
+      so.insert(QStringLiteral("fit"), sg.fit);
+    if (sg.keyway.enabled)
+      so.insert(QStringLiteral("keyway"), true);
+    segs.append(so);
+  }
+  result.insert(QStringLiteral("segments"), segs);
+  result.insert(QStringLiteral("totalLength"), p.totalLength());
+  result.insert(QStringLiteral("axisStart"), QJsonArray{a0.x(), a0.y()});
+  return result;
+}
+
+namespace {
+// 점 p 를 축(원점 a0, 각 angDeg) 축선 위 거리로
+double shaftAxisX(const QPointF &a0, double angDeg, const QPointF &p) {
+  const double a = qDegreesToRadians(angDeg);
+  return (p.x() - a0.x()) * std::cos(a) + (p.y() - a0.y()) * std::sin(a);
+}
+} // namespace
+
+// 축 외형이면 그대로, 아니면(축이 만든 치수·선) 가장 가까운 축 외형을 찾는다.
+// 치수면 Start/End 를 축선에 투영해 무엇을 재는지(구간 길이 / 지름 / 여러 구간 합) 알려 준다.
+QJsonObject AiBridgeServer::shaftRefForItem(MyGraphicsScene *scene, QGraphicsItem *item, ShaftPickInfo *infoOut) {
+  ShaftPickInfo local;
+  ShaftPickInfo &info = infoOut ? *infoOut : local;
+  QJsonObject out;
+  if (!scene)
+    return out;
+  SceneSymbolRegistry *reg = scene->symbolRegistry();
+
+  if (item) {
+    const QRectF box = item->sceneBoundingRect();
+    const QPointF c = box.center();
+    QGraphicsItem *outline = nullptr;
+    // 1) 객체 자신이 축 외형
+    const QString own = item->data(MECH_DATA_PART_ID).toString();
+    if (!own.isEmpty() && reg->hasSymbol(own) && reg->symbolInfo(own).type == QLatin1String("MechShaft"))
+      outline = item;
+    // 2) 아니면 가까운 축 외형 (치수는 외형에서 수십 mm 바깥에 놓인다).
+    //    축이 만드는 종류(치수 / 외형·중심선 레이어의 선)만 — 사용자가 근처에 그린 다른 도형은 제외
+    bool shaftLike = false;
+    if (!outline) {
+      if (CadItem *cad = dynamic_cast<CadItem *>(item)) {
+        const QString ty = cad->getProperties().value(QStringLiteral("Type")).toString();
+        const QString ly = cad->layerName();
+        shaftLike = ty == QLatin1String("Dimension") || ly.startsWith(QLatin1String("SHAFT")) ||
+                    ly == QStringLiteral("중심선");
+      }
+    }
+    if (!outline && shaftLike) {
+      double best = 1e300;
+      for (QGraphicsItem *it : scene->items()) {
+        const QString pid = it->data(MECH_DATA_PART_ID).toString();
+        if (pid.isEmpty() || !reg->hasSymbol(pid) || reg->symbolInfo(pid).type != QLatin1String("MechShaft"))
+          continue;
+        const QRectF ob = it->sceneBoundingRect();
+        const double margin = qMax(60.0, ob.height() * 2.0);
+        if (!ob.adjusted(-margin, -margin, margin, margin).intersects(box))
+          continue;
+        const double dx = qMax(0.0, qMax(ob.left() - c.x(), c.x() - ob.right()));
+        const double dy = qMax(0.0, qMax(ob.top() - c.y(), c.y() - ob.bottom()));
+        const double d = dx * dx + dy * dy;
+        if (d < best) {
+          best = d;
+          outline = it;
+        }
+      }
+    }
+    if (!outline)
+      return out;
+
+    const QString uuid = outline->data(MECH_DATA_PART_ID).toString();
+    QPointF a0;
+    double ang = 0.0;
+    QString nm;
+    if (!ProjectionView::partFrame(scene, uuid, a0, ang, nm))
+      return out;
+    // 외형 자체를 골랐으면 사용자가 클릭한 구간: 앱이 강조한 구간(ShaftPick::last) → 마지막 클릭 위치 → 가운데
+    QPointF pickPt = c;
+    if (item == outline) {
+      const double ar0 = qDegreesToRadians(ang);
+      const QPointF ux(std::cos(ar0), std::sin(ar0));
+      const ShaftPickInfo &lastPick = ShaftPick::last();
+      MyGraphicsView *view = m_ctx ? m_ctx->activeView() : nullptr;
+      if (lastPick.ok && lastPick.uuid == uuid)
+        pickPt = a0 + ux * ((lastPick.xFrom + lastPick.xTo) / 2.0);
+      else if (view && view->hasLastClick() &&
+               box.adjusted(-3, -3, 3, 3).contains(view->lastClickScenePos()))
+        pickPt = view->lastClickScenePos();
+    }
+    // 치수면 재는 두 점을 축선에 투영
+    double x1 = qQNaN(), x2 = qQNaN();
+    double span = 0.0; // 치수가 축선에 수직으로 재는 길이 (지름 치수면 지름)
+    if (CadItem *cad = dynamic_cast<CadItem *>(item)) {
+      const QMap<QString, QVariant> pr = cad->getProperties();
+      if (pr.value(QStringLiteral("Type")).toString() == QLatin1String("Dimension") &&
+          pr.contains(QStringLiteral("StartX")) && pr.contains(QStringLiteral("EndX"))) {
+        const QPointF s(pr.value(QStringLiteral("StartX")).toDouble(), pr.value(QStringLiteral("StartY")).toDouble());
+        const QPointF e(pr.value(QStringLiteral("EndX")).toDouble(), pr.value(QStringLiteral("EndY")).toDouble());
+        x1 = shaftAxisX(a0, ang, s);
+        x2 = shaftAxisX(a0, ang, e);
+        const double ar = qDegreesToRadians(ang);
+        span = std::abs(-(e.x() - s.x()) * std::sin(ar) + (e.y() - s.y()) * std::cos(ar));
+        if (x1 > x2)
+          std::swap(x1, x2);
+        pickPt = (s + e) / 2.0;
+      }
+    }
+    if (!ShaftPick::pick(scene, outline, pickPt, info))
+      return out;
+    // 지름 치수가 구간 경계에 놓이면 양쪽 구간 중 지름이 치수 값과 같은 구간으로
+    if (!qIsNaN(x1) && x2 - x1 < 0.6 && span > 0.0) {
+      double xs = 0.0;
+      for (int i = 0; i < info.params.segments.size(); ++i) {
+        const ShaftSegment &sg = info.params.segments.at(i);
+        if (x1 >= xs - 0.6 && x1 <= xs + sg.length + 0.6 && std::abs(sg.diameter - span) < 0.05) {
+          const double ar = qDegreesToRadians(ang);
+          const double xm = xs + sg.length / 2.0;
+          ShaftPick::pick(scene, outline, a0 + QPointF(std::cos(ar), std::sin(ar)) * xm, info);
+          break;
+        }
+        xs += sg.length;
+      }
+    }
+    out.insert(QStringLiteral("shaftOutlineId"), idForItem(outline));
+    if (!qIsNaN(x1)) {
+      // 구간 경계 목록과 비교
+      QList<double> edges{0.0};
+      for (const ShaftSegment &sg : info.params.segments)
+        edges << edges.last() + sg.length;
+      auto nearEdge = [&](double x) {
+        for (int i = 0; i < edges.size(); ++i)
+          if (std::abs(edges.at(i) - x) < 0.6)
+            return i;
+        return -1;
+      };
+      const int i1 = nearEdge(x1), i2 = nearEdge(x2);
+      if (x2 - x1 < 0.6) {
+        out.insert(QStringLiteral("measures"), QStringLiteral("diameter"));
+        out.insert(QStringLiteral("measuresText"), QStringLiteral("구간 %1 의 지름").arg(info.seg + 1));
+      } else if (i1 >= 0 && i2 == i1 + 1) {
+        out.insert(QStringLiteral("measures"), QStringLiteral("segmentLength"));
+        out.insert(QStringLiteral("measuresText"), QStringLiteral("구간 %1 의 길이").arg(i1 + 1));
+      } else if (i1 >= 0 && i2 > i1 + 1) {
+        out.insert(QStringLiteral("measures"), QStringLiteral("multiSegmentLength"));
+        out.insert(QStringLiteral("measuresText"), QStringLiteral("구간 %1~%2 길이 합").arg(i1 + 1).arg(i2));
+        out.insert(QStringLiteral("segmentFrom"), i1 + 1);
+        out.insert(QStringLiteral("segmentTo"), i2);
+      }
+    }
+  } else if (!info.ok) {
+    return out;
+  }
+
+  // 축 전체 구간 표 (create_shaft segments 형식) — 고쳐 다시 그릴 때 그대로 쓴다
+  QJsonArray segs;
+  bool hasExtra = false;
+  for (const ShaftSegment &sg : info.params.segments) {
+    QJsonObject so;
+    so.insert(QStringLiteral("diameter"), sg.diameter);
+    so.insert(QStringLiteral("length"), sg.length);
+    if (!sg.fit.isEmpty())
+      so.insert(QStringLiteral("fit"), sg.fit);
+    if (sg.chamferLeft > 0.0)
+      so.insert(QStringLiteral("chamferLeft"), sg.chamferLeft);
+    if (sg.chamferRight > 0.0)
+      so.insert(QStringLiteral("chamferRight"), sg.chamferRight);
+    if (sg.keyway.enabled)
+      hasExtra = true;
+    segs.append(so);
+  }
+  if (hasExtra || info.params.threadSide != ShaftThreadSide::None)
+    out.insert(QStringLiteral("segmentsNote"),
+               QStringLiteral("이 축에는 키홈·나사가 있습니다. segments 표에는 지름·길이·공차·모따기만 있으니 다시 그릴 때 "
+                              "shaft_info 의 details(키홈·나사)를 보고 keyway/thread 를 함께 넣으세요."));
+  QPointF a0;
+  double ang = 0.0;
+  QString nm;
+  out.insert(QStringLiteral("part"), info.name);
+  out.insert(QStringLiteral("segment"), info.seg + 1);
+  out.insert(QStringLiteral("segments"), segs);
+  if (ProjectionView::partFrame(scene, info.uuid, a0, ang, nm)) {
+    out.insert(QStringLiteral("axisStart"), QJsonArray{qRound(a0.x() * 10.0) / 10.0, qRound(a0.y() * 10.0) / 10.0});
+    out.insert(QStringLiteral("axisAngle"), ang);
+  }
+  return out;
 }
 
 // 등각도 그리기: at = 그림 가운데, view = "iso"(KS 등각도) | "window"(3D 창 현재 화면), hidden, visibleOnly

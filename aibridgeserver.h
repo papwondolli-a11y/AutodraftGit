@@ -29,6 +29,7 @@ struct ElevatorSpec;
 //   · 쓰기 도구 1회 호출 = undo 1단위
 //   · 좌표는 도면 씬 좌표(mm). 위험 작업(삭제·덮어쓰기 저장)은 제공하지 않는다.
 // ─────────────────────────────────────────────────────────────────────────────
+struct ShaftPickInfo;
 class AiBridgeServer : public QObject {
   Q_OBJECT
 public:
@@ -59,6 +60,13 @@ private:
   QJsonObject toolPing();
   QJsonObject toolGetLayers();
   QJsonObject toolGetEntities(const QJsonObject &args);
+  QJsonObject toolGetContext(const QJsonObject &args); // 선택 객체·커서·클릭 위치 등 현재 상황
+public:
+  // 채팅 도크가 요청 앞에 붙이는 짧은 상황 요약 (선택 객체 id·종류·값·축 구간, 클릭·커서 위치)
+  QString selectionSummary();
+private:
+  // 객체(축 외형·축 치수·축 선)가 속한 축과 그 객체가 가리키는 구간. 축이 아니면 ok=false
+  QJsonObject shaftRefForItem(MyGraphicsScene *scene, QGraphicsItem *item, ShaftPickInfo *infoOut = nullptr);
   QJsonObject toolCreateLine(const QJsonObject &args);
   QJsonObject toolCreateCircle(const QJsonObject &args);
   QJsonObject toolCreateMultiline(const QJsonObject &args);
@@ -76,6 +84,8 @@ private:
   QJsonObject toolView3D(const QJsonObject &args);         // [3D] 3D 보기 창 + PNG
   QJsonObject toolExport3DObj(const QJsonObject &args);    // [3D] OBJ 내보내기 (+ Blender)
   QJsonObject toolCreateShaft(const QJsonObject &args);     // 기계 Tools 축 (설정창 없이)
+  QJsonObject toolEditShaft(const QJsonObject &args);       // 축 한 구간 고치기 (같은 자리에 다시 그림, 실행 취소 1단계)
+  QList<QGraphicsItem *> shaftItems(MyGraphicsScene *scene, const QString &uuid, const QString &bodyLayer);
   QJsonObject toolCreateBearing(const QJsonObject &args);
   QJsonObject toolCreateRevolve(const QJsonObject &args);
   QJsonObject toolCreateProjection(const QJsonObject &args);
@@ -140,6 +150,7 @@ private:
   QJsonObject toolNewDrawing();
   QJsonObject toolOpenDrawing(const QJsonObject &args);
   QJsonObject toolUndo();
+  QJsonObject toolRedo();
 
   // ── 헬퍼 ──
   static QJsonObject fail(const QString &message);

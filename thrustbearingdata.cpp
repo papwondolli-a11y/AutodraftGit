@@ -1,4 +1,5 @@
 #include "thrustbearingdata.h"
+#include "mechpartsjsonloader.h"
 
 #include <QtGlobal>
 #include <cmath>
@@ -9,6 +10,8 @@ struct Row {
     double d, de, D, H, c;
 };
 
+// 하드코딩 기본값(fallback): Data/mechparts/bearing/thrustbearing.json 이 없거나 손상됐을 때만 쓰인다.
+// 규격 추가/수정은 JSON 파일에서 한다.
 // 호칭 / d / de / D / H / c  (BEARING2.DAT 에서 생성, c 는 추정값)
 const Row kRows[] = {
     {"51100", 10, 11, 24, 9, 0.3},
@@ -152,6 +155,8 @@ struct DblRow {
     double d, di, D, H, a, c, c1;
 };
 
+// 하드코딩 기본값(fallback): Data/mechparts/bearing/thrustbearing_double.json 이 없거나 손상됐을 때만 쓰인다.
+// 규격 추가/수정은 JSON 파일에서 한다.
 // 복식 : 호칭 / d / di / D / H / a / r(c) / r1(c1)
 const DblRow kDblRows[] = {
     {"52202", 15, 10, 32, 22, 5, 1, 0.5},
@@ -232,7 +237,7 @@ const DblRow kDblRows[] = {
     {"52436", 180, 140, 360, 245, 52, 6, 4},
 };
 
-QList<ThrustBearingSpec> buildAll() {
+QList<ThrustBearingSpec> singleDefaults() {
     QList<ThrustBearingSpec> list;
     for (const Row &r : kRows) {
         ThrustBearingSpec s;
@@ -244,6 +249,11 @@ QList<ThrustBearingSpec> buildAll() {
         s.c = r.c;
         list.append(s);
     }
+    return list;
+}
+
+QList<ThrustBearingSpec> doubleDefaults() {
+    QList<ThrustBearingSpec> list;
     for (const DblRow &r : kDblRows) {
         ThrustBearingSpec s;
         s.name = QString::fromLatin1(r.name);
@@ -259,6 +269,15 @@ QList<ThrustBearingSpec> buildAll() {
         list.append(s);
     }
     return list;
+}
+
+// 단식·복식 파일을 각각 읽고, 실패한 쪽만 내장 기본값으로 대체한다.
+QList<ThrustBearingSpec> buildAll() {
+    QList<ThrustBearingSpec> single = loadThrustBearingsFromJson();
+    if (single.isEmpty()) single = singleDefaults();
+    QList<ThrustBearingSpec> dbl = loadDoubleThrustBearingsFromJson();
+    if (dbl.isEmpty()) dbl = doubleDefaults();
+    return single + dbl;
 }
 }
 

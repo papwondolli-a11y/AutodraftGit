@@ -53,6 +53,19 @@ CustomMenuBar::CustomMenuBar(QWidget *parent) : QMenuBar(parent) {
   QMenu *mech3DMenu = makeMenu(tr("3D 기계용"));
   mech3DMenu->addAction(tr("부품 3D 보기"), this,
                         &CustomMenuBar::mechModel3DViewRequested);
+
+  // [AI] Claude 연결 마법사 — autodraft_mcp.py 를 Claude Desktop/Code 에 등록
+  QMenu *aiMenu = makeMenu(tr("AI"));
+  aiMenu->addAction(tr("Claude 연결 마법사..."), this,
+                    &CustomMenuBar::claudeConnectRequested);
+  aiMenu->addSeparator();
+  // 모니터가 하나일 때: Claude Desktop 왼쪽 1/3, AutoDraft 오른쪽 2/3
+  aiMenu->addAction(tr("Claude와 나란히 보기"), this,
+                    &CustomMenuBar::claudeTileRequested);
+  // AutoDraft 안의 채팅 도크 (Claude Code, 유료 플랜 전용)
+  aiMenu->addAction(tr("Claude 채팅 창 (Claude Code · 유료 플랜)"), this,
+                    &CustomMenuBar::claudeChatRequested);
+
   QMenu *helpMenu = makeMenu(tr("도움말"));
 
   helpMenu->addAction(tr("사용자 매뉴얼"), this, &CustomMenuBar::onOpenUserManual);

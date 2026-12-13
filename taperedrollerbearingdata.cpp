@@ -1,4 +1,5 @@
 #include "taperedrollerbearingdata.h"
+#include "mechpartsjsonloader.h"
 
 #include <QtGlobal>
 
@@ -8,6 +9,8 @@ struct Row {
     double d, D, B, T, C, r, R;
 };
 
+// 하드코딩 기본값(fallback): Data/mechparts/bearing/taperedrollerbearing.json 이 없거나 손상됐을 때만 쓰인다.
+// 규격 추가/수정은 JSON 파일에서 한다.
 // 호칭 / d / D / B / T / C / r / R  (BEARING1.DAT 에서 생성, r·R 은 추정값)
 const Row kRows[] = {
 
@@ -196,7 +199,8 @@ const Row kRows[] = {
 
 const QList<TaperedRollerBearingSpec> &TaperedRollerBearingTable::all() {
     static QList<TaperedRollerBearingSpec> list;
-    if (list.isEmpty()) {
+    if (list.isEmpty()) list = loadTaperedRollerBearingsFromJson();
+    if (list.isEmpty()) {   // JSON 로드 실패 → 내장 기본값
         const int n = int(sizeof(kRows) / sizeof(kRows[0]));
         for (int i = 0; i < n; ++i) {
             TaperedRollerBearingSpec s;
