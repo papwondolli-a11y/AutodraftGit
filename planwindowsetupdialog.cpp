@@ -35,6 +35,7 @@ PlanWindowSetupDialog::PlanWindowSetupDialog(
     m_spinW->setValue(w);
 
     QFormLayout *sizeForm = new QFormLayout;
+    m_sizeForm = sizeForm;
     sizeForm->setLabelAlignment(Qt::AlignRight);
     sizeForm->addRow(tr("W (창문 넓이) :"),  m_spinW);
 
@@ -70,6 +71,7 @@ PlanWindowSetupDialog::PlanWindowSetupDialog(
     sizeForm->addRow(QString(), typeWidget);
 
     QGroupBox *sizeGroup = new QGroupBox(tr("창문 크기 설정"), this);
+    m_sizeGroup = sizeGroup;
     sizeGroup->setLayout(sizeForm);
 
     // 상단부만 생성하는 창: 단창/복창은 사용하지 않으므로 블라인드 처리
@@ -115,6 +117,24 @@ bool    PlanWindowSetupDialog::glass() const { return m_chkGlass->isChecked(); }
 // ── 슬롯 ────────────────────────────────────────────────────────────────────
 void PlanWindowSetupDialog::onOkClicked()     { accept(); }
 void PlanWindowSetupDialog::onCancelClicked() { reject(); }
+
+// ── 미서기문 모드 ────────────────────────────────────────────────────────────
+//   형상·입력값은 2상미서기와 같고, 화면 글자만 "문" 기준으로 바꾼다.
+void PlanWindowSetupDialog::setDoorMode()
+{
+    setWindowTitle(tr("미서기문 설정"));
+    if (m_sizeGroup)
+        m_sizeGroup->setTitle(tr("미서기문 크기 설정"));
+    if (m_sizeForm) {
+        // QFormLayout 의 라벨 위젯(QLabel)을 찾아 글자를 바꾼다
+        QLabel *lblW = qobject_cast<QLabel *>(m_sizeForm->labelForField(m_spinW));
+        if (lblW)
+            lblW->setText(tr("W (문 넓이) :"));
+        QLabel *lblSash = qobject_cast<QLabel *>(m_sizeForm->labelForField(m_spinSashW));
+        if (lblSash)
+            lblSash->setText(tr("슬라이딩 문짝 넓이 :"));
+    }
+}
 
 void PlanWindowSetupDialog::setSpaceFinishType(int type) { m_spaceFinishGroup->setType(type); }
 int  PlanWindowSetupDialog::spaceFinishType() const         { return m_spaceFinishGroup->type(); }

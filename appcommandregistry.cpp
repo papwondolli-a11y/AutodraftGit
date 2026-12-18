@@ -1630,6 +1630,8 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("planwindow.top3", PlanWindowTool::createCommandTopOnlyThreeSash);
   factory.registerCommand("planwindow.top4", PlanWindowTool::createCommandTopOnlyFourSash);
   factory.registerCommand("planwindow.toplink", PlanWindowTool::createCommandTopOnlyLinked);
+  // 평면도어 탭 미서기문: 2상미서기와 같은 형상 (PlanWindowTool variant 5)
+  factory.registerCommand("plandoor.sliding", PlanWindowTool::createCommandSlidingDoor);
 
   // 탭바 plandoor (평면도어) UI 등록
   // --------------------------------------------------------------------------
@@ -1763,6 +1765,18 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      QStringLiteral("pd9"));
     mgr->registerCommand(
         factory.createCommand("plandoor.simpledoublebiswing", ctx), info, "simpledoublebiswing");
+  }
+  {
+    // 미서기문: 평면창문 탭 "2상미서기"와 같은 구조(2짝 상단부 형상)를 문으로 배치.
+    //   넓이는 문 전용(초기 1800), 레이어는 도어 레이어설정, 3D 는 문 높이(하단 0 / 2100).
+    //   전용 아이콘이 없어 2상미서기 아이콘(s-win1.png)을 재사용한다.
+    CommandInfo info(QStringLiteral("tab.plandoor.sliding"),
+                     tr(" 평면도어 "),
+                     tr("미서기문"),
+                     QString(":/icons/s-win1.png"),   // TODO: 전용 아이콘 필요
+                     QStringLiteral("pd10"));        // 단축키 pd10
+    mgr->registerCommand(
+        factory.createCommand("plandoor.sliding", ctx), info, "plandoorsliding");
   }
 
   // 탭바 planwindow (평면 창문) UI 등록

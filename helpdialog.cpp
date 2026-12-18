@@ -159,6 +159,7 @@ const HelpChapter kChapters[] = {
         {"단순쌍여닫이(F)", "plandoor.simpledouble"},
         {"단순양방여닫이(F)", "plandoor.simplebiswing"},
         {"단순양방쌍여닫이(F)", "plandoor.simpledoublebiswing"},
+        {"미서기문(DF)", "plandoor.sliding"},
         {"미서기창(DF)", "planwindow.type1"},
         {"미서기창 3짝(DF)", "planwindow.type3"},
         {"미서기창 4짝(DF)", "planwindow.type4"},

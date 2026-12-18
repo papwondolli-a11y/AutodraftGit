@@ -3,6 +3,7 @@
 #include "planarchdata.h"
 #include "spacefinish.h"
 #include "planwindowsetupdialog.h"
+#include "doorlayersettings.h"
 #include "scenesymbolregistry.h"
 #include "wallpositiondialog.h"
 
@@ -33,6 +34,8 @@ double  PlanWindowTool::s_w3              = 2400.0;
 double  PlanWindowTool::s_w4              = 2400.0;
 double  PlanWindowTool::s_sashW4          = 0.0;
 double  PlanWindowTool::s_sashW3          = 0.0;
+double  PlanWindowTool::s_wDoor           = 1800.0;   // 미서기문 넓이 (평면도어 탭)
+double  PlanWindowTool::s_sashWDoor       = 0.0;      // 미서기문 슬라이딩 문짝 넓이 (0 = 같은 크기)
 double  PlanWindowTool::s_d1              = 100.0;
 double  PlanWindowTool::s_d2              = 150.0;
 bool    PlanWindowTool::s_useWallThickness = false;
@@ -48,9 +51,11 @@ QString PlanWindowTool::s_wallGroupId;
 QString PlanWindowTool::s_closingLayer;
 int     PlanWindowTool::s_wallPositionMode  = 0;
 int     PlanWindowTool::s_lastWallPosMode   = WallPositionDialog::Inner;
+int     PlanWindowTool::s_presetWallPosMode = 0;   // 0 = 벽 위치 선택창 사용
 double  PlanWindowTool::s_wallDetectedSpan  = 0.0;
 bool    PlanWindowTool::s_mlAtP1            = false;
 static int s_windowSeq = 0;
+static int s_slidingDoorSeq = 0;   // 미서기문 이름 번호 (미서기문-1, 2, ...)
 
 // ── 도구 기본값 저장/불러오기 (3-2: 도면 스코프 우선, 전역은 씨앗) ─────────────
 //   네임스페이스 "PlanWindowTool" = 기존 QSettings 그룹명 그대로.
@@ -67,6 +72,8 @@ static void savePlanWindowSettings(MyGraphicsScene *scene)
     d.put("SashW4", PlanWindowTool::sashWidth4());
     d.put("W3",     PlanWindowTool::globalW3());
     d.put("SashW3", PlanWindowTool::sashWidth3());
+    d.put("DoorW",     PlanWindowTool::globalWDoor());     // 미서기문 넓이
+    d.put("DoorSashW", PlanWindowTool::sashWidthDoor());   // 미서기문 슬라이딩 문짝 넓이
     for (int i = 0; i < 7; ++i)
         d.put(QString("Win%1").arg(i + 1), PlanWindowTool::winParam(i));
     for (int i = 0; i < 7; ++i)
@@ -91,6 +98,8 @@ static void loadPlanWindowSettings(MyGraphicsScene *scene)
     PlanWindowTool::setSashWidth4(d.getDouble("SashW4", 0.0));
     PlanWindowTool::setGlobalW3(d.getDouble("W3", 2400.0));
     PlanWindowTool::setSashWidth3(d.getDouble("SashW3", 0.0));
+    PlanWindowTool::setGlobalWDoor(d.getDouble("DoorW", 1800.0));
+    PlanWindowTool::setSashWidthDoor(d.getDouble("DoorSashW", 0.0));
     static const double kWinDef[7] = { 40, 50, 150, 30, 100, 35, 50 };
     for (int i = 0; i < 7; ++i)
         PlanWindowTool::setWinParam(i, d.getDouble(QString("Win%1").arg(i + 1), kWinDef[i]));
@@ -111,6 +120,16 @@ double  PlanWindowTool::globalW3()                       { return s_w3; }
 void    PlanWindowTool::setGlobalW3(double v)            { if (v > 0.0) s_w3 = v; }
 double  PlanWindowTool::sashWidth3()                     { return s_sashW3; }
 void    PlanWindowTool::setSashWidth3(double v)          { if (v >= 0.0) s_sashW3 = v; }
+double  PlanWindowTool::globalWDoor()                    { return s_wDoor; }
+void    PlanWindowTool::setGlobalWDoor(double v)         { if (v > 0.0) s_wDoor = v; }
+double  PlanWindowTool::sashWidthDoor()                  { return s_sashWDoor; }
+void    PlanWindowTool::setSashWidthDoor(double v)       { if (v >= 0.0) s_sashWDoor = v; }
+int     PlanWindowTool::presetWallPosition()             { return s_presetWallPosMode; }
+void    PlanWindowTool::setPresetWallPosition(int mode)
+{
+    // 1~3(Inner/Center/Outer)만 받고 나머지는 0(선택창 사용)으로 되돌린다
+    s_presetWallPosMode = (mode >= WallPositionDialog::Inner && mode <= WallPositionDialog::Outer) ? mode : 0;
+}
 double  PlanWindowTool::globalW()                        { return s_w; }
 void    PlanWindowTool::setGlobalW(double v)             { if (v > 0.0) s_w = v; }
 double  PlanWindowTool::globalD1()                       { return s_d1; }
@@ -174,6 +193,15 @@ CommandBase *PlanWindowTool::createCommandTopOnlyFourSash(IAppContext *c)
 CommandBase *PlanWindowTool::createCommandTopOnlyLinked(IAppContext *c)
 {
     return new PlanWindowCommand(c, 4, 2);
+}
+
+// 평면도어 탭 "미서기문": 2상미서기(variant 3, 2짝)와 같은 형상을 variant 5 로 만든다.
+//   - 넓이/슬라이딩 문짝 넓이는 창과 따로(DoorW / DoorSashW) 기억
+//   - 상세치수(Win1~7)는 창문설정의 "상단부" 값을 그대로 공유
+//   - 레이어는 도어 레이어설정(DoorLayerSettings)을 따른다
+CommandBase *PlanWindowTool::createCommandSlidingDoor(IAppContext *c)
+{
+    return new PlanWindowCommand(c, kVariantSlidingDoor, 2);
 }
 
 // ── 2짝 미서기창 형상 (win-1.lsp) ─────────────────────────────────────────────
@@ -400,6 +428,8 @@ void PlanWindowTool::activate(MyGraphicsScene *scene)
 {
     // [3-2] 매 활성화마다 현재 도면의 값으로 다시 채운다(도면 전환 반영).
     loadPlanWindowSettings(scene);
+    if (isDoor())
+        DoorLayerSettings::load(scene);   // 미서기문은 평면도어 탭 공용 레이어를 쓴다
     syncVariant();
 
     if (m_scene == scene)
@@ -418,7 +448,8 @@ void PlanWindowTool::activate(MyGraphicsScene *scene)
 
     if (ctx && ctx->commandDock()) {
         ctx->commandDock()->setToolActive(true);
-        ctx->commandDock()->logMessage("PLAN-WINDOW", CommandDock::Command);
+        ctx->commandDock()->logMessage(isDoor() ? "PLAN-SLIDING-DOOR" : "PLAN-WINDOW",
+                                       CommandDock::Command);
     }
 
     showP1Prompt();
@@ -439,7 +470,8 @@ void PlanWindowTool::showP1Prompt() const
 {
     IAppContext *ctx = getContext();
     if (!ctx || !ctx->commandDock()) return;
-    ctx->commandDock()->showInteractivePrompt(tr(" P1: 창문 시작점 지정 (nea) "), {"Setup"});
+    ctx->commandDock()->showInteractivePrompt(isDoor() ? tr(" P1: 문 시작점 지정 (nea) ")
+                                                       : tr(" P1: 창문 시작점 지정 (nea) "), {"Setup"});
 }
 
 // ── showP1DistancePrompt ─────────────────────────────────────────────────────
@@ -690,11 +722,14 @@ bool PlanWindowTool::processCommand(const QString &command)
             QWidget *parentWin = ctx ? dynamic_cast<QWidget *>(ctx->commandDock()) : nullptr;
             PlanWindowSetupDialog dlg(curW(), s_glass, s_double, curSashW(), m_sashes,
                                       m_variant >= 3, parentWin);
+            if (isDoor())
+                dlg.setDoorMode();   // 제목·라벨을 "문" 기준으로 바꾼다
             dlg.setSpaceFinishType(SpaceFinish::type());
             if (dlg.exec() == QDialog::Accepted) {
                 SpaceFinish::setType(dlg.spaceFinishType());
                 SpaceFinish::save(m_scene);
-                if (m_sashes == 4)      setGlobalW4(dlg.w());
+                if (isDoor())           setGlobalWDoor(dlg.w());
+                else if (m_sashes == 4) setGlobalW4(dlg.w());
                 else if (m_sashes == 3) setGlobalW3(dlg.w());
                 else                    setGlobalW(dlg.w());
                 setUseWallThickness(false);
@@ -705,7 +740,8 @@ bool PlanWindowTool::processCommand(const QString &command)
                         setWinParam(6, dlg.isDouble() ? 50.0 : 30.0);
                     setSashDouble(dlg.isDouble());
                 }
-                if (m_sashes == 4)      setSashWidth4(dlg.sashW());
+                if (isDoor())           setSashWidthDoor(dlg.sashW());
+                else if (m_sashes == 4) setSashWidth4(dlg.sashW());
                 else if (m_sashes == 3) setSashWidth3(dlg.sashW());
                 else                    setSashWidth(dlg.sashW());
                 syncVariant();
@@ -829,11 +865,37 @@ QString PlanWindowTool::layerOfEntityAt(const QPointF &pos) const
 // ── curW / curSashW ──────────────────────────────────────────────────────────
 double PlanWindowTool::curW() const
 {
+    if (isDoor())
+        return s_wDoor;   // 미서기문 넓이는 창과 따로 기억
     return (m_sashes == 4) ? s_w4 : (m_sashes == 3) ? s_w3 : s_w;
 }
 double PlanWindowTool::curSashW() const
 {
+    if (isDoor())
+        return s_sashWDoor;
     return (m_sashes == 4) ? s_sashW4 : (m_sashes == 3) ? s_sashW3 : s_sashW;
+}
+
+// ── isDoor / 레이어 선택 ─────────────────────────────────────────────────────
+bool PlanWindowTool::isDoor() const
+{
+    return isSlidingDoorVariant(m_variant);
+}
+
+// 미서기문은 평면도어 탭 공용 레이어(도어 레이어설정), 창은 창문설정 레이어를 쓴다.
+QString PlanWindowTool::curFrameLayer() const
+{
+    return isDoor() ? DoorLayerSettings::frameLayer() : s_frameLayer;
+}
+
+QString PlanWindowTool::curOtherLayer() const
+{
+    return isDoor() ? DoorLayerSettings::otherLayer() : s_otherLayer;
+}
+
+QString PlanWindowTool::curTrimExcludeLayer() const
+{
+    return isDoor() ? DoorLayerSettings::trimExcludeLayer() : s_trimExcludeLayer;
 }
 
 // ── syncVariant ──────────────────────────────────────────────────────────────
@@ -1166,8 +1228,9 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
         else        { ox += delta * s2; oy -= delta * c; }
     }
 
-    const QString frameLyr = resolveLayerName(getContext(), s_frameLayer);
-    const QString otherLyr = resolveLayerName(getContext(), s_otherLayer);
+    const QString frameLyr = resolveLayerName(getContext(), curFrameLayer());
+    const QString otherLyr = resolveLayerName(getContext(), curOtherLayer());
+    const QString trimExcludeLyr = curTrimExcludeLayer();   // 트림에서 제외할 레이어
 
     WindowBuildParams buildP;
     buildP.ox = ox; buildP.oy = oy; buildP.angleDeg = angleDeg;
@@ -1191,7 +1254,7 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
             LineItem *li = dynamic_cast<LineItem *>(allItems.at(i));
             if (!li) continue;
             if (!li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
-            if (!s_trimExcludeLayer.isEmpty() && li->layerName() == s_trimExcludeLayer) continue;
+            if (!trimExcludeLyr.isEmpty() && li->layerName() == trimExcludeLyr) continue;
             trimCandidates << li;
         }
     }
@@ -1210,7 +1273,8 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
 
     // ── 그룹 UUID 태깅 + 레지스트리 등록 ─────────────────────────────────────
     const QString winUuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString winName = tr("창문-%1").arg(++s_windowSeq);
+    const QString winName = isDoor() ? tr("미서기문-%1").arg(++s_slidingDoorSeq)
+                                     : tr("창문-%1").arg(++s_windowSeq);
 
     for (int i = 0; i < newEntities.size(); ++i)
         newEntities.at(i)->setData(PD_DATA_GROUP_ID, winUuid);
@@ -1246,11 +1310,15 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
     winInfo.props["wallFarLy"]   = wallFarLy;
     // 속성 도크 형태 교체 시 벽 위치 옵션 재적용/마감선 재생성용
     winInfo.props["WallPosMode"]  = s_useWallThickness ? 0 : s_wallPositionMode;
-    winInfo.props["ClosingLayer"] = s_closingLayer.isEmpty() ? s_otherLayer : s_closingLayer;
+    winInfo.props["ClosingLayer"] = s_closingLayer.isEmpty() ? curOtherLayer() : s_closingLayer;
     SpaceFinish::storeProps(winInfo.props, finishL, finishR);
 
-    ctx->undoStack()->beginMacro(tr("평면 창문 배치"));
-    OpeningHeights::stamp(winInfo.props, winInfo.type, ctx->layerManager()); // 3D 개구부 높이 (문틀 레이어 기준)
+    ctx->undoStack()->beginMacro(isDoor() ? tr("미서기문 배치") : tr("평면 창문 배치"));
+    // 3D 개구부 높이 (문틀 레이어 기준). 미서기문은 심볼 종류가 PlanWindow 라도
+    // 문 기본값(하단높이 0, 높이 2100)을 쓰도록 도어 종류 이름으로 찍는다.
+    OpeningHeights::stamp(winInfo.props,
+                          isDoor() ? QStringLiteral("PlanDoor") : winInfo.type,
+                          ctx->layerManager());
     ctx->undoStack()->push(new RegisterSymbolCommand(m_scene->symbolRegistry(), winUuid, winInfo));
 
     for (int i = 0; i < newEntities.size(); ++i)
@@ -1271,7 +1339,8 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
 
     if (ctx->commandDock()) {
         ctx->commandDock()->logMessage(
-            tr("평면 창문 배치 — P1(%1,%2)  W=%3  V=%4  각도=%5°")
+            (isDoor() ? tr("미서기문 배치 — P1(%1,%2)  W=%3  V=%4  각도=%5°")
+                      : tr("평면 창문 배치 — P1(%1,%2)  W=%3  V=%4  각도=%5°"))
                 .arg(ox, 0, 'f', 1).arg(oy, 0, 'f', 1)
                 .arg(W, 0, 'f', 1).arg(V, 0, 'f', 1)
                 .arg(angleDeg, 0, 'f', 1),
@@ -1629,6 +1698,13 @@ void PlanWindowTool::checkWallPositionIfNeeded()
         return;
     }
 
+    // 벽 위치가 미리 지정돼 있으면(MCP) 선택창 없이 그 위치를 쓴다.
+    // 사람이 고른 값(s_lastWallPosMode)은 바꾸지 않는다.
+    if (s_presetWallPosMode != 0) {
+        s_wallPositionMode = s_presetWallPosMode;
+        return;
+    }
+
     IAppContext *ctx = getContext();
     QWidget *parentWin = ctx ? dynamic_cast<QWidget *>(ctx->commandDock()) : nullptr;
 
@@ -1791,7 +1867,7 @@ void PlanWindowTool::addWallClosingLines(
     IAppContext *ctx = getContext();
     // 마감선 레이어: P2 점에 찍힌 객체의 레이어 (없으면 창문 나머지 레이어)
     const QString otherLyr = resolveLayerName(
-        getContext(), s_closingLayer.isEmpty() ? s_otherLayer : s_closingLayer);
+        getContext(), s_closingLayer.isEmpty() ? curOtherLayer() : s_closingLayer);
 
     const QPen pen = layerPenFor(ctx, otherLyr);
 

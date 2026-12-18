@@ -184,6 +184,11 @@ private:
   QList<QGraphicsItem *> collectGroupItems(MyGraphicsScene *scene,
                                            const QString &group) const;
   int removeGroupItems(MyGraphicsScene *scene, const QString &group);
+  // 그룹 안 문·창 심볼을 벽 개구부를 메운 뒤 지운다 (removeGroupItems 가 먼저 부른다)
+  int releaseGroupOpenings(MyGraphicsScene *scene, const QString &group);
+  // 다중선 그룹 id → 그 벽선들이 붙어 있는 AI 그룹 이름표 (벽 조각 이름표 이어받기용)
+  QHash<QString, QString> wallGroupTags(MyGraphicsScene *scene,
+                                        const QSet<QGraphicsItem *> *only = nullptr) const;
   QRectF blockBounds(const QString &category, const QString &name) const;
   QJsonObject placeFurniture(const QJsonObject &f, double dx, double dy,
                              const QString &defaultLayer);

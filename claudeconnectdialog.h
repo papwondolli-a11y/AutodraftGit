@@ -50,6 +50,8 @@ private:
 
   static QString findBridge();
   static QString findPython();
+  // exe 브리지 옆에 더 새로운 autodraft_mcp.py 가 있으면 그 .py 경로, 아니면 빈 문자열
+  static QString newerPyBridge(const QString &exeBridge);
   static QStringList desktopConfigPaths();
 
   bool usesPython() const;

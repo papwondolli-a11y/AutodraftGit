@@ -127,17 +127,27 @@ ClaudeChatDock::ClaudeChatDock(std::function<bool()> isBridgeOn, QWidget *parent
   auto *h = new QHBoxLayout;
   // 모델·속도: data = "모델|effort" (effort 빈 값 = 기본). 바꾸면 다음 요청부터 적용(대화는 이어짐)
   m_model = new QComboBox(w);
-  m_model->addItem(tr("Sonnet · 빠름"), QStringLiteral("sonnet|low"));
-  m_model->addItem(tr("Sonnet · 보통"), QStringLiteral("sonnet|"));
-  m_model->addItem(tr("Opus · 정확 (느림)"), QStringLiteral("opus|"));
-  m_model->addItem(tr("Haiku · 가장 빠름"), QStringLiteral("haiku|"));
+  // 모델은 정확한 모델 ID 로 넘긴다. "sonnet" 같은 별칭은 설치된 claude CLI 판에 따라
+  // 옛 모델(예: Sonnet 4.6)로 풀릴 수 있어서, 데스크앱과 같은 최신 모델을 쓰도록 고정한다.
+  m_model->addItem(tr("Sonnet 5.5 · 빠름"), QStringLiteral("claude-sonnet-5-5|low"));
+  m_model->addItem(tr("Sonnet 5.5 · 보통"), QStringLiteral("claude-sonnet-5-5|"));
+  m_model->addItem(tr("Opus 5.5 · 정확 (느림)"), QStringLiteral("claude-opus-5-5|"));
+  m_model->addItem(tr("Haiku 5.5 · 가장 빠름"), QStringLiteral("claude-haiku-5-5|"));
   m_model->setToolTip(tr("Claude 모델과 생각 깊이.\n"
                          "Sonnet 빠름: 수정·간단한 그리기 (기본)\n"
                          "Opus 정확: 평면도 생성처럼 여러 단계가 얽힌 작업\n"
                          "Haiku: 가장 빠르지만 복잡한 요청은 실수할 수 있음"));
   {
     QSettings st;
-    const int idx = m_model->findData(st.value(QStringLiteral("ai/chatModel"), QStringLiteral("sonnet|low")));
+    // 예전 별칭 저장값("sonnet|low" 등)은 같은 자리의 새 모델 ID 로 바꿔 읽는다
+    QString saved = st.value(QStringLiteral("ai/chatModel"),
+                             QStringLiteral("claude-sonnet-5-5|low")).toString();
+    const QStringList parts = saved.split(QLatin1Char('|'));
+    const QString alias = parts.value(0);
+    if (alias == QLatin1String("sonnet") || alias == QLatin1String("opus") ||
+        alias == QLatin1String("haiku"))
+      saved = QStringLiteral("claude-%1-5-5|%2").arg(alias, parts.value(1));
+    const int idx = m_model->findData(saved);
     m_model->setCurrentIndex(idx >= 0 ? idx : 0);
   }
   connect(m_model, &QComboBox::currentIndexChanged, this, [this](int) {
@@ -287,8 +297,13 @@ void ClaudeChatDock::onSend() {
                      "segment) — use it directly instead of calling get_context or ping again. "
                      "For a small edit (change a value, delete, move, edit one shaft segment) call the "
                      "one tool that does it (edit_entity, erase_entities, move_entities, edit_shaft) "
-                     "and answer in one short line; skip the screenshot check. Take a screenshot "
-                     "only after drawing something new and large, or when the user asks.")};
+                     "and answer in one short line; skip the screenshot check. "
+                     "Changing doors or windows, build_plan, create_room, delete_group and other "
+                     "redraws are NOT small edits: after them check the returned values (warnings, "
+                     "openings[].wallPosMode, or get_records) and a zoomed screenshot before saying "
+                     "it is done; if a requested value was not applied, say so. "
+                     "Otherwise take a screenshot only after drawing something new and large, or "
+                     "when the user asks.")};
   {
     const QStringList me = m_model->currentData().toString().split(QLatin1Char('|'));
     if (!me.value(0).isEmpty())

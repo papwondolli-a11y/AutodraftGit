@@ -264,6 +264,22 @@ QString ClaudeConnectDialog::findPython() {
   return py.isEmpty() ? QString() : QDir::toNativeSeparators(py);
 }
 
+// 개발 폴더에서는 ai_bridge 에 exe 와 .py 가 함께 있다. exe 는 .py 를 PyInstaller 로
+// 묶어 둔 사본이라 .py 를 고친 뒤 exe 를 다시 빌드하지 않으면 옛 도구 목록이 남는다.
+// 그래서 같은 폴더의 .py 가 exe 보다 새로우면 .py 를 쓴다(설치본처럼 .py 가 없으면 exe 그대로).
+QString ClaudeConnectDialog::newerPyBridge(const QString &exeBridge) {
+  const QFileInfo exeInfo(exeBridge);
+  if (!exeInfo.exists() || exeInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) != 0)
+    return QString();
+  // 같은 폴더, 같은 이름의 .py (autodraft_mcp.exe → autodraft_mcp.py)
+  const QFileInfo pyInfo(exeInfo.dir().filePath(exeInfo.completeBaseName() + QStringLiteral(".py")));
+  if (!pyInfo.exists())
+    return QString();
+  if (pyInfo.lastModified() <= exeInfo.lastModified())
+    return QString();   // exe 가 최신이면 exe 를 그대로 쓴다
+  return QDir::toNativeSeparators(pyInfo.absoluteFilePath());
+}
+
 bool ClaudeConnectDialog::bridgeServer(QString *command, QStringList *args) {
   QSettings st;
   QString bridge = st.value(kKeyBridge).toString();
@@ -272,13 +288,23 @@ bool ClaudeConnectDialog::bridgeServer(QString *command, QStringList *args) {
   if (bridge.isEmpty())
     return false;
   args->clear();
+
+  // python 실행 파일: 저장된 값 → PATH 탐색
+  QString py = st.value(kKeyPython).toString();
+  if (!QFileInfo::exists(py))
+    py = findPython();
+
+  // exe 보다 새로운 .py 가 옆에 있고 python 이 있으면 .py 로 바꿔 쓴다
+  if (!bridge.endsWith(QStringLiteral(".py"), Qt::CaseInsensitive) && !py.isEmpty()) {
+    const QString newerPy = newerPyBridge(bridge);
+    if (!newerPy.isEmpty())
+      bridge = newerPy;
+  }
+
   if (!bridge.endsWith(QStringLiteral(".py"), Qt::CaseInsensitive)) {
     *command = bridge;
     return true;
   }
-  QString py = st.value(kKeyPython).toString();
-  if (!QFileInfo::exists(py))
-    py = findPython();
   if (py.isEmpty())
     return false;
   *command = py;

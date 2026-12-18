@@ -11,6 +11,8 @@ class QCheckBox;
 class QComboBox;
 class SpaceFinishGroupBox;
 class QDoubleSpinBox;
+class QFormLayout;
+class QGroupBox;
 class QPushButton;
 class QRadioButton;
 
@@ -37,12 +39,17 @@ public:
     double  sashW()            const;   // 슬라이딩 창문(짝1) 넓이, 0 = 같은 크기
     bool    isDouble()         const;   // true = 이중창, false = 단창
 
+    // 평면도어 탭 "미서기문"용: 제목·그룹·라벨을 "문" 기준으로 바꾼다 (값·동작은 그대로)
+    void    setDoorMode();
+
 private slots:
     void onOkClicked();
     void onCancelClicked();
 
 private:
     QDoubleSpinBox *m_spinW;
+    QFormLayout    *m_sizeForm  = nullptr;   // 크기 입력 폼 (미서기문 모드에서 라벨 교체용)
+    QGroupBox      *m_sizeGroup = nullptr;   // 크기 그룹 (미서기문 모드에서 제목 교체용)
     QCheckBox      *m_chkGlass;
     QDoubleSpinBox *m_spinSashW;
     QRadioButton   *m_radioSingle;

@@ -35,11 +35,13 @@ INSTRUCTIONS_FULL = """AutoDraft(CAD) 조작 도구 사용 규칙.
 [축척] 도면 축척은 사용자가 정한 것이다. 사용자가 축척을 바꾸라고 했거나 내가 방금 new_drawing 으로 만든 도면이 아니면 set_drawing_scale 을 부르지 않는다(바꾸면 도면의 모든 치수·글자 크기가 바뀐다). 그린 것이 작거나 크게 보이면 축척을 바꾸지 말고 screenshot 의 region 으로 확대해 본다.
 [현재 좌표] 사용자는 도면을 직접 옮기고 고친다. 예전에 내가 그린 좌표·id 를 기억으로 재사용하지 말고, 고치기 전에 get_context/get_entities/shaft_info 로 지금 위치와 id 를 다시 읽는다. 특정 객체를 지울 때는 undo 가 아니라 erase_entities(ids)를 쓴다 — undo 는 사용자가 마지막에 한 작업(이동 등)을 되돌릴 수 있다.
 [축 고치기] 축의 길이·지름·공차·모따기·키홈·나사를 바꾸거나 구간을 지우라는 요청은 edit_shaft 한 번으로 끝낸다(id = 선택된 축 외형/치수 id, set 에 바꿀 값). 치수 id 를 주면 그 치수가 재는 구간을 고친다. shaft_info·erase_entities·create_shaft 를 따로 부르지 않는다. 결과는 응답의 changed·totalLength 로 확인하고 screenshot 은 생략한다.
-[빠른 수정] 값 바꾸기·지우기·옮기기·축 구간 고치기 같은 작은 수정은 그 일을 하는 도구 하나만 부르고 한 줄로 답한다. 메시지 앞의 [AutoDraft 상황]에 선택 객체 id 가 있으면 get_context·ping 없이 바로 쓴다.
+[빠른 수정] 값 바꾸기·지우기·옮기기·축 구간 고치기 같은 작은 수정은 그 일을 하는 도구 하나만 부르고 한 줄로 답한다. 단 문·창의 종류·위치를 바꾸거나 build_plan·delete_group·create_room 처럼 여러 객체를 다시 그리는 일은 빠른 수정이 아니다 — 아래 [화면 확인]을 반드시 지킨다. 메시지 앞의 [AutoDraft 상황]에 선택 객체 id 가 있으면 get_context·ping 없이 바로 쓴다.
+[벽 위치 용어] 문·창의 "벽 중앙·벽체 중앙·벽 두께 가운데·문 위치 선택에서 중앙"은 벽 두께 방향 위치이므로 position:"center"(미서기문·얇은 창)로 준다. 벽 길이 방향 가운데(좌우 여백을 같게)는 offset 으로 맞춘다. 둘 다 뜻할 수 있으면 둘 다 맞춘다. 적용 여부는 그림이 아니라 응답의 openings[].wallPosMode(2=중앙) 또는 get_records 의 WallPosMode 로 확인한다(미서기문 가운데의 세로 빨간 선은 짝 겹침 표시이지 벽 중심선이 아니다).
+[화면 확인] 도면에 그리거나 다시 그린 작업(build_plan, build_default_layout, create_room, create_door, create_window, delete_group 등)이 끝나면 "완료"라고 답하기 전에 반드시 바뀐 부분을 screenshot 의 region 으로 확대해 직접 본다. ok:true 는 도구가 실행됐다는 뜻일 뿐 결과가 맞다는 뜻이 아니다. 벽체선(벽 양쪽 면 선)이 끊기거나 사라졌는지, 문·창이 벽 안에 제자리에 있는지, 다른 방·문·창이 함께 바뀌거나 지워지지 않았는지 확인하고, 이상하면 undo 로 되돌린 뒤 원인을 사용자에게 알린다. 확인하지 못했으면 완료라고 하지 말고 확인 못 했다고 말한다.
 [검증] 도구가 돌려준 값(paramsUsed, room.interiorRect, core.*)으로 면적·위치를 직접 계산해 확인하고, 숫자만 믿지 말고 screenshot 으로 모양도 본다. 면적 요구(예: 32평형)가 있으면 합계를 계산해 보고하라.
 [방] create_room 은 내부 유효 치수(dimensions:"interior")로 쓰는 것이 편하다. 이웃한 방은 벽 두께(기본 200mm)만큼 띄워 배치하고, 이미 그려진 이웃 벽을 공유하는 변은 walls 에서 뺀다(뺀 쪽 벽 끝은 이웃 벽 면에서 멈춘다). 문·창은 그 변의 벽이 이미 그려진 뒤에 낸다(다른 방이 그린 벽이면 그 방을 먼저 만든다).
 [코어] create_core 는 계단실/홀(칸막이 없는 한 공간)+엘리베이터를 한 번에 만든다. 응답의 core(stairRoomInterior, hallInterior, shaftInterior, outerBounds)를 읽어 이웃 방의 위치를 맞춘다(코어 벽선과 방 벽선을 한 줄로 이어 붙이면 깔끔하다).
-[가구·위생기구] 가구·싱크대·화장실·수목은 블록 라이브러리에 있다. list_blocks(category)로 이름·크기·미리보기 이미지를 보고 무엇인지 확인한 뒤 insert_block(layer:"FUR")으로 넣는다. 응답의 bboxFromInsertPoint 로 벽·모서리에 붙일 위치를 계산하고(삽입점은 블록 원점), 삽입 후 screenshot 으로 문 열림 호·창·실명 글자와 겹치지 않는지 확인한다(실명은 create_room 의 nameAt 으로 옮길 수 있다).
+[가구·위생기구] 가구·싱크대·화장실·수목은 블록 라이브러리에 있다. list_blocks(category)의 description(이름표)으로 종류를 고르고(침실=침대, 주방=식탁처럼 방 용도에 맞는지 description 으로 확인), 이미지는 방향 확인에 쓴 뒤 insert_block(layer:"FUR")으로 넣는다. 응답의 bboxFromInsertPoint 로 벽·모서리에 붙일 위치를 계산하고(삽입점은 블록 원점), 삽입 후 screenshot 으로 문 열림 호·창·실명 글자와 겹치지 않는지 확인한다(실명은 create_room 의 nameAt 으로 옮길 수 있다).
 [치수] 치수는 기본적으로 **벽 중심선에서 중심선까지의 거리**로 넣는다. build_plan 이면 autoDimensions(기본 basis:"centerline", sides:["S","E"])로 자동 생성하고, create_dimension 을 직접 쓸 때는 점을 벽 중심선 좌표(응답의 room.centerlineRect 의 가장자리, core.outerBounds 를 벽 두께/2 만큼 안으로 줄인 값)로 준다. 치수선은 건물 바깥 면에서 600~1000mm 띄우고 전체 치수는 한 칸 더 바깥(overallAt)에 둔다. 사용자가 요청할 때만 내부 면 기준(basis:"interior")을 쓴다. 원·호의 지름/반지름 치수는 create_circle_dimension 을 쓴다(선형 치수로 지름을 대신하지 않는다).
 [재생성·수정] 방 위치·크기를 바꾸라는 요청은 build_plan 의 스펙을 고쳐 같은 group 으로 다시 호출하는 것이 가장 안전하다(이웃 방·문·창·가구·치수가 함께 다시 계산됨). 현재 스펙은 get_plan(group)으로 읽는다. 개별 도구로 만든 것은 set_group 으로 이름표를 붙여 두면 delete_group 으로 지울 수 있다. 스펙을 바꾼 뒤에는 면적 변화를 다시 계산해 보고하고 screenshot 으로 겹침을 확인한다.
 [다중선 코너] multiline_lcorner(L), multiline_tcorner(T), multiline_ccorner(C 십자)는 이미 그려진 두 다중선을 클릭 두 점(clickA/clickB)으로 코너 처리한다. 클릭 점은 각 다중선 위에서 코너 가까이 잡는다.
@@ -50,6 +52,7 @@ INSTRUCTIONS_FULL = """AutoDraft(CAD) 조작 도구 사용 규칙.
 [구멍] 구멍은 원(create_circle)으로 흉내 내지 말고 구멍 도구를 쓴다. create_hole(그리기 탭 구멍: at 한 점 + countX/Y·spacingX/Y 격자, 또는 refLine1/refLine2 기준선 두 점 + offsetX/Y 로 모서리 기준 배치), create_hole_polar(구멍 P: anchor 에서 distance 만큼 떨어진 곳에 range·count 원형 배열 = 볼트서클, 또는 refCircle1/2 로 원·호 두 개 선택), create_hole_section(구멍 단면: 이미 그린 구멍의 중심 hole 과 상단면 기준점 at, 깊이 방향 direction(도), 재료 두께 thickness). 구멍 규격은 diameter(드릴 지름), through/depth(관통·막힘), thread("M10x1.5"; diameter 생략 시 탭드릴 지름 = 호칭지름 - 피치), counterbore{diameter,depth}, countersink{diameter,angle}, tolerance("H7"), renderMode(full/right/left), centerline, layers 로 준다. 구멍 단면은 평면의 구멍(create_hole*)이 먼저 있어야 한다. 응답의 paramsUsed 로 실제 값을 확인하고 screenshot 으로 모양을 본다.
 [개별 도구] create_multiline(벽), create_door, create_window, create_stair, create_elevator 는 세부 조정용. 벽(다중선)을 먼저 그린 뒤 문·창을 내야 개구부가 트림된다.
 [도어 종류] create_door(와 방의 doors 항목)의 kind 로 평면도어 탭의 11종을 고른다: single 외여닫이, single113, double 쌍여닫이(width1·width2 로 문1·문2 폭), double114, biswing 양방여닫이, doublebiswing 양방쌍여닫이, revolving 회전문(width=문 크기, wings=날개 수), simple 계열 4종(문틀 없는 단순문). 모든 종류가 같은 hinge/toward/side 입력을 쓴다.
+[창 방향] create_window 의 hinge 는 실내 쪽(안쪽) 벽면, side 는 바깥 벽면 쪽(창 도구 P1=안쪽, P2=외벽). create_room 의 windows 는 자동으로 이 규칙을 따른다.
 [창 종류] create_window(와 방의 windows 항목)의 kind 와 sashes 로 평면 창문 탭의 7종을 고른다: sliding(기본) 2/3/4미서기(double=이중창), top 2/3/4상미서기, front 전면창.
 [치수선 탭 도구] 치수선 탭의 모든 도구를 쓸 수 있다.
   · 전용 도구: create_dimension(수평/수직/정렬·연속·전체 치수), create_circle_dimension(원·호 지름/반지름), merge_dimensions(치수병합), split_dimension(치수분리), create_gdt(기하공차), create_datum(데이텀), edit_gdt(기하편집), edit_entity(치수문자 편집 등 속성 변경), dimension_style(치수 스타일).
@@ -316,6 +319,7 @@ TOOLS = [
                         "single 외여닫이(기본), single113 외여닫이-113(30도 열린 문짝), double 쌍여닫이, double114 쌍여닫이-114, "
                         "biswing 양방여닫이(경첩이 벽 중심, 180도 호), doublebiswing 양방쌍여닫이, revolving 회전문, "
                         "simple/simpledouble/simplebiswing/simpledoublebiswing 단순문(문틀·프레임 없이 문짝선+호만). "
+                        "sliding 미서기문(2짝 미서기 문, 열림 호 없음, 기본 폭 1800, side 는 벽 두께 쪽; 문틀이 벽보다 얇아 position 으로 벽 안 위치를 고르고 남는 쪽 벽 끝은 마감선으로 막힌다). "
                         "hinge 는 벽면 위 경첩 쪽 시작점, "
                         "toward 는 벽을 따라 문이 뻗는 방향의 점, side 는 벽 두께와 문이 열리는 쪽(진행 방향 기준 left/right). "
                         "벽이 이미 다중선으로 그려져 있으면 도구가 개구부 트림과 마감선까지 처리한다(벽 먼저 그릴 것). "
@@ -328,16 +332,18 @@ TOOLS = [
             "wallThickness": {"type": "number", "minimum": 10,
                               "description": "벽 두께 (mm). 생략하면 다중선 기본 간격"},
             "width": {"type": "number", "minimum": 100,
-                      "description": "문 전체 폭 (mm). 생략하면 도면 기본값. 쌍여닫이류는 문1=문2=폭/2 로 나뉜다(회전문은 문 크기, 기본 2400)"},
+                      "description": "문 전체 폭 (mm). 생략하면 도면 기본값. 쌍여닫이류는 문1=문2=폭/2 로 나뉜다(회전문은 문 크기, 기본 2400, 미서기문 기본 1800)"},
             "kind": {"type": "string",
                      "enum": ["single", "single113", "double", "double114", "biswing", "doublebiswing", "revolving",
-                              "simple", "simpledouble", "simplebiswing", "simpledoublebiswing"],
+                              "simple", "simpledouble", "simplebiswing", "simpledoublebiswing", "sliding"],
                      "description": "평면도어 탭의 도어 종류 (기본 single)"},
             "width1": {"type": "number", "minimum": 100,
                        "description": "문1(hinge 쪽) 폭 (mm). double, double114, doublebiswing 에서만. width 와 함께 쓰지 말 것"},
             "width2": {"type": "number", "minimum": 100,
                        "description": "문2 폭 (mm). double, double114, doublebiswing 에서만. width 와 함께 쓰지 말 것"},
             "wings": {"type": "integer", "enum": [3, 4], "description": "회전문(revolving) 날개 수 (기본 도면 설정)"},
+            "position": {"type": "string", "enum": ["inner", "center", "outer"],
+                         "description": "미서기문(sliding) 문틀의 벽 안 위치: inner = hinge 쪽 벽면(기본), center = 벽 중앙, outer = 반대쪽 벽면"},
             "style": {"type": "integer", "enum": [0, 1],
                       "description": "kind 대신 쓰는 옛 방식. 1 = single→single113, double→double114"},
             "sillHeight": {"type": "number", "minimum": 0,
@@ -348,15 +354,16 @@ TOOLS = [
     },
     {
         "name": "create_window",
-        "description": ("평면 창문(미서기창)을 기존 AutoDraft 창문 도구로 그린다. 입력은 create_door 와 같다: hinge 는 벽면 위 시작점, "
-                        "toward 는 벽을 따라 진행하는 방향의 점, side 는 벽 두께 쪽. 벽(다중선)을 먼저 그려 두면 개구부 트림까지 처리된다. "
+        "description": ("평면 창문(미서기창)을 기존 AutoDraft 창문 도구로 그린다. 입력은 create_door 와 같지만 점 규칙이 정해져 있다: "
+                        "hinge 는 반드시 실내 쪽(안쪽) 벽면 위의 시작점(창 도구의 P1), side 는 바깥 벽면이 있는 쪽(P2 = 외벽 두께측정 점), "
+                        "toward 는 벽을 따라 진행하는 방향의 점. 안팎을 바꿔 주면 창틀 안쪽·바깥쪽이 뒤집혀 그려진다. 벽(다중선)을 먼저 그려 두면 개구부 트림까지 처리된다. "
                         "평면 창문 탭의 7종을 kind 와 sashes 로 고른다: kind=sliding(기본) 2/3/4미서기, kind=top 2/3/4상미서기(상단부만), "
                         "kind=front 전면창. sashes 로 2/3/4짝, double 로 단창/이중창(sliding 만). 설정창 없이 도면 기본값을 쓰고 width 만 덮어쓸 수 있다. "
                         "응답의 paramsUsed 로 실제 값을 확인. 호출 1회 = 실행 취소 1단계."),
         "inputSchema": {"type": "object", "properties": {
             "hinge": POINT, "toward": POINT,
             "side": {"type": "string", "enum": ["left", "right"],
-                     "description": "진행 방향(hinge→toward) 기준 벽 두께와 열림이 향하는 쪽. 기본 left"},
+                     "description": "진행 방향(hinge→toward) 기준 바깥 벽면(외벽)이 있는 쪽. hinge 는 안쪽 벽면에 둔다. 기본 left"},
             "wallThickness": {"type": "number", "minimum": 10,
                               "description": "벽 두께 (mm). 생략하면 다중선 기본 간격"},
             "width": {"type": "number", "minimum": 100, "description": "창 폭 (mm). 생략하면 도면 기본값"},
@@ -364,6 +371,8 @@ TOOLS = [
                      "description": "sliding = 미서기(기본), top = 상미서기(상단부만), front = 전면창(2짝 기준)"},
             "sashes": {"type": "integer", "enum": [2, 3, 4], "description": "창짝 수 (기본 2). front 에서는 지정하지 않는다"},
             "double": {"type": "boolean", "description": "true = 이중창, false = 단창. 생략하면 도면 기본값. kind=sliding 에서만"},
+            "position": {"type": "string", "enum": ["inner", "center", "outer"],
+                         "description": "창이 벽보다 얇을 때(상미서기 등) 벽 안 위치: inner = 안쪽 벽면(기본), center = 벽 중앙, outer = 바깥 벽면. 남는 쪽 벽 끝은 마감선으로 막힌다. 창이 벽보다 두꺼우면 항상 안쪽 기준(Win1 만큼 실내로 돌출)"},
             "sillHeight": {"type": "number", "minimum": 0,
                            "description": "3D 창대(개구부 하단) 높이 (mm). 생략하면 창틀 레이어의 3D 기준높이(미설정 시 900)"},
             "openingHeight": {"type": "number", "exclusiveMinimum": 0,
@@ -387,7 +396,9 @@ TOOLS = [
                         "origin 은 사각형의 남서쪽 모서리, width 는 동서, depth 는 남북 길이(mm). dimensions 가 'centerline'(기본)이면 벽 중심선 "
                         "기준, 'interior'면 내부 유효 치수 기준. 이웃 방과 벽을 공유하면 walls 로 이 방이 직접 그릴 변만 지정한다(S남,E동,N북,W서). "
                         "doors/windows 의 side 는 S/E/N/W, offset 은 그 변의 서쪽(또는 남쪽) 모서리 중심선에서 개구부 시작까지의 거리(mm). "
-                        "다른 방이 그린 벽에 문을 내려면 그 방을 먼저 만들 것. 응답의 room.interiorRect 로 내부 실제 크기, warnings 로 실패한 개구부를 확인."),
+                        "다른 방이 그린 벽에 문을 내려면 그 방을 먼저 만들 것. 응답의 room.interiorRect 로 내부 실제 크기, warnings 로 실패한 개구부·쓰이지 않은 키를 확인. "
+                        "room.openings(build_plan 은 steps[].openings)에 실제 만들어진 문·창의 name·kind·position·wallPosMode(1=안쪽 2=중앙 3=바깥)가 나온다 — "
+                        "요청한 위치가 맞는지 이 값으로 확인한다."),
         "inputSchema": {"type": "object", "properties": {
             "origin": POINT,
             "width": {"type": "number", "minimum": 500, "description": "동서 방향 길이 (mm)"},
@@ -403,17 +414,21 @@ TOOLS = [
             "doors": {"type": "array", "items": {"type": "object", "properties": {
                 "side": {"type": "string", "enum": ["S", "E", "N", "W"]},
                 "offset": {"type": "number", "minimum": 0},
-                "width": {"type": "number", "minimum": 100, "description": "문 폭 (기본 900)"},
+                "width": {"type": "number", "minimum": 100, "description": "문 폭 (기본 900, 회전문 2400, 미서기문 1800)"},
                 "swing": {"type": "string", "enum": ["in", "out"], "description": "열리는 쪽 (방 안/밖, 기본 in)"},
                 "hingeAt": {"type": "string", "enum": ["start", "end"], "description": "경첩 위치 (기본 start = 서/남쪽 끝)"},
                 "kind": {"type": "string",
                          "enum": ["single", "single113", "double", "double114", "biswing", "doublebiswing", "revolving",
-                                  "simple", "simpledouble", "simplebiswing", "simpledoublebiswing"],
+                                  "simple", "simpledouble", "simplebiswing", "simpledoublebiswing", "sliding"],
                          "description": "도어 종류 (기본 single). create_door 설명 참고"},
                 "width1": {"type": "number", "minimum": 100, "description": "문1 폭 (쌍여닫이류만)"},
                 "width2": {"type": "number", "minimum": 100, "description": "문2 폭 (쌍여닫이류만)"},
                 "wings": {"type": "integer", "enum": [3, 4], "description": "회전문 날개 수"},
-                "style": {"type": "integer", "enum": [0, 1]}}, "required": ["side", "offset"]}},
+                "style": {"type": "integer", "enum": [0, 1]},
+                "position": {"type": "string", "enum": ["inner", "center", "outer"],
+                             "description": "미서기문(kind=sliding)만: 벽 두께 안 위치. inner = 이 방 쪽 벽면(기본), center = 벽 두께 가운데, "
+                                            "outer = 반대쪽(이웃 공간 쪽) 벽면. '벽 중앙·벽체 중앙·벽 두께 가운데'는 center 다"}},
+                "required": ["side", "offset"]}},
             "windows": {"type": "array", "items": {"type": "object", "properties": {
                 "side": {"type": "string", "enum": ["S", "E", "N", "W"]},
                 "offset": {"type": "number", "minimum": 0},
@@ -421,7 +436,10 @@ TOOLS = [
                 "kind": {"type": "string", "enum": ["sliding", "top", "front"],
                          "description": "창 종류 (기본 sliding 미서기). create_window 설명 참고"},
                 "sashes": {"type": "integer", "enum": [2, 3, 4]},
-                "double": {"type": "boolean"}}, "required": ["side", "offset"]}}},
+                "double": {"type": "boolean"},
+                "position": {"type": "string", "enum": ["inner", "center", "outer"],
+                             "description": "창이 벽보다 얇을 때 벽 두께 안 위치: inner = 방 안쪽 벽면(기본), center = 벽 두께 가운데, outer = 바깥 벽면"}},
+                "required": ["side", "offset"]}}},
             "required": ["origin", "width", "depth"]},
     },
     {
@@ -465,7 +483,8 @@ TOOLS = [
         "name": "list_blocks",
         "description": ("블록 라이브러리(가구·싱크대·화장실·수목 등)를 조회한다. category 를 생략하면 분류 목록(furniture, sink, toilet, tree, elevator, etc)과 "
                         "개수를 돌려주고, category 를 주면 그 분류의 블록 이름·크기(sizeMm)·삽입점 기준 범위와 **미리보기 모음 이미지**를 함께 돌려준다. "
-                        "파일 이름(ft1, tp04 등)만으로는 무엇인지 알 수 없으므로 이미지의 이름·크기로 확인한 뒤 insert_block 으로 삽입한다. 크기는 선 두께가 포함된 근사값."),
+                        "블록마다 description(이름표, 예: 'ft17 더블 침대', 'ft20 6인 식탁')이 있으니 **종류는 description 으로 고른다**(침대·식탁처럼 그림이 비슷해 보이는 것을 이미지로 추측하지 말 것). "
+                        "이미지는 방향·모양 확인용. description 이 없는 블록만 이미지로 확인한다. 크기는 선 두께가 포함된 근사값."),
         "inputSchema": {"type": "object", "properties": {
             "category": {"type": "string", "description": "분류 이름 (예: furniture). 생략하면 분류 목록"}}},
     },
@@ -1246,7 +1265,7 @@ def build_default_layout(arguments):
         return {"ok": False, "error": str(exc), "calls": len(log)}
     return {"ok": True, "layout": spec["name"], "origin": [dx, dy], "calls": len(log),
             "areas": rooms_resp.get("areas"), "core": core_resp.get("steps", [{}])[0].get("core"),
-            "note": "문·창이 트림한 벽 조각은 aptrooms 그룹에 속한다. 다시 그리려면 이 도구를 다시 호출한다(세 그룹을 먼저 지움)."}
+            "note": "문·창이 잘라 낸 벽 조각은 원래 벽 그룹(aptwalls)에 남는다. 문·창만 바꿀 때는 get_plan(aptrooms) 스펙을 고쳐 build_plan 으로 다시 그리면 벽 개구부가 메워진 뒤 다시 잘린다. 전체를 다시 그리려면 이 도구를 다시 호출한다(세 그룹을 먼저 지움). 다시 그린 뒤에는 screenshot 으로 벽체선을 확인한다."}
 
 
 class AutoDraftConnection:

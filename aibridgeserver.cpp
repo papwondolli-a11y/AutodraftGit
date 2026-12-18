@@ -92,6 +92,8 @@
 #include "multilinedata.h"
 #include "plandoortool.h"
 #include "planwindowtool.h"
+#include "planarchdata.h"
+#include "openingheights.h"
 #include "openingheights.h"
 #include "buildingmodel3d.h"
 #include "model3dview.h"
@@ -113,6 +115,7 @@
 #include <algorithm>
 #include <utility>
 #include <QCoreApplication>
+#include <QFile>
 #include <QFileInfo>
 #include <QDir>
 #include <QImage>
@@ -1504,7 +1507,8 @@ enum DoorFamily {
   FamBiSwing,
   FamDoubleBiSwing,
   FamRevolving,
-  FamSimple
+  FamSimple,
+  FamSliding   // 미서기문: PlanWindowTool variant 5 (2상미서기 형상)
 };
 
 struct DoorKindInfo {
@@ -1525,7 +1529,8 @@ const DoorKindInfo kDoorKinds[] = {
     {"simple", FamSimple, 0, SimpleSingle},
     {"simpledouble", FamSimple, 0, SimpleDouble},
     {"simplebiswing", FamSimple, 0, SimpleBiSwing},
-    {"simpledoublebiswing", FamSimple, 0, SimpleDoubleBiSwing}};
+    {"simpledoublebiswing", FamSimple, 0, SimpleDoubleBiSwing},
+    {"sliding", FamSliding, 0, SimpleSingle}};
 
 // 도구가 쓰는 정적 설정값 중 이번 호출에서 바꾼 것을 되돌리기 위한 보관소
 struct DoorSettingsBackup {
@@ -1535,6 +1540,7 @@ struct DoorSettingsBackup {
   double oldH1 = 0.0;
   double oldH2 = 0.0;
   int oldWings = 0;
+  int oldPreset = 0;   // 미서기문: 벽 위치 미리 지정값
 };
 
 const DoorKindInfo *findDoorKind(const QString &kind) {
@@ -1580,8 +1586,8 @@ QJsonObject AiBridgeServer::toolCreateDoor(const QJsonObject &args) {
   if (!info)
     return fail(QStringLiteral(
         "kind 는 single, single113, double, double114, biswing, doublebiswing, "
-        "revolving, simple, simpledouble, simplebiswing, simpledoublebiswing 중 "
-        "하나입니다."));
+        "revolving, simple, simpledouble, simplebiswing, simpledoublebiswing, "
+        "sliding 중 하나입니다."));
   const DoorFamily family = info->family;
   const bool twoLeaf = (family == FamDouble || family == FamDoubleBiSwing);
 
@@ -1609,6 +1615,21 @@ QJsonObject AiBridgeServer::toolCreateDoor(const QJsonObject &args) {
                                "있습니다."));
   if (hasWings && wings != 3 && wings != 4)
     return fail(QStringLiteral("wings(날개 수)는 3 또는 4 입니다."));
+
+  // 미서기문 벽 위치: inner(기본, hinge 쪽 벽면에 붙임) / center / outer(반대쪽 벽면)
+  const bool hasPosition = args.contains(QStringLiteral("position"));
+  const QString position = args.value(QStringLiteral("position")).toString(QStringLiteral("inner"));
+  if (hasPosition && family != FamSliding)
+    return fail(QStringLiteral("position(벽 위치)은 kind=sliding(미서기문)에서만 쓸 수 있습니다."));
+  int slidingPos = 0;
+  if (position == QLatin1String("inner"))
+    slidingPos = 1;        // WallPositionDialog::Inner
+  else if (position == QLatin1String("center"))
+    slidingPos = 2;        // WallPositionDialog::Center
+  else if (position == QLatin1String("outer"))
+    slidingPos = 3;        // WallPositionDialog::Outer
+  else
+    return fail(QStringLiteral("position 은 inner, center, outer 중 하나입니다."));
 
   // [3D] 개구부 높이 (생략하면 도면 기본값: 문 0/2100)
   double sillHeight = 0.0, openingHeight = 0.0;
@@ -1715,6 +1736,23 @@ QJsonObject AiBridgeServer::toolCreateDoor(const QJsonObject &args) {
       used.insert(QStringLiteral("width"), PlanDoorSimpleTool::globalH());
       break;
     }
+    case FamSliding: {
+      // 미서기문: 평면도어 탭 "미서기문"과 같은 도구(창 도구의 variant 5)
+      tool = new PlanWindowTool(nullptr, PlanWindowTool::kVariantSlidingDoor, 2);
+      m_ctx->startTool(tool); // 이때 도면 기본값(DoorW 등)과 도어 레이어가 로드된다
+      bk.oldH = PlanWindowTool::globalWDoor();
+      bk.oldUse = PlanWindowTool::useWallThickness();
+      bk.oldPreset = PlanWindowTool::presetWallPosition();
+      if (hasWidth)
+        PlanWindowTool::setGlobalWDoor(width);
+      // 입력값 모드 + 벽 위치 미리 지정: 문틀(Win5)이 벽보다 얇으므로
+      // 선택창 없이 position 위치에 놓고, 벽선이 문틀보다 나온 쪽 끝을 마감선으로 막는다.
+      PlanWindowTool::setUseWallThickness(false);
+      PlanWindowTool::setPresetWallPosition(slidingPos);
+      used.insert(QStringLiteral("width"), PlanWindowTool::globalWDoor());
+      used.insert(QStringLiteral("position"), position);
+      break;
+    }
     }
 
     OpeningHeights::setOverride(hasSill, sillHeight, hasOpenH, openingHeight);
@@ -1750,6 +1788,11 @@ QJsonObject AiBridgeServer::toolCreateDoor(const QJsonObject &args) {
       break;
     case FamSimple:
       PlanDoorSimpleTool::setGlobalH(bk.oldH);
+      break;
+    case FamSliding:
+      PlanWindowTool::setGlobalWDoor(bk.oldH);
+      PlanWindowTool::setUseWallThickness(bk.oldUse);
+      PlanWindowTool::setPresetWallPosition(bk.oldPreset);
       break;
     }
     m_ctx->finishCurrentTool(); // 도구는 연속 배치 상태로 남으므로 종료
@@ -1810,6 +1853,20 @@ QJsonObject AiBridgeServer::toolCreateWindow(const QJsonObject &args) {
     return fail(QStringLiteral("width(창 폭, mm)는 100 이상이어야 합니다."));
   const bool hasDouble = args.contains(QStringLiteral("double"));
 
+  // 창 위치: 화면에서 그릴 때와 같은 입력값 모드로 그린다.
+  //   창이 벽보다 두꺼우면 도구가 알아서 내벽 기준(Win1 만큼 실내로 돌출),
+  //   얇으면(상미서기 등) position 으로 벽 안 위치를 고르고 남는 쪽 벽 끝은 마감선으로 막는다.
+  const QString position = args.value(QStringLiteral("position")).toString(QStringLiteral("inner"));
+  int presetPos = 0;
+  if (position == QLatin1String("inner"))
+    presetPos = 1;        // WallPositionDialog::Inner (안쪽 벽면 = hinge 쪽)
+  else if (position == QLatin1String("center"))
+    presetPos = 2;        // WallPositionDialog::Center
+  else if (position == QLatin1String("outer"))
+    presetPos = 3;        // WallPositionDialog::Outer
+  else
+    return fail(QStringLiteral("position 은 inner, center, outer 중 하나입니다."));
+
   // [3D] 개구부 높이 (생략하면 도면 기본값: 창 900/1200)
   double sillHeight = 0.0, openingHeight = 0.0;
   bool hasSill = false, hasOpenH = false;
@@ -1827,6 +1884,7 @@ QJsonObject AiBridgeServer::toolCreateWindow(const QJsonObject &args) {
 
     const bool oldUse = PlanWindowTool::useWallThickness();
     const bool oldDouble = PlanWindowTool::sashDouble();
+    const int oldPreset = PlanWindowTool::presetWallPosition();
     const double oldW = sashes == 4   ? PlanWindowTool::globalW4()
                         : sashes == 3 ? PlanWindowTool::globalW3()
                                       : PlanWindowTool::globalW();
@@ -1840,7 +1898,9 @@ QJsonObject AiBridgeServer::toolCreateWindow(const QJsonObject &args) {
     }
     if (hasDouble)
       PlanWindowTool::setSashDouble(args.value(QStringLiteral("double")).toBool());
-    PlanWindowTool::setUseWallThickness(true);
+    // 입력값 모드 + 벽 위치 미리 지정 (선택창 없이 사람이 그린 것과 같은 결과)
+    PlanWindowTool::setUseWallThickness(false);
+    PlanWindowTool::setPresetWallPosition(presetPos);
     tool->refreshVariant();
     usedWidth = hasWidth ? width : oldW;
     usedDouble = PlanWindowTool::sashDouble();
@@ -1852,6 +1912,7 @@ QJsonObject AiBridgeServer::toolCreateWindow(const QJsonObject &args) {
     OpeningHeights::clearOverride();
 
     PlanWindowTool::setUseWallThickness(oldUse);
+    PlanWindowTool::setPresetWallPosition(oldPreset);
     PlanWindowTool::setSashDouble(oldDouble);
     if (hasWidth) {
       if (sashes == 4)
@@ -1874,6 +1935,7 @@ QJsonObject AiBridgeServer::toolCreateWindow(const QJsonObject &args) {
   used.insert(QStringLiteral("width"), usedWidth);
   used.insert(QStringLiteral("kind"), kind);
   used.insert(QStringLiteral("sashes"), sashes);
+  used.insert(QStringLiteral("position"), position);
   if (variant == 1)
     used.insert(QStringLiteral("double"), usedDouble);
   used.insert(QStringLiteral("wallThickness"), thickness);
@@ -2199,12 +2261,33 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
       {"N", QPointF(x0, y1), QPointF(1, 0), QPointF(0, -1), x1 - x0},
       {"W", QPointF(x0, y0), QPointF(0, 1), QPointF(1, 0), y1 - y0}};
 
+  // 문·창 항목에서 쓰는 키 (그 밖의 키는 무시되므로 warnings 로 알린다)
+  static const char *const kDoorKeys[] = {"side", "offset", "width", "width1", "width2", "swing",
+                                          "hingeAt", "style", "kind", "wings", "position"};
+  static const char *const kWindowKeys[] = {"side", "offset", "width", "sashes", "double",
+                                            "kind", "position"};
+  QJsonArray openingsMade;   // 실제로 만들어진 문·창 (이름·종류·벽 위치) — 결과 확인용
+
   for (int pass = 0; pass < 2; ++pass) {
     const QString key = pass == 0 ? QStringLiteral("doors") : QStringLiteral("windows");
     const QJsonArray list = args.value(key).toArray();
     for (int i = 0; i < list.size(); ++i) {
       const QJsonObject o = list.at(i).toObject();
       const QString label = QStringLiteral("%1[%2]").arg(key).arg(i);
+      // 모르는 키 경고 (예: 지원하지 않는 값을 넣고 적용된 줄 아는 일을 막는다)
+      {
+        const QStringList keys = o.keys();
+        for (int k = 0; k < keys.size(); ++k) {
+          bool known = false;
+          const int n = pass == 0 ? int(sizeof(kDoorKeys) / sizeof(kDoorKeys[0]))
+                                  : int(sizeof(kWindowKeys) / sizeof(kWindowKeys[0]));
+          for (int j = 0; j < n && !known; ++j)
+            known = keys.at(k) == QLatin1String(pass == 0 ? kDoorKeys[j] : kWindowKeys[j]);
+          if (!known)
+            warnings.append(QStringLiteral("%1: '%2' 는 쓰이지 않는 키입니다(무시됨).")
+                                .arg(label, keys.at(k)));
+        }
+      }
       const QString sideName = o.value(QStringLiteral("side")).toString().toUpper();
       int si = -1;
       for (int k = 0; k < 4; ++k)
@@ -2218,10 +2301,11 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
       const QString doorKind =
           (pass == 0) ? o.value(QStringLiteral("kind")).toString() : QString();
       const bool kindRevolving = (doorKind == QLatin1String("revolving"));
+      const bool kindSliding = (doorKind == QLatin1String("sliding"));   // 미서기문 기본 폭 1800
       const bool hasSplit = (pass == 0) && (o.contains(QStringLiteral("width1")) ||
                                             o.contains(QStringLiteral("width2")));
       double w = o.value(QStringLiteral("width")).toDouble(
-          pass == 0 ? (kindRevolving ? 2400.0 : 900.0) : 1200.0);
+          pass == 0 ? (kindRevolving ? 2400.0 : kindSliding ? 1800.0 : 900.0) : 1200.0);
       if (hasSplit && !o.contains(QStringLiteral("width")) &&
           o.contains(QStringLiteral("width1")) && o.contains(QStringLiteral("width2")))
         w = o.value(QStringLiteral("width1")).toDouble() +
@@ -2241,8 +2325,14 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
       const double a = (dirSign > 0) ? offset : offset + w;
       const QPointF centerPt(sg.start.x() + sg.u.x() * a, sg.start.y() + sg.u.y() * a);
       const QPointF run(sg.u.x() * dirSign, sg.u.y() * dirSign);
-      // P2 쪽(문이 열리거나 창 두께가 향하는 쪽): 문은 안쪽/바깥쪽, 창은 안쪽
-      const double inSign = (pass == 0 && swingOut) ? -1.0 : 1.0;
+      // P2 쪽: 문은 열리는 쪽(swing in = 방 안쪽, out = 바깥쪽).
+      // 창은 창 도구 규칙(P1 = 안쪽 벽면, P2 = 외벽 두께측정 점)에 맞춰 바깥쪽.
+      double inSign = 1.0;
+      if (pass == 0 && !kindSliding)
+        inSign = swingOut ? -1.0 : 1.0;
+      else
+        inSign = -1.0;   // 창·미서기문: P2 를 방 바깥 벽면으로 → P1 은 방 안쪽 벽면
+                         //   (position inner = 이 방 쪽 벽면, outer = 반대쪽 벽면, center = 벽 두께 가운데)
       const QPointF dir(sg.inward.x() * inSign, sg.inward.y() * inSign);
       // P1 은 P2 의 반대쪽 벽면 위
       const QPointF p1(centerPt.x() - dir.x() * t * 0.5, centerPt.y() - dir.y() * t * 0.5);
@@ -2274,6 +2364,9 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
           a2.insert(QStringLiteral("width2"), o.value(QStringLiteral("width2")));
         if (o.contains(QStringLiteral("wings")))
           a2.insert(QStringLiteral("wings"), o.value(QStringLiteral("wings")));
+        // 벽 두께 안 위치 (미서기문만 지원 — 다른 문이면 create_door 가 오류로 알려 준다)
+        if (o.contains(QStringLiteral("position")))
+          a2.insert(QStringLiteral("position"), o.value(QStringLiteral("position")));
       } else {
         if (o.contains(QStringLiteral("sashes")))
           a2.insert(QStringLiteral("sashes"), o.value(QStringLiteral("sashes")));
@@ -2281,13 +2374,36 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
           a2.insert(QStringLiteral("double"), o.value(QStringLiteral("double")));
         if (o.contains(QStringLiteral("kind")))
           a2.insert(QStringLiteral("kind"), o.value(QStringLiteral("kind")));
+        if (o.contains(QStringLiteral("position")))
+          a2.insert(QStringLiteral("position"), o.value(QStringLiteral("position")));
       }
+      const QList<QString> symBeforeOpening = scene->symbolRegistry()->allSymbols().keys();
       const QJsonObject r = pass == 0 ? toolCreateDoor(a2) : toolCreateWindow(a2);
       if (r.value(QStringLiteral("ok")).toBool()) {
         if (pass == 0)
           ++doorsMade;
         else
           ++windowsMade;
+        // 새로 등록된 심볼의 이름·벽 위치를 결과에 남긴다 (WallPosMode 1=안쪽 2=중앙 3=바깥)
+        const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+          if (symBeforeOpening.contains(it.key()))
+            continue;
+          QJsonObject op;
+          op.insert(QStringLiteral("item"), label);
+          op.insert(QStringLiteral("name"), it.value().name);
+          op.insert(QStringLiteral("kind"), r.value(QStringLiteral("paramsUsed")).toObject()
+                                                .value(QStringLiteral("kind")).toString(
+                                                    o.value(QStringLiteral("kind")).toString()));
+          const QJsonValue pos = r.value(QStringLiteral("paramsUsed")).toObject()
+                                     .value(QStringLiteral("position"));
+          if (!pos.isUndefined())
+            op.insert(QStringLiteral("position"), pos);
+          if (it.value().props.contains(QStringLiteral("WallPosMode")))
+            op.insert(QStringLiteral("wallPosMode"),
+                      it.value().props.value(QStringLiteral("WallPosMode")).toInt());
+          openingsMade.append(op);
+        }
       } else {
         warnings.append(label + QStringLiteral(": ") + r.value(QStringLiteral("error")).toString());
       }
@@ -2331,6 +2447,7 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
   room.insert(QStringLiteral("wallChains"), wallChains);
   room.insert(QStringLiteral("doors"), doorsMade);
   room.insert(QStringLiteral("windows"), windowsMade);
+  room.insert(QStringLiteral("openings"), openingsMade);
   room.insert(QStringLiteral("label"), labelMade);
   result.insert(QStringLiteral("room"), room);
   if (!warnings.isEmpty())
@@ -2780,6 +2897,30 @@ Layer *AiBridgeServer::ensureLayer(const QString &name, bool *created) {
 }
 
 // 블록 목록: 분류를 주면 이름·크기·미리보기 모음 이미지를, 생략하면 분류 목록을 돌려준다.
+// 블록 이름표 (blocks/descriptions.json: 분류 → 블록 이름 → 설명).
+//   블록 이름(ft1, tp06 …)만으로는 무엇인지 알 수 없어 미리보기 그림을 잘못 읽는 일이 생기므로
+//   설명을 글로 함께 돌려준다. 파일이 없거나 항목이 없으면 빈 객체.
+static QJsonObject loadBlockDescriptions(const QString &root, const QString &category)
+{
+  QFile f(root + QStringLiteral("/descriptions.json"));
+  if (!f.open(QIODevice::ReadOnly))
+    return QJsonObject();
+  const QJsonObject all = QJsonDocument::fromJson(f.readAll()).object();
+  // 분류 이름은 대소문자 무시로 찾는다
+  const QStringList keys = all.keys();
+  for (int i = 0; i < keys.size(); ++i)
+    if (keys.at(i).compare(category, Qt::CaseInsensitive) == 0)
+      return all.value(keys.at(i)).toObject();
+  return QJsonObject();
+}
+
+// 미리보기 칸에 넣을 짧은 이름: 설명에서 괄호 앞부분 (예: "더블 침대 (협탁 1)" → "더블 침대")
+static QString shortBlockDescription(const QString &desc)
+{
+  const int p = desc.indexOf(QLatin1Char('('));
+  return (p > 0 ? desc.left(p) : desc).trimmed();
+}
+
 QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
   const QString root = blocksRoot();
   if (root.isEmpty())
@@ -2817,6 +2958,7 @@ QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
     return fail(QStringLiteral("파일 관리자를 사용할 수 없습니다."));
 
   const QStringList names = blockNames(category);
+  const QJsonObject descriptions = loadBlockDescriptions(root, category);
   QJsonArray blocks;
   struct Cell {
     QString label;
@@ -2831,6 +2973,9 @@ QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
     QList<CadItem *> items = fm->importBlock(path, &origLayer);
     QJsonObject o;
     o.insert(QStringLiteral("name"), names.at(i));
+    const QString desc = descriptions.value(names.at(i)).toString();
+    if (!desc.isEmpty())
+      o.insert(QStringLiteral("description"), desc);
     QString sizeText = QStringLiteral("?");
     if (!items.isEmpty()) {
       bool hasAttr = false;
@@ -2865,6 +3010,8 @@ QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
 
     Cell cell;
     cell.label = names.at(i) + QStringLiteral("  ") + sizeText;
+    if (!desc.isEmpty())
+      cell.label += QStringLiteral("  ") + shortBlockDescription(desc);
     cell.thumb = fm->loadThumbnail(path);
     cells.append(cell);
   }
@@ -2907,8 +3054,9 @@ QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
   if (sheet.save(sheetPath))
     result.insert(QStringLiteral("sheetPath"), sheetPath);
   result.insert(QStringLiteral("note"),
-                QStringLiteral("sizeMm 는 선 두께가 포함된 근사값입니다. 미리보기 이미지의 "
-                               "이름·크기로 어떤 블록인지 확인하고 insert_block 으로 삽입하세요."));
+                QStringLiteral("블록은 description(이름표)으로 고르고, 미리보기 이미지는 방향·모양 "
+                               "확인용으로만 본다(그림만 보고 종류를 추측하지 말 것). description 이 "
+                               "없는 블록은 이미지로 확인한다. sizeMm 는 선 두께가 포함된 근사값입니다."));
   return result;
 }
 
@@ -4596,18 +4744,182 @@ QJsonObject AiBridgeServer::toolCreateLayer(const QJsonObject &args) {
 // 그룹 이름표와 레이아웃 스펙 (build_plan)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// snapshot 이후 새로 생긴 최상위 객체(블록 내부 자식 제외)에 그룹 이름표를 붙인다
+// ── 일반 선(다중선 아님) 벽 조각 도우미 ─────────────────────────────────────
+// 문·창 도구는 일반 선 벽을 자를 때 원래 선을 지우고 양쪽 조각을 새로 만든다.
+// piece 가 original 과 같은 직선 위에 있고 original 구간 안에 들어 있으면 true (= 잘린 조각).
+static bool isPieceOfLine(const MyLine &piece, const MyLine &original)
+{
+    const double tol = 1.0;   // mm
+    const double ox = original.start.x, oy = original.start.y;
+    const double dx = original.end.x - ox, dy = original.end.y - oy;
+    const double len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-6)
+        return false;
+    const double ux = dx / len, uy = dy / len;
+    // 조각 두 끝점이 원래 선의 직선 위(수직 거리 tol 이내)이고, 구간 [0, len] 안이어야 한다
+    const MyVector ends[2] = { piece.start, piece.end };
+    for (int k = 0; k < 2; ++k) {
+        const double px = ends[k].x - ox, py = ends[k].y - oy;
+        const double along = px * ux + py * uy;
+        const double perp  = std::abs(px * uy - py * ux);
+        if (perp > tol || along < -tol || along > len + tol)
+            return false;
+    }
+    return true;
+}
+
+// 개구부 좌·우 일반 선 벽 조각 한 개 (restoreGeneralWallOpening 용)
+struct GeneralWallFrag {
+    LineItem *item = nullptr;
+    double    ly = 0.0;     // 개구부 쪽 끝점의 로컬 Y
+    MyVector  farEnd;       // 개구부 반대쪽 끝점(세계 좌표)
+    bool      used = false;
+};
+
+// 일반 선(다중선 아님) 벽의 개구부 복원.
+//   PlanDoorTool::restoreWallOpening 은 다중선 벽만 합치므로, 같은 규칙으로 일반 선도 합친다.
+//   로컬 좌표: x = 문·창 진행 방향(0..openingW), y = 벽 두께 방향. 문·창 심볼 소속 선(PD id)과
+//   다중선(ML id)은 건드리지 않는다. 합친 선은 왼쪽 조각의 레이어·펜·그룹 이름표를 이어받는다.
+static void restoreGeneralWallOpening(MyGraphicsScene *scene,
+                                      double ox, double oy, double c, double s2,
+                                      double openingW, double trimYLow, double trimYHigh,
+                                      double leftExt, double rightExt, QUndoStack *stack)
+{
+    const double EPS  = 5.0;
+    const double yTol = 15.0;
+    QList<GeneralWallFrag> leftFrags, rightFrags;
+    const QList<QGraphicsItem *> all = scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+        LineItem *li = dynamic_cast<LineItem *>(all.at(i));
+        if (!li)
+            continue;
+        if (!li->data(ML_DATA_GROUP_ID).toString().isEmpty())
+            continue;   // 다중선은 restoreWallOpening 이 처리
+        if (!li->data(PD_DATA_GROUP_ID).toString().isEmpty())
+            continue;   // 문·창 심볼의 선
+        const MyLine ln = li->getLine();
+        const double sdx = ln.end.x - ln.start.x, sdy = ln.end.y - ln.start.y;
+        const double slen = std::sqrt(sdx * sdx + sdy * sdy);
+        if (slen < 1e-9)
+            continue;
+        if (std::abs((sdx / slen) * c + (sdy / slen) * s2) < 0.99)
+            continue;   // 문·창 진행 방향과 평행한 선만
+        // 로컬 좌표
+        double lx1 = (ln.start.x - ox) * c + (ln.start.y - oy) * s2;
+        double ly1 = (ln.start.y - oy) * c - (ln.start.x - ox) * s2;
+        double lx2 = (ln.end.x - ox) * c + (ln.end.y - oy) * s2;
+        double ly2 = (ln.end.y - oy) * c - (ln.end.x - ox) * s2;
+        MyVector wLo = ln.start, wHi = ln.end;
+        if (lx1 > lx2) { qSwap(lx1, lx2); qSwap(ly1, ly2); qSwap(wLo, wHi); }
+        const double midLy = (ly1 + ly2) / 2.0;
+        if (midLy < trimYLow - yTol || midLy > trimYHigh + yTol)
+            continue;
+        GeneralWallFrag f;
+        f.item = li;
+        if (std::abs(lx2) < EPS || (leftExt > 0.0 && std::abs(lx2 + leftExt) < EPS)) {
+            f.ly = ly2; f.farEnd = wLo; leftFrags << f;            // 개구부 왼쪽 조각
+        } else if (std::abs(lx1 - openingW) < EPS ||
+                   (rightExt > 0.0 && std::abs(lx1 - (openingW + rightExt)) < EPS)) {
+            f.ly = ly1; f.farEnd = wHi; rightFrags << f;           // 개구부 오른쪽 조각
+        }
+    }
+    for (int i = 0; i < leftFrags.size(); ++i) {
+        for (int j = 0; j < rightFrags.size(); ++j) {
+            GeneralWallFrag &rf = rightFrags[j];
+            if (rf.used || std::abs(leftFrags.at(i).ly - rf.ly) > EPS)
+                continue;
+            if (rf.item->layerName() != leftFrags.at(i).item->layerName())
+                continue;
+            LineItem *merged = new LineItem(leftFrags.at(i).farEnd, rf.farEnd);
+            merged->setLayerName(leftFrags.at(i).item->layerName());
+            merged->setPen(leftFrags.at(i).item->pen());
+            merged->setData(kGroupDataKey, leftFrags.at(i).item->data(kGroupDataKey));
+            stack->push(new RemoveEntityCommand(scene, leftFrags.at(i).item));
+            stack->push(new RemoveEntityCommand(scene, rf.item));
+            stack->push(new AddEntityCommand(scene, merged));
+            rf.used = true;
+            break;
+        }
+    }
+}
+
+// 다중선 그룹 id → 그 벽선에 붙은 AI 그룹 이름표.
+//   only 가 있으면 그 집합 안의 객체만 본다(예: 호출 전 스냅샷).
+QHash<QString, QString> AiBridgeServer::wallGroupTags(MyGraphicsScene *scene,
+                                                      const QSet<QGraphicsItem *> *only) const {
+  QHash<QString, QString> tags;
+  const QList<QGraphicsItem *> all = scene->items();
+  for (int i = 0; i < all.size(); ++i) {
+    QGraphicsItem *item = all.at(i);
+    if (only && !only->contains(item))
+      continue;
+    LineItem *li = dynamic_cast<LineItem *>(item);
+    if (!li)
+      continue;
+    const QString mlId = li->data(ML_DATA_GROUP_ID).toString();
+    const QString tag = li->data(kGroupDataKey).toString();
+    if (!mlId.isEmpty() && !tag.isEmpty() && !tags.contains(mlId))
+      tags.insert(mlId, tag);
+  }
+  return tags;
+}
+
+// snapshot 이후 새로 생긴 최상위 객체(블록 내부 자식 제외)에 그룹 이름표를 붙인다.
+// 단, 문·창이 "다른 그룹의 벽"(예: aptwalls)을 잘라 생긴 벽 조각은 그 벽의 이름표를
+// 이어받는다. 그래야 방 그룹(aptrooms)을 다시 그릴 때 벽 조각이 함께 지워지지 않는다.
 int AiBridgeServer::tagNewItems(MyGraphicsScene *scene,
                                 const QSet<QGraphicsItem *> &before,
                                 const QString &group) {
-  int count = 0;
+  // 호출 전부터 있던 벽선(다중선)이 어느 그룹이었는지
+  const QHash<QString, QString> wallTags = wallGroupTags(scene, &before);
   const QList<QGraphicsItem *> all = scene->items();
+
+  // 이번 호출 중에 지워진 "다른 그룹"의 일반 선 (문·창이 자르면서 지운 원래 벽선 후보)
+  QSet<QGraphicsItem *> alive;
+  for (int i = 0; i < all.size(); ++i)
+    alive.insert(all.at(i));
+  QList<LineItem *> removedOther;
+  for (QSet<QGraphicsItem *>::const_iterator it = before.constBegin(); it != before.constEnd(); ++it) {
+    if (alive.contains(*it))
+      continue;
+    LineItem *li = dynamic_cast<LineItem *>(*it);   // 지워진 객체는 실행 취소용으로 살아 있다
+    if (!li || !li->data(ML_DATA_GROUP_ID).toString().isEmpty() ||
+        !li->data(PD_DATA_GROUP_ID).toString().isEmpty())
+      continue;
+    const QString tag = li->data(kGroupDataKey).toString();
+    if (!tag.isEmpty() && tag != group)
+      removedOther << li;
+  }
+
+  int count = 0;
   for (int i = 0; i < all.size(); ++i) {
     QGraphicsItem *item = all.at(i);
     if (before.contains(item) || !dynamic_cast<CadItem *>(item))
       continue;
     if (dynamic_cast<BlockItem *>(item->parentItem()) != nullptr)
       continue;
+    // 기존 벽의 조각이면 원래 벽 그룹 이름표를 그대로 둔다
+    const QString mlId = item->data(ML_DATA_GROUP_ID).toString();
+    if (!mlId.isEmpty() && wallTags.contains(mlId) && wallTags.value(mlId) != group) {
+      item->setData(kGroupDataKey, wallTags.value(mlId));
+      continue;
+    }
+    // 일반 선 벽의 조각: 지워진 다른 그룹 선의 구간 안에 같은 레이어로 놓였으면 그 이름표
+    LineItem *newLine = dynamic_cast<LineItem *>(item);
+    if (newLine && mlId.isEmpty() && item->data(PD_DATA_GROUP_ID).toString().isEmpty()) {
+      bool inherited = false;
+      for (int k = 0; k < removedOther.size(); ++k) {
+        if (removedOther.at(k)->layerName() != newLine->layerName())
+          continue;
+        if (!isPieceOfLine(newLine->getLine(), removedOther.at(k)->getLine()))
+          continue;
+        item->setData(kGroupDataKey, removedOther.at(k)->data(kGroupDataKey));
+        inherited = true;
+        break;
+      }
+      if (inherited)
+        continue;
+    }
     item->setData(kGroupDataKey, group);
     ++count;
   }
@@ -4631,8 +4943,117 @@ QList<QGraphicsItem *> AiBridgeServer::collectGroupItems(MyGraphicsScene *scene,
   return targets;
 }
 
+// 그룹 안의 문·창 심볼을 지운다: 마감선 제거 → 벽 개구부 복원 → 심볼 객체 제거 → 레지스트리 해제.
+// 속성창의 "문 삭제/창문 삭제"(PropertyDock::onDeleteSymbol)와 같은 순서다.
+// 복원으로 새로 생긴 벽선에는 원래 벽 그룹 이름표를 붙여 준다.
+int AiBridgeServer::releaseGroupOpenings(MyGraphicsScene *scene, const QString &group) {
+  SceneSymbolRegistry *reg = scene->symbolRegistry();
+  QUndoStack *stack = m_ctx->undoStack();
+  if (!reg || !stack)
+    return 0;
+
+  // 1) 이 그룹 객체가 속한 문·창 심볼 uuid 모으기
+  QStringList uuids;
+  const QList<QGraphicsItem *> targets = collectGroupItems(scene, group);
+  for (int i = 0; i < targets.size(); ++i) {
+    const QString uuid = targets.at(i)->data(PD_DATA_GROUP_ID).toString();
+    if (uuid.isEmpty() || uuids.contains(uuid) || !reg->hasSymbol(uuid))
+      continue;
+    if (!OpeningHeights::isOpeningType(reg->symbolInfo(uuid).type))
+      continue;
+    uuids << uuid;
+  }
+  if (uuids.isEmpty())
+    return 0;
+
+  // 복원 전 벽 이름표 지도와 스냅샷 (복원으로 생긴 병합선에 이름표를 이어 주기 위함)
+  const QHash<QString, QString> wallTags = wallGroupTags(scene);
+  const QSet<QGraphicsItem *> before = snapshotItems(scene);
+
+  for (int u = 0; u < uuids.size(); ++u) {
+    const QString uuid = uuids.at(u);
+    const SymbolInfo info = reg->symbolInfo(uuid);
+
+    // 심볼 객체와 마감선 분리 수집 (이름표와 무관하게 이 심볼 것은 모두)
+    QList<QGraphicsItem *> symbolItems, closingLines;
+    const QList<QGraphicsItem *> all = scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+      QGraphicsItem *it = all.at(i);
+      if (it->data(PD_DATA_GROUP_ID).toString() != uuid)
+        continue;
+      if (!it->data(PD_DATA_CLOSING_LINE).toString().isEmpty())
+        closingLines << it;
+      else
+        symbolItems << it;
+    }
+
+    // a. 마감선 제거
+    for (int i = 0; i < closingLines.size(); ++i)
+      stack->push(new RemoveEntityCommand(scene, closingLines.at(i)));
+
+    // b. 벽 개구부 복원 (좌·우 벽 조각을 한 선으로 합친다)
+    const QString wallGroupId = info.props.value(QStringLiteral("wallGroupId")).toString();
+    if (!wallGroupId.isEmpty()) {
+      const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
+      // 문은 H, 창(미서기문 포함 PlanWindow)은 W 가 개구부 너비
+      const bool windowType = OpeningHeights::isWindowType(info.type);
+      const double openingW = windowType ? info.props.value(QStringLiteral("W")).toDouble()
+                                         : info.props.value(QStringLiteral("H")).toDouble();
+      PlanDoorTool::restoreWallOpening(
+          scene, wallGroupId,
+          info.props.value(QStringLiteral("ox")).toDouble(),
+          info.props.value(QStringLiteral("oy")).toDouble(),
+          std::cos(ang), std::sin(ang),
+          openingW,
+          info.props.value(QStringLiteral("trimYLow")).toDouble(),
+          info.props.value(QStringLiteral("trimYHigh")).toDouble(),
+          stack,
+          info.props.value(QStringLiteral("SpaceExtL")).toDouble(),
+          info.props.value(QStringLiteral("SpaceExtR")).toDouble());
+    }
+    // b-2. 일반 선 벽의 개구부 복원 (기본 배치 aptwalls 처럼 create_line 으로 그린 벽)
+    {
+      const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
+      const bool windowType = OpeningHeights::isWindowType(info.type);
+      const double openingW = windowType ? info.props.value(QStringLiteral("W")).toDouble()
+                                         : info.props.value(QStringLiteral("H")).toDouble();
+      if (openingW > 0.0 && info.props.contains(QStringLiteral("trimYLow")))
+        restoreGeneralWallOpening(
+            scene,
+            info.props.value(QStringLiteral("ox")).toDouble(),
+            info.props.value(QStringLiteral("oy")).toDouble(),
+            std::cos(ang), std::sin(ang), openingW,
+            info.props.value(QStringLiteral("trimYLow")).toDouble(),
+            info.props.value(QStringLiteral("trimYHigh")).toDouble(),
+            info.props.value(QStringLiteral("SpaceExtL")).toDouble(),
+            info.props.value(QStringLiteral("SpaceExtR")).toDouble(),
+            stack);
+    }
+
+    // c. 심볼 객체 제거  d. 레지스트리 해제
+    for (int i = 0; i < symbolItems.size(); ++i)
+      stack->push(new RemoveEntityCommand(scene, symbolItems.at(i)));
+    stack->push(new UnregisterSymbolCommand(reg, uuid, info));
+  }
+
+  // 복원으로 생긴 병합 벽선에 원래 벽 그룹 이름표를 붙인다
+  const QList<QGraphicsItem *> after = scene->items();
+  for (int i = 0; i < after.size(); ++i) {
+    QGraphicsItem *it = after.at(i);
+    if (before.contains(it))
+      continue;
+    const QString mlId = it->data(ML_DATA_GROUP_ID).toString();
+    if (!mlId.isEmpty() && wallTags.contains(mlId))
+      it->setData(kGroupDataKey, wallTags.value(mlId));
+  }
+  return uuids.size();
+}
+
 // 이름표가 group 인 객체를 모두 지운다(실행 취소 가능). 호출 쪽에서 매크로로 묶는다.
+// 문·창 심볼은 먼저 벽 개구부를 메우고 지운다(벽이 끊긴 채 남지 않게).
 int AiBridgeServer::removeGroupItems(MyGraphicsScene *scene, const QString &group) {
+  const int removedOpenings = releaseGroupOpenings(scene, group);
+  Q_UNUSED(removedOpenings);
   const QList<QGraphicsItem *> targets = collectGroupItems(scene, group);
   for (int i = 0; i < targets.size(); ++i) {
     if (m_ctx->undoStack())
@@ -4955,6 +5376,13 @@ QJsonObject AiBridgeServer::toolBuildPlan(const QJsonObject &spec) {
       s.insert(QStringLiteral("error"), r.value(QStringLiteral("error")));
     if (r.contains(QStringLiteral("warnings")))
       s.insert(QStringLiteral("warnings"), r.value(QStringLiteral("warnings")));
+    {
+      // 문·창 결과 (이름·종류·벽 위치) — 사용자가 요청한 값이 실제로 적용됐는지 확인용
+      const QJsonArray ops = r.value(QStringLiteral("room")).toObject()
+                                 .value(QStringLiteral("openings")).toArray();
+      if (!ops.isEmpty())
+        s.insert(QStringLiteral("openings"), ops);
+    }
     steps.append(s);
     if (r.value(QStringLiteral("ok")).toBool()) {
       const QJsonObject room = r.value(QStringLiteral("room")).toObject();

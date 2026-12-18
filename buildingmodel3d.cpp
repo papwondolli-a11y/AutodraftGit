@@ -1,4 +1,5 @@
 #include "buildingmodel3d.h"
+#include "planwindowtool.h"
 
 #include "arcitem.h"
 #include "caditem.h"
@@ -192,9 +193,12 @@ bool openingRect(const QString &id, const SymbolInfo &info, OpeningDef &out)
         return false;
     out.id = id;
     out.info = info;
-    out.window = OpeningHeights::isWindowType(info.type);
-    double w = out.window ? pr.value(QStringLiteral("W")).toDouble()
-                          : pr.value(QStringLiteral("H")).toDouble();
+    // 미서기문(PlanWindow Variant 5)은 형상은 창 심볼이지만 개구부로는 문으로 센다.
+    const bool windowSymbol = OpeningHeights::isWindowType(info.type);   // 너비 키가 W 인 심볼
+    out.window = windowSymbol &&
+                 !PlanWindowTool::isSlidingDoorVariant(pr.value(QStringLiteral("Variant")).toInt());
+    double w = windowSymbol ? pr.value(QStringLiteral("W")).toDouble()
+                            : pr.value(QStringLiteral("H")).toDouble();
     if (w <= 0.0)
         w = pr.value(QStringLiteral("H1")).toDouble() + pr.value(QStringLiteral("H2")).toDouble();
     const double yL = pr.value(QStringLiteral("trimYLow")).toDouble();

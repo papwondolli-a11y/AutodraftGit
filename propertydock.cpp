@@ -1395,10 +1395,15 @@ void PropertyDock::showSymbolProperties(const SymbolInfo &info)
     m_extTable->setVisible(false);
     m_extTable2->setVisible(false);
 
+    // 미서기문: 심볼 종류는 PlanWindow(2상미서기 형상 공유)지만 Variant 5 로 문으로 다룬다
+    const bool isSlidingDoor = info.type == "PlanWindow" &&
+        PlanWindowTool::isSlidingDoorVariant(info.props.value("Variant", 0).toInt());
+
     if (m_deleteSymbolBtn) {
         const bool isAnyDoor = info.type == "PlanDoor" || info.type == "PlanDoorDouble" ||
                               info.type == "PlanDoorBiSwing" || info.type == "PlanDoorDoubleBiSwing" ||
-                              info.type == "PlanRevolvingDoor" || PlanDoorSimpleTool::isSimpleSymbolType(info.type);
+                              info.type == "PlanRevolvingDoor" || PlanDoorSimpleTool::isSimpleSymbolType(info.type) ||
+                              isSlidingDoor;
         const QString label = isAnyDoor ? tr("문 삭제") :
                               (info.type == "PlanWindow") ? tr("창문 삭제") :
                                                              tr("삭제");
@@ -1409,7 +1414,8 @@ void PropertyDock::showSymbolProperties(const SymbolInfo &info)
     // ── 공통 2행: 유형·이름 (읽기 전용) ─────────────────────────────────────
     struct RowDef { QString key; QString label; QString value; bool editable; };
     QList<RowDef> rows;
-    rows << RowDef{"Type", tr("유형"), formatSymbolType(info.type), false};
+    rows << RowDef{"Type", tr("유형"),
+                   isSlidingDoor ? tr("미서기문") : formatSymbolType(info.type), false};
     rows << RowDef{"Name", tr("이름"), info.name, false};
 
     const bool isAnyDoorType = info.type == "PlanDoor" || info.type == "PlanDoorDouble" ||
@@ -1436,21 +1442,25 @@ void PropertyDock::showSymbolProperties(const SymbolInfo &info)
         rows << RowDef{"V",         tr("문틀/벽 두께"), QString::number(info.props.value("V").toDouble(), 'f', 0), false};
         rows << RowDef{"WingCount", tr("날개 개수"), QString::number(info.props.value("WingCount").toInt()), false};
     } else if (info.type == "PlanWindow") {
-        rows << RowDef{"W",  tr("창문 너비"),  QString::number(info.props.value("W").toDouble(),  'f', 0), true};
+        rows << RowDef{"W",  isSlidingDoor ? tr("문 너비") : tr("창문 너비"),
+                       QString::number(info.props.value("W").toDouble(),  'f', 0), true};
         const int winVariant = info.props.value("Variant", 0).toInt();
         if (winVariant == 1 || winVariant == 2)   // 상단부만/연결형은 단창·복창 구분 없음
             rows << RowDef{"WinDouble", tr("창 구성"), "", false};
-        if (winVariant >= 1 && winVariant <= 3) {   // 전면창(연결형)은 유리선·짝 넓이 없음
+        if ((winVariant >= 1 && winVariant <= 3) || isSlidingDoor) {   // 전면창(연결형)은 유리선·짝 넓이 없음
             const int sh = qBound(2, info.props.value("Sashes", 2).toInt(), 4);
-            const QString sashLabel = (sh == 4) ? tr("안쪽창 넓이 (0=동일)")
+            const QString sashLabel = isSlidingDoor ? tr("슬라이딩 문짝 넓이 (0=동일)")
+                                    : (sh == 4) ? tr("안쪽창 넓이 (0=동일)")
                                     : (sh == 3) ? tr("중앙창 넓이 (0=동일)")
                                                 : tr("슬라이딩 창 넓이 (0=동일)");
             rows << RowDef{"Glass", tr("유리 표현"), "", false};
             rows << RowDef{"SashW", sashLabel,
                            QString::number(info.props.value("SashW").toDouble(), 'f', 0), true};
         }
-        rows << RowDef{"WinShapeHdr", tr("창문 형태"), "", false};
-        rows << RowDef{"WinShape",    "",              "", false};
+        if (!isSlidingDoor) {   // 미서기문은 창문 형태(7종) 교체 대상이 아니다
+            rows << RowDef{"WinShapeHdr", tr("창문 형태"), "", false};
+            rows << RowDef{"WinShape",    "",              "", false};
+        }
     }
 
     // [3D] 개구부 하단높이·높이 — 평면 형상과 무관하므로 편집해도 재생성하지 않는다
