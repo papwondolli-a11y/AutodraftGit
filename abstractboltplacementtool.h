@@ -62,6 +62,14 @@ protected:
     virtual bool mechPartInfo(double length, QString &type, QString &namePrefix,
                               QMap<QString, QVariant> &props) const;
 
+    // 이 도형을 외형선/골지름선/중심선이 아닌 다른 레이어에 둘 때 true 와 레이어 이름 (기본: false)
+    //   예) 기어 단면 해칭 → 해치 레이어. 펜은 그 레이어 펜을 통째로 쓴다.
+    virtual bool customLayerFor(QGraphicsItem *item, QString &layerName) const;
+
+    // 도형을 모두 씬에 넣은 뒤, 같은 undo 매크로 안에서 호출 (기본: 아무것도 안 함)
+    //   예) 기어 해칭을 단면 회전체(MechRevolve)로 등록
+    virtual void afterPlacement(const QList<QGraphicsItem *> &items, const QPointF &origin, double angleDeg);
+
     // activate() 맨 끝에서 호출 — 상태를 WaitPosition으로 되돌리고, logMessage가 비어있지
     // 않으면 커맨드독에 로그를 남긴 뒤 기준점 입력 프롬프트를 띄운다. logMessage는 보통
     // 서브클래스가 규격/길이를 포함해 직접 구성한 문자열이다(예: "볼트 배치 (M10 x 40)").

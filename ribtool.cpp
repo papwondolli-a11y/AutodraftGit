@@ -31,6 +31,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 int RibTool::countFor(double length, const RibParams &p)
 {
+    Q_UNUSED(p);
     const double w = kRibWidth;   // 가로 크기는 고정
     if (w <= 1e-9 || length < w) return 0;
     const double step = w;   // 간격 없이 이어 붙임

@@ -342,12 +342,24 @@ set(SOURCES
     nuttool.cpp
     nutsetupdialog.cpp
     washertool.cpp
+    gearcalc.cpp
+    gearprofile.cpp
+    gearsection.cpp
+    gearpreview.cpp
+    geardialog.cpp
+    geardrawsink.cpp
+    geartool.cpp
+    gearsectiondims.cpp
+    revolvesymmetry.cpp
+    autodimensioner.cpp
+    smartdimensiontool.cpp
     washersetupdialog.cpp
     keytool.cpp
     keysetupdialog.cpp
     bearingpickerdialog.cpp
     bearinglayer.cpp
     polygontool.cpp
+    angledlinetool.cpp
     rectangletool.cpp
     rectangledialog.cpp
     partplacement.cpp
@@ -713,12 +725,24 @@ set(HEADERS
     nuttool.h
     nutsetupdialog.h
     washertool.h
+    gearcalc.h
+    gearprofile.h
+    gearsection.h
+    gearpreview.h
+    geardialog.h
+    geardrawsink.h
+    geartool.h
+    gearsectiondims.h
+    revolvesymmetry.h
+    autodimensioner.h
+    smartdimensiontool.h
     washersetupdialog.h
     keytool.h
     keysetupdialog.h
     bearingpickerdialog.h
     bearinglayer.h
     polygontool.h
+    angledlinetool.h
     rectangletool.h
     rectangledialog.h
     partplacement.h

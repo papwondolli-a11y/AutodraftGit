@@ -71,6 +71,7 @@
 #include "trimtool.h"
 #include "wblocktool.h"
 #include "dimlineartool.h"
+#include "smartdimensiontool.h"
 #include "autocontinuousdimtool.h"
 #include "gridblubbletool.h"
 #include "dimmovetexttool.h"
@@ -92,8 +93,10 @@
 #include "nuttool.h"
 #include "washertool.h"
 #include "keytool.h"
+#include "geartool.h"
 #include "bearingpickerdialog.h"
 #include "polygontool.h"
+#include "angledlinetool.h"
 #include "placeparttool.h"
 #include "rectangletool.h"
 #include "stairplantool.h"
@@ -150,6 +153,10 @@ static CommandBase *createHexNutCommand(IAppContext *c) {
 
 static CommandBase *createWasherCommand(IAppContext *c) {
   return new ToolCommand<WasherTool>(c);
+}
+
+static CommandBase *createGearCommand(IAppContext *c) {
+  return new ToolCommand<GearTool>(c);
 }
 
 static CommandBase *createKeyCommand(IAppContext *c) {
@@ -236,6 +243,7 @@ static CommandBase *createRevolveBodyCommand(IAppContext *c) {
 static CommandBase *createCylinderCommand(IAppContext *c) {
   return new ToolCommand<CylinderTool>(c);
 }
+
 
 static CommandBase *createShaftCommand(IAppContext *c) {
   return new ToolCommand<ShaftTool>(c);
@@ -361,6 +369,9 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("draw.polygon", [](IAppContext *c) {
     return new ToolCommand<PolygonTool>(c);
   });
+  factory.registerCommand("draw.angledline", [](IAppContext *c) {
+    return new ToolCommand<AngledLineTool>(c);
+  });
   factory.registerCommand("mech3d.revolve", createRevolveBodyCommand);
   factory.registerCommand("mech3d.cylinder", createCylinderCommand);
   factory.registerCommand("mech3d.projection", createProjectionViewCommand);
@@ -387,6 +398,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mechtools.taperedrollerbearing", createTaperedRollerBearingCommand);
   factory.registerCommand("mechtools.thrustbearing", createThrustBearingCommand);
   factory.registerCommand("mechtools.bearinginsert", createBearingInsertCommand);
+  factory.registerCommand("mechtools.gear", createGearCommand);
   factory.registerCommand("draw.hatch", [](IAppContext *c) {
     return new ToolCommand<HatchTool>(c);
   });
@@ -568,6 +580,11 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
 
   factory.registerCommand("draw.linearDim", [](IAppContext *c) {
     return new ToolCommand<LinearDimensionTool>(c);
+  });
+
+  // 스마트 치수: 찍은 대상(선·두 선·원·호·점)으로 치수 종류를 정한다
+  factory.registerCommand("draw.smartDim", [](IAppContext *c) {
+      return new ToolCommand<SmartDimensionTool>(c);
   });
 
   factory.registerCommand("draw.dimlinear_hv", [](IAppContext *c) {
@@ -811,6 +828,15 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      tr(" 다각형 "), QString(":/icons/polygon.png"), QStringLiteral("pg"));
     mgr->registerCommand(factory.createCommand("draw.polygon", ctx), info,
                          "polygon");
+  }
+
+  {
+    // 각도선: 점 1, 2 → 위/아래 방향 점 3 → 각도 입력 → 1-꼭짓점, 2-꼭짓점 두 선
+    CommandInfo info(QStringLiteral("tab.draw.angledline"), tr("그리기"),
+                     tr(" 각도선 "), QString(":/icons/angledline.png"),
+                     QStringLiteral("al"));
+    mgr->registerCommand(factory.createCommand("draw.angledline", ctx), info,
+                         "angleline");
   }
 
   {
@@ -1132,6 +1158,14 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                        QStringLiteral("dis"));
       mgr->registerCommand(factory.createCommand("draw.dimstyle", ctx), info,
                            "dimstyle");
+  }
+
+  {
+      CommandInfo info(QStringLiteral("tab.dimension.smartDim"), tr(" 치수선 "),
+                       tr("스마트 치수"), QString(":/icons/dimlinear.png"),
+                       QStringLiteral("dim"));
+      mgr->registerCommand(factory.createCommand("draw.smartDim", ctx), info,
+                           "dim");
   }
 
   {
@@ -1956,6 +1990,14 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      tr("베어링 넣기"), QString(":/icons/deepgroovebearing.png"), QStringLiteral("bearingin"));
     mgr->registerCommand(factory.createCommand("mechtools.bearinginsert", ctx), info,
                          QStringLiteral("bearingin"));
+  }
+
+  // 평행축기어(스퍼/헬리컬): 설정창 → 피니언 중심 클릭 → 기어 방향 → 맞물림 배치 + 요목표
+  {
+    CommandInfo info(QStringLiteral("tab.mech.gear"), tr("기계 Tools"),
+                     tr("평행축기어"), QString(), QStringLiteral("gear"));
+    mgr->registerCommand(factory.createCommand("mechtools.gear", ctx), info,
+                         QStringLiteral("gear"));
   }
 
   {

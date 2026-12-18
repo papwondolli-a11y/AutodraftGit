@@ -29,6 +29,10 @@
 #include "scenesymbolregistry.h"
 #include "extrudetarget.h"
 
+#include "commanddock.h"
+#include <QCursor>
+#include <QGraphicsView>
+#include <QMenu>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -163,9 +167,23 @@ bool isPlateauExtremum(const QPolygonF &p, int k)
 
 // 측면도(축 방향으로 봄)에 원으로 보이는 꼭짓점 = 꺾인 모서리 + 곡면 윤곽 극값 + 평탄 극값(R 모서리 원통면)
 //   정면도 세로선(isEdgeVertex)에는 평탄 극값을 넣지 않는다 — R 접선 자리에 세로선이 생기면 안 됨
+// 축과 나란한 변(원통면)의 끝 꼭짓점인가 — 원통면은 축 방향에서 보면 원 (2026-12-17)
+//   보스·림 모서리를 양 끝 모두 R 로 다듬으면 꺾임도 극값도 없어 원이 빠지므로 따로 본다
+bool isAxialSegmentEnd(const QPolygonF &p, int k)
+{
+    const int n = p.size();
+    if (n < 3 || p.at(k).y() < 1e-6)
+        return false;
+    const QPointF cur = p.at(k), prev = p.at((k + n - 1) % n), next = p.at((k + 1) % n);
+    const double tol = 1e-6, minLen = 1e-3;
+    const bool axPrev = std::fabs(prev.y() - cur.y()) < tol && std::fabs(prev.x() - cur.x()) > minLen;
+    const bool axNext = std::fabs(next.y() - cur.y()) < tol && std::fabs(next.x() - cur.x()) > minLen;
+    return axPrev || axNext;
+}
+
 bool isSideCircleVertex(const QPolygonF &p, int k)
 {
-    return isEdgeVertex(p, k) || isPlateauExtremum(p, k);
+    return isEdgeVertex(p, k) || isPlateauExtremum(p, k) || isAxialSegmentEnd(p, k);
 }
 
 void addUniqueCircle(QList<double> &list, double r)
@@ -409,6 +427,154 @@ void addItem(IAppContext *ctx, MyGraphicsScene *scene, QGraphicsItem *item, cons
         ctx->undoStack()->push(new AddEntityCommand(scene, item));
     else
         scene->addItem(item);
+}
+
+// [평행축기어] 측면도 이 모양 (props GearSideTeeth: 1 전체, 2 일부 — GearToothPolar = 이 하나의 [반지름, 각]) (2026-12-17)
+//   이 중심선 각 ψ 는 측면도 안의 (u, n) 좌표로 잰다 (n 쪽 = 위). 이끝원(단면 꼭짓점 원)은 빼고 이 모양으로 바꾼다.
+//   전체: 이 모양 닫힌 폴리라인. 일부: 위쪽 이 N개 (GearPartialTeeth, 기본 4 — 양 끝은 이웃 이의 중심 = 이끝원 위에서 끊음) + 나머지 이끝원 호.
+void addGearSideTeeth(IAppContext *ctx, MyGraphicsScene *scene, const SymbolInfo &info, const QPointF &c,
+                      double angleDeg, ProjDrawing &d, const QString &viewId, const QString &visLayer,
+                      const QPen &visPen)
+{
+    const int mode = info.props.value(QStringLiteral("GearSideTeeth")).toInt();
+    const int z = info.props.value(QStringLiteral("GearZ")).toInt();
+    const double ra = info.props.value(QStringLiteral("GearTipDia")).toDouble() / 2.0;
+    if ((mode != 1 && mode != 2) || z < 3 || ra <= 0.0)
+        return;
+    const QJsonArray arr =
+        QJsonDocument::fromJson(info.props.value(QStringLiteral("GearToothPolar")).toString().toUtf8()).array();
+    QList<QPointF> tooth;                               // (반지름, 각)
+    for (int i = 0; i < arr.size(); ++i)
+        tooth << QPointF(arr.at(i).toArray().at(0).toDouble(), arr.at(i).toArray().at(1).toDouble());
+    if (tooth.size() < 3)
+        return;
+
+    // 이끝원 빼기 (같은 중심·반지름)
+    QList<ProjCircle> kept;
+    for (int i = 0; i < d.visibleCircles.size(); ++i) {
+        const ProjCircle &pc = d.visibleCircles.at(i);
+        if (std::fabs(pc.r - ra) < 1e-3 && QLineF(pc.c, c).length() < 1e-4)
+            continue;
+        kept << pc;
+    }
+    d.visibleCircles = kept;
+
+    const double ang = qDegreesToRadians(angleDeg);
+    const QPointF u(std::cos(ang), std::sin(ang));
+    const QPointF n(-std::sin(ang), std::cos(ang));
+    const double pitch = 2.0 * M_PI / z;
+    const double up = M_PI / 2.0;                       // n 쪽
+    EntityFactory *ef = ctx->entityFactory();
+    std::vector<MyVector> pts;
+    if (mode == 1) {
+        for (int j = 0; j < z; ++j) {
+            const double psi = up + j * pitch;          // 이 하나가 n 쪽 가운데
+            for (int k = 0; k < tooth.size(); ++k) {
+                const double r = tooth.at(k).x(), a = psi + tooth.at(k).y();
+                pts.push_back(MyVector(c + u * (r * std::cos(a)) + n * (r * std::sin(a))));
+            }
+        }
+        addItem(ctx, scene, ef->createPolyline(pts, true, visPen), visLayer, viewId);
+        return;
+    }
+
+    // 일부: 이 중심 ψ_j = up + (j − (N−1)/2)·pitch, j = 0..N−1 이 온전한 이 N개. 양 끝(j = −1, N)의 이 중심에서 끊는다.
+    // 이 수: 설정창 입력값 (없으면 4) — 잇수에 가까우면 아래에서 전체 표시로 바뀐다
+    const int nt = std::max(1, info.props.value(QStringLiteral("GearPartialTeeth"), 4).toInt());
+    const double aStart = up + (-1 - (nt - 1) / 2.0) * pitch;
+    const double aEnd = up + (nt - (nt - 1) / 2.0) * pitch;
+    if (aEnd - aStart >= 2.0 * M_PI - 1e-6) {           // 잇수가 적으면 전체와 같다
+        for (int j = 0; j < z; ++j)
+            for (int k = 0; k < tooth.size(); ++k) {
+                const double r = tooth.at(k).x(), a = up + j * pitch + tooth.at(k).y();
+                pts.push_back(MyVector(c + u * (r * std::cos(a)) + n * (r * std::sin(a))));
+            }
+        addItem(ctx, scene, ef->createPolyline(pts, true, visPen), visLayer, viewId);
+        return;
+    }
+    pts.push_back(MyVector(c + u * (ra * std::cos(aStart)) + n * (ra * std::sin(aStart))));
+    for (int j = -1; j <= nt; ++j) {
+        const double psi = up + (j - (nt - 1) / 2.0) * pitch;
+        for (int k = 0; k < tooth.size(); ++k) {
+            const double r = tooth.at(k).x(), a = psi + tooth.at(k).y();
+            if (a <= aStart + 1e-9 || a >= aEnd - 1e-9)
+                continue;
+            pts.push_back(MyVector(c + u * (r * std::cos(a)) + n * (r * std::sin(a))));
+        }
+    }
+    const QPointF pe = c + u * (ra * std::cos(aEnd)) + n * (ra * std::sin(aEnd));
+    const QPointF ps = c + u * (ra * std::cos(aStart)) + n * (ra * std::sin(aStart));
+    pts.push_back(MyVector(pe));
+    addItem(ctx, scene, ef->createPolyline(pts, false, visPen), visLayer, viewId);
+    // 나머지 이끝원: 끝 → 시작 (반시계)
+    addItem(ctx, scene, ef->createArc(c, pe, ps, visPen), visLayer, viewId);
+}
+
+// [평행축기어] 기어 회전체(props GearPitchDia)의 좌·우측면도에 피치원 + 키홈을 더한다 (2026-12-17)
+//   투상도는 단면 꼭짓점마다 원을 그리므로 이끝원·림·보스·구멍 원은 이미 있다. 피치원은 단면 꼭짓점이
+//   아니라서 따로 그리고, 축 구멍 원은 키홈 자리를 뺀 원호 + 키홈 세 변으로 바꾼다.
+//   측면도 안의 방향: 위 = 축의 왼쪽 법선 n (정면 단면의 위쪽), 옆 = 축 방향 u (도면에 놓인 측면도 기준)
+void addGearSideDetails(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid, const QString &viewId,
+                        int kind, double param, const QPointF &a0, double angleDeg, ProjDrawing &d,
+                        const QString &visLayer, const QPen &visPen, const QString &cenLayer, const QPen &cenPen)
+{
+    const SymbolInfo info = scene->symbolRegistry()->symbolInfo(partUuid);
+    const double pitchDia = info.props.value(QStringLiteral("GearPitchDia")).toDouble();
+    if (pitchDia <= 0.0)
+        return;
+    EntityFactory *ef = ctx->entityFactory();
+    const QPointF c = ProjectionView::anchorFor(kind, a0, angleDeg, param);
+    addItem(ctx, scene, ef->createCircle(c, pitchDia / 2.0, cenPen), cenLayer, viewId);
+    addGearSideTeeth(ctx, scene, info, c, angleDeg, d, viewId, visLayer, visPen);
+
+    const double bore = info.props.value(QStringLiteral("GearBore")).toDouble();
+    const double kb = info.props.value(QStringLiteral("GearKeyB")).toDouble();
+    const double kt = info.props.value(QStringLiteral("GearKeyT2")).toDouble();
+    const int side = info.props.value(QStringLiteral("GearKeySide")).toInt() < 0 ? -1 : 1;
+    const double r0 = bore / 2.0;
+    if (kb <= 0.0 || kt <= 0.0 || r0 <= 0.0 || kb / 2.0 >= r0)
+        return;
+    // 구멍 원 빼기 (같은 중심, 반지름 r0 또는 r0+t2)
+    //   단면에서 키홈을 그린 반쪽을 회전체로 쓰면(모서리 C·R 로 그 반쪽을 고른 경우) 구멍 가장자리가 r0+t2 → 그 원도 구멍 원
+    const double rk = r0 + kt;
+    QList<ProjCircle> kept;
+    bool removed = false;
+    for (int i = 0; i < d.visibleCircles.size(); ++i) {
+        const ProjCircle &pc = d.visibleCircles.at(i);
+        if ((std::fabs(pc.r - r0) < 1e-4 || std::fabs(pc.r - rk) < 1e-4) && QLineF(pc.c, c).length() < 1e-4) {
+            removed = true;
+            continue;
+        }
+        kept << pc;
+    }
+    if (!removed)
+        return;                                         // 구멍 원이 없으면(가려짐 등) 손대지 않음
+    d.visibleCircles = kept;
+    QList<ProjCircle> keptHidden;
+    for (int i = 0; i < d.hiddenCircles.size(); ++i) {
+        const ProjCircle &pc = d.hiddenCircles.at(i);
+        if ((std::fabs(pc.r - r0) < 1e-4 || std::fabs(pc.r - rk) < 1e-4) && QLineF(pc.c, c).length() < 1e-4)
+            continue;
+        keptHidden << pc;
+    }
+    d.hiddenCircles = keptHidden;
+
+    const double ang = qDegreesToRadians(angleDeg);
+    const QPointF u(std::cos(ang), std::sin(ang));
+    const QPointF nk = QPointF(-std::sin(ang), std::cos(ang)) * side;   // 키홈 쪽
+    const double hb = kb / 2.0;
+    const double yb = std::sqrt(r0 * r0 - hb * hb);
+    const QPointF p1 = c - u * hb + nk * yb;            // u 음(−) 쪽 원 위 점
+    const QPointF p2 = c - u * hb + nk * (r0 + kt);
+    const QPointF p3 = c + u * hb + nk * (r0 + kt);
+    const QPointF p4 = c + u * hb + nk * yb;
+    addItem(ctx, scene, ef->createLine(QLineF(p1, p2), visPen), visLayer, viewId);
+    addItem(ctx, scene, ef->createLine(QLineF(p2, p3), visPen), visLayer, viewId);
+    addItem(ctx, scene, ef->createLine(QLineF(p3, p4), visPen), visLayer, viewId);
+    // 키홈을 뺀 원호 (반시계): 키홈이 +n 쪽이면 p1 → p4, −n 쪽이면 p4 → p1
+    const QPointF s = (side > 0) ? p1 : p4;
+    const QPointF e = (side > 0) ? p4 : p1;
+    addItem(ctx, scene, ef->createArc(c, s, e, visPen), visLayer, viewId);
 }
 
 // 구멍을 받는 회전 부품 (측면도 구멍R·구멍P, 정면 구멍 단면 → 3D·투상도 연동): 단면 회전체·축
@@ -921,6 +1087,10 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
             *cl[l] = uniq;
         }
     }
+    // [평행축기어] 측면도: 피치원(가는 1점 쇄선) + 축 구멍 키홈 (GearTool 이 회전체 props 에 기록, 2026-12-17)
+    if (!plate && (kind == Left || kind == Right))
+        addGearSideDetails(ctx, scene, partUuid, viewId, kind, param, a0, angleDeg, d, visLayer, visPen,
+                           cenLayer, cenPen);
     for (int i = 0; i < d.visibleCircles.size(); ++i)
         addItem(ctx, scene, ef->createCircle(d.visibleCircles.at(i).c, d.visibleCircles.at(i).r, visPen), visLayer, viewId);
     for (int i = 0; i < d.hiddenCircles.size(); ++i)
@@ -1559,12 +1729,80 @@ bool ProjectionView::drawFrontHoles(IAppContext *ctx, MyGraphicsScene *scene, co
     return true;
 }
 
+namespace {
+// 회전 투상용: 두 구멍이 같은 무리(같은 측면도·같은 피치원·같은 구멍 모양)인가
+bool sameHoleGroup(const HoleFeature &a, const HoleFeature &b)
+{
+    const MyHole &p = a.hole;
+    const MyHole &q = b.hole;
+    return a.leftSide == b.leftSide && std::fabs(a.radiusFromAxis() - b.radiusFromAxis()) < 1e-3 &&
+           std::fabs(p.diameter - q.diameter) < 1e-6 && p.throughHole == q.throughHole &&
+           std::fabs(p.depth - q.depth) < 1e-6 && p.isThreaded == q.isThreaded && p.threadSpec == q.threadSpec &&
+           p.hasCounterbore == q.hasCounterbore && std::fabs(p.cbDiameter - q.cbDiameter) < 1e-6 &&
+           std::fabs(p.cbDepth - q.cbDepth) < 1e-6 && p.hasCountersink == q.hasCountersink &&
+           std::fabs(p.csDiameter - q.csDiameter) < 1e-6;
+}
+
+// 회전 투상 (KS·ISO 관례, 2026-12-17 사용자 결정):
+//   절단면(z = 0) 밖에 있는 피치원 구멍은 절단면으로 돌려 단면에 그린다.
+//   무리(sameHoleGroup)마다 위쪽(+y)·아래쪽(−y) 절단면에 하나씩 — 그 쪽 절단면에 이미 진짜 구멍이 있으면 더하지 않음.
+//   돌린 구멍은 원래 구멍의 groupId 를 그대로 써서 속성창 수정·다시 그리기 연동이 그대로 동작한다.
+//   (단면 표시만 바꿈 — 3D·측면도·평면도는 실제 위치 그대로)
+QList<HoleFeature> withRotatedHoles(const QList<HoleFeature> &holes)
+{
+    QList<HoleFeature> out;
+    QList<bool> used;
+    for (int i = 0; i < holes.size(); ++i)
+        used << false;
+    for (int i = 0; i < holes.size(); ++i) {
+        if (used.at(i))
+            continue;
+        // 이 구멍과 같은 무리를 모음
+        QList<int> group;
+        for (int j = i; j < holes.size(); ++j)
+            if (!used.at(j) && sameHoleGroup(holes.at(i), holes.at(j))) {
+                group << j;
+                used[j] = true;
+            }
+        bool upOnPlane = false, loOnPlane = false;          // 그 쪽 절단면에 진짜 구멍이 있는가
+        for (int k = 0; k < group.size(); ++k) {
+            const HoleFeature &hf = holes.at(group.at(k));
+            out << hf;                                      // 진짜 구멍은 그대로 (frontHoles 가 z = 0 인 것만 그림)
+            if (std::fabs(hf.z) <= 1e-3) {
+                if (hf.y > 1e-6)
+                    upOnPlane = true;
+                else if (hf.y < -1e-6)
+                    loOnPlane = true;
+            }
+        }
+        const HoleFeature &src = holes.at(group.first());
+        const double r = src.radiusFromAxis();
+        if (r < 1e-6)
+            continue;                                       // 축 위 구멍은 돌려도 같은 자리
+        if (!upOnPlane) {
+            HoleFeature rot = src;
+            rot.y = r;
+            rot.z = 0.0;
+            out << rot;
+        }
+        if (!loOnPlane) {
+            HoleFeature rot = src;
+            rot.y = -r;
+            rot.z = 0.0;
+            out << rot;
+        }
+    }
+    return out;
+}
+} // namespace
+
 QList<ProjectionView::FrontHole> ProjectionView::frontHoles(MyGraphicsScene *scene, const QString &partUuid,
                                                             const QList<RevolveLoop> &loops, const QPointF &a0,
                                                             double angleDeg)
 {
     QList<FrontHole> out;
-    const QList<HoleFeature> holes = holesOf(scene, partUuid);
+    // 절단면 밖의 피치원 구멍은 절단면으로 돌려서 함께 (회전 투상)
+    const QList<HoleFeature> holes = withRotatedHoles(holesOf(scene, partUuid));
     if (holes.isEmpty())
         return out;
     const double ang = qDegreesToRadians(angleDeg);
@@ -1628,6 +1866,7 @@ QList<SectionHole> ProjectionView::sectionHolesOf(MyGraphicsScene *scene, const 
                                                   const QList<RevolveLoop> &loops, const QPointF &a0,
                                                   double angleDeg)
 {
+    Q_UNUSED(partUuid);
     QList<SectionHole> out;
     if (!scene || loops.isEmpty())
         return out;
@@ -1974,6 +2213,7 @@ void auxExtrudeLines(MyGraphicsScene *scene, const QString &hostUuid, const QStr
                      int kind, double param, const QList<RevolveLoop> &loops, const QPointF &a0, double angleDeg,
                      QList<QLineF> &vis, QList<QLineF> &hid)
 {
+    Q_UNUSED(selfUuid);
     QPointF dn, e;
     revFaceAxes(kind, dn, e);
     const double ang = qDegreesToRadians(angleDeg);
@@ -2412,6 +2652,68 @@ bool ProjectionView::viewOfItem(MyGraphicsScene *scene, const QGraphicsItem *ite
         }
     }
     return false;
+}
+
+bool ProjectionView::hideableViewAt(MyGraphicsScene *scene, const QPointF &pos, QString &partUuid, QString &viewId)
+{
+    if (!scene)
+        return false;
+    // 클릭 위치에서 화면 5픽셀 안의 투상도 선·원을 찾음 (ProjectionHideTool::pickView 와 같은 기준)
+    double tol = 5.0;
+    if (!scene->views().isEmpty()) {
+        const double sc = std::abs(scene->views().constFirst()->viewportTransform().m11());
+        if (sc > 0.0001)
+            tol = 5.0 / sc;
+    }
+    const QList<QGraphicsItem *> items =
+        scene->items(QRectF(pos.x() - tol, pos.y() - tol, 2.0 * tol, 2.0 * tol), Qt::IntersectsItemShape);
+    for (int i = 0; i < items.size(); ++i)
+        if (viewOfItem(scene, items.at(i), partUuid, viewId))   // 정면 기록 선은 false (정면은 숨길 수 없음)
+            return true;
+    return false;
+}
+
+bool ProjectionView::hideViewFromMenu(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
+                                      const QString &viewId)
+{
+    if (!ctx || !scene)
+        return false;
+    QUndoStack *undo = ctx->undoStack();
+    if (undo)
+        undo->beginMacro(QObject::tr("투상도 숨기기"));
+    const bool ok = setViewConcealed(ctx, scene, partUuid, viewId, true);
+    if (undo)
+        undo->endMacro();
+    if (ok && ctx->commandDock())
+        ctx->commandDock()->logMessage(
+            QObject::tr("'%1' 투상도를 숨겼습니다. 측면도의 구멍은 그대로 연결됩니다 — 다시 보려면 3D 기계용 > 투상도 보이기.")
+                .arg(scene->symbolRegistry()->symbolInfo(partUuid).name),
+            CommandDock::Info);
+    return ok;
+}
+
+bool ProjectionView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos)
+{
+    if (!ctx || !scene)
+        return false;
+    QString part, viewId;
+    if (!hideableViewAt(scene, pos, part, viewId))
+        return false;
+
+    // 제목: "부품 이름 — 좌측면도" 처럼
+    int kind = -1;
+    const QJsonArray views = viewsOf(scene->symbolRegistry()->symbolInfo(part));
+    for (int i = 0; i < views.size(); ++i)
+        if (views.at(i).toObject().value(QStringLiteral("id")).toString() == viewId)
+            kind = views.at(i).toObject().value(QStringLiteral("kind")).toInt();
+    const QString partName = scene->symbolRegistry()->symbolInfo(part).name;
+    QMenu menu;
+    menu.addSection(kind >= 0 ? QStringLiteral("%1 — %2").arg(partName, kindName(kind)) : partName);
+    QAction *hide = menu.addAction(QObject::tr("투상도 숨기기"));
+    QAction *chosen = menu.exec(QCursor::pos());
+    if (chosen == hide)
+        hideViewFromMenu(ctx, scene, part, viewId);
+    return true;                                        // 고르지 않고 닫아도 메뉴는 띄웠음
 }
 
 bool ProjectionView::setViewConcealed(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,

@@ -103,6 +103,9 @@ public:
 
     // 회전체 부품의 현재 단면 경로 (해칭 방식 = 태그된 해칭, 영역 방식 = 다시 찾은 공간)와 기준점
     static bool partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref);
+    // 해치 방식 회전체에 해칭 없이 더하는 단면 (예: 기어 잇부분 — 단면도에서 해칭하지 않는 곳).
+    //   props["ExtraRegion"] 에 기준점(refX, refY) 기준 상대 좌표로 저장 → partPaths 가 해칭 단면에 더한다.
+    static QString extraRegionJson(const QPainterPath &pathFromRef);
 
     // 영역 방식 회전체의 경계 선인가 (2026-12-03, 속성 도크용) — 선에 부품 표시가 없으므로 모양으로 찾는다.
     //   선의 대부분(75% 이상)이 그 회전체 단면 공간의 경계(또는 축 반대쪽 미러 경계) 위에 있으면 그 UUID, 아니면 빈 문자열

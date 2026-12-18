@@ -864,6 +864,11 @@ void PartPathsCache::store(MyGraphicsScene *scene, const QString &uuid, bool ok,
     s_cacheEntries.insert(uuid, e);
 }
 
+QString RevolveProfile::extraRegionJson(const QPainterPath &pathFromRef)
+{
+    return regionJson(pathFromRef);
+}
+
 bool RevolveProfile::partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref)
 {
     // 작업 중 캐시에 있으면 그대로 (실패 결과도 기억)
@@ -889,6 +894,14 @@ bool RevolveProfile::computePartPaths(MyGraphicsScene *scene, const QString &uui
             return false;
         for (int i = 0; i < paths.size(); ++i)
             paths[i] = hatchLineRegion(scene, paths.at(i));
+        // 해칭 없이 더하는 단면 (기어 잇부분 등) — 해칭 기준점을 따라 옮긴다
+        const QString extra = info.props.value(QStringLiteral("ExtraRegion")).toString();
+        if (!extra.isEmpty()) {
+            QPainterPath ep = regionFromJson(extra);
+            ep.translate(ref);
+            if (!ep.isEmpty())
+                paths << ep;
+        }
         return true;
     }
 

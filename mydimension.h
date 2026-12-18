@@ -38,6 +38,11 @@ struct DimensionStyle {
   QString dimLineLayer = "";
   QString dimTextLayer = "";
   QString fontFamily = "Arial";
+  // 치수선 자동 생성(스마트 치수 영역) 방향: 상·하 = 가로 치수, 좌·우 = 세로 치수
+  bool autoDimTop = true;
+  bool autoDimBottom = false;
+  bool autoDimLeft = false;
+  bool autoDimRight = true;
 
   QJsonObject toJson() const {
     QJsonObject obj;
@@ -58,6 +63,10 @@ struct DimensionStyle {
     obj["dimLineLayer"] = dimLineLayer;
     obj["dimTextLayer"] = dimTextLayer;
     obj["fontFamily"] = fontFamily;
+    obj["autoDimTop"] = autoDimTop;
+    obj["autoDimBottom"] = autoDimBottom;
+    obj["autoDimLeft"] = autoDimLeft;
+    obj["autoDimRight"] = autoDimRight;
     return obj;
   }
 
@@ -100,6 +109,14 @@ struct DimensionStyle {
       s.dimTextLayer = obj["dimTextLayer"].toString();
     if (obj.contains("fontFamily"))
       s.fontFamily = obj["fontFamily"].toString();
+    if (obj.contains("autoDimTop"))
+      s.autoDimTop = obj["autoDimTop"].toBool();
+    if (obj.contains("autoDimBottom"))
+      s.autoDimBottom = obj["autoDimBottom"].toBool();
+    if (obj.contains("autoDimLeft"))
+      s.autoDimLeft = obj["autoDimLeft"].toBool();
+    if (obj.contains("autoDimRight"))
+      s.autoDimRight = obj["autoDimRight"].toBool();
     return s;
   }
 };

@@ -4,6 +4,8 @@
 #include "caditem.h"
 #include "commanddock.h"
 #include "edgefillet.h"
+#include "fillettool.h"
+#include "revolvesymmetry.h"
 #include "borechamfer.h"
 #include "holeitem.h"
 #include "plateview.h"
@@ -376,7 +378,33 @@ void ChamferTool::tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
             return;
         }
     }
+    // 회전체 단면 모서리 C: 선을 자른 뒤 그 부품의 해칭·투상도도 새 외형을 따르게 (실행 취소 한 단계)
+    //   대칭 편집(오른쪽 클릭 > 대칭 편집)이 켜져 있으면 거울 자리 모서리에도 같은 C
+    QRectF area = item1->sceneBoundingRect().united(item2->sceneBoundingRect());
+    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsNear(m_scene, area);
+    IAppContext *ctx = getContext();
+    QUndoStack *stack = ctx ? ctx->undoStack() : nullptr;
+    if (stack) stack->beginMacro(tr("Chamfer"));
     executeChamfer(item1, item2, p1, p2, trimLines);
+    QList<QPointF> done;
+    done << p1 << p2;
+    for (int i = 0; i < mirrors.size(); ++i) {
+        const QPointF q1 = mirrors.at(i).map(p1), q2 = mirrors.at(i).map(p2);
+        bool dup = false;                               // 대칭면 위 모서리(거울 자리가 같은 곳)는 한 번만
+        for (int k = 0; k + 1 < done.size() && !dup; k += 2)
+            dup = QLineF(done.at(k), q1).length() < 1e-6 && QLineF(done.at(k + 1), q2).length() < 1e-6;
+        if (dup)
+            continue;
+        CadItem *m1 = dynamic_cast<CadItem *>(itemAtPos(q1));
+        CadItem *m2 = dynamic_cast<CadItem *>(itemAtPos(q2));
+        if (!m1 || !m2 || m1 == m2)
+            continue;
+        area = area.united(m1->sceneBoundingRect()).united(m2->sceneBoundingRect());
+        executeChamfer(m1, m2, q1, q2, trimLines);
+        done << q1 << q2;
+    }
+    FilletTool::refreshRevolveHatches(ctx, m_scene, area);
+    if (stack) stack->endMacro();
 }
 
 void ChamferTool::executeChamfer(CadItem *item1, CadItem *item2,

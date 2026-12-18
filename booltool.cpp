@@ -757,11 +757,22 @@ bool BoolMenu::exec(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos
         menu.addSeparator();
         split = menu.addAction(QObject::tr("합치기 풀기"));
     }
+    // 판 투상도(측면도·평면도·보조 투상도) 선·원 위면 [투상도 숨기기] (2026-12-17) — 정면은 숨길 수 없어 안 보임
+    QAction *hideView = nullptr;
+    QString viewPart, viewId;
+    if (ProjectionView::hideableViewAt(scene, pos, viewPart, viewId)) {
+        menu.addSeparator();
+        hideView = menu.addAction(QObject::tr("투상도 숨기기"));
+    }
     show->setEnabled(hidden);
     hide->setEnabled(!hidden);
     QAction *chosen = menu.exec(QCursor::pos());
     if (!chosen)
         return true;
+    if (hideView && chosen == hideView) {
+        ProjectionView::hideViewFromMenu(ctx, scene, viewPart, viewId);
+        return true;
+    }
     if (split && chosen == split) {
         unbool(ctx, scene, a);
         return true;

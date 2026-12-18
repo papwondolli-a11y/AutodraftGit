@@ -225,6 +225,15 @@ void AbstractBoltPlacementTool::placeItemAndReset(double angleDeg, double length
             QString targetLayerName;
             QPen basePen;
             QGraphicsItem *layerRoot;
+            QString customLayer;
+            if (customLayerFor(gi, customLayer)) {
+                ci->setLayerName(customLayer);
+                ci->setPen(getLayerPen(customLayer));
+                QGraphicsItem *root = m_scene ? m_scene->getLayerRoot(customLayer) : nullptr;
+                if (root) gi->setParentItem(root);
+                ctx->undoStack()->push(new AddEntityCommand(m_scene, gi));
+                continue;
+            }
             if (isCenterline) {
                 targetLayerName = centerLayerName;
                 basePen = centerPen;
@@ -253,6 +262,7 @@ void AbstractBoltPlacementTool::placeItemAndReset(double angleDeg, double length
             if (layerRoot) gi->setParentItem(layerRoot);
             ctx->undoStack()->push(new AddEntityCommand(m_scene, gi));
         }
+        afterPlacement(items, m_origin, angleDeg);
         ctx->undoStack()->endMacro();
     } else if (m_scene) {
         for (int i = 0; i < items.size(); ++i) {
@@ -272,4 +282,17 @@ bool AbstractBoltPlacementTool::mechPartInfo(double length, QString &type, QStri
     Q_UNUSED(namePrefix);
     Q_UNUSED(props);
     return false;
+}
+
+bool AbstractBoltPlacementTool::customLayerFor(QGraphicsItem *item, QString &layerName) const {
+    Q_UNUSED(item);
+    Q_UNUSED(layerName);
+    return false;
+}
+
+void AbstractBoltPlacementTool::afterPlacement(const QList<QGraphicsItem *> &items, const QPointF &origin,
+                                               double angleDeg) {
+    Q_UNUSED(items);
+    Q_UNUSED(origin);
+    Q_UNUSED(angleDeg);
 }

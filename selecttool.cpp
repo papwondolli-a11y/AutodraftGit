@@ -10,6 +10,7 @@
 #include "mygraphicsscene.h"
 #include "partplacement.h"
 #include "projectionview.h"
+#include "revolvesymmetry.h"
 #include "shaftpick.h"
 #include "commanddock.h"
 #include "cylinderpart.h"
@@ -82,7 +83,13 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
     // 대칭면이 켜진 판의 측면도·평면도면 [반쪽 보기] (2026-12-05)
     if (HalfView::execContextMenu(getContext(), m_scene, pos))
       return;
-    BoolMenu::exec(getContext(), m_scene, pos);
+    if (BoolMenu::exec(getContext(), m_scene, pos))
+      return;
+    // 회전체 단면(해칭) 위면 [대칭 편집 > 좌우·상하 대칭] (2026-12-17)
+    if (RevolveSymmetry::execContextMenu(getContext(), m_scene, pos))
+      return;
+    // 그 밖의 투상도(회전체 측면도·평면도 등) 선·원이면 [투상도 숨기기] (2026-12-17)
+    ProjectionView::execContextMenu(getContext(), m_scene, pos);
     return;
   }
   if (button != Qt::LeftButton)

@@ -22,6 +22,8 @@
 #include "shaftdata.h"
 
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSet>
 #include <QSettings>
 #include <QtMath>
@@ -359,14 +361,6 @@ void addInternalThreadCutterAxis(QVector<QVector3D> &out, double a, double b, do
     addHelixSweepAxis(out, a, b, P, sec, ax, f);
 }
 
-// x 축과 나란한 암나사 커터 (중심 (cy, cz), x = a → b)
-void addInternalThreadCutter(QVector<QVector3D> &out, double a, double b, double ri, double R, double P,
-                             double cy, double cz, const Frame &f)
-{
-    addInternalThreadCutterAxis(out, a, b, ri, R, P,
-                                makeAxis(QVector3D(0.0f, float(cy), float(cz)), QVector3D(1.0f, 0.0f, 0.0f)), f);
-}
-
 // (t, r) 닫힌 단면(축 위 점에서 시작·끝)을 구멍 축 ax 둘레로 돌린 입체 (t = 입구 ax.o 에서 ax.e1 쪽 깊이)
 void addHoleRevolveAxis(QVector<QVector3D> &out, const std::vector<QPointF> &prof, const HoleAxis &ax, const Frame &f)
 {
@@ -389,13 +383,6 @@ void addHoleRevolveAxis(QVector<QVector3D> &out, const std::vector<QPointF> &pro
         }
     }
     appendOriented(out, tris, f);
-}
-
-// x 축과 나란한 구멍: 입구 x = xe, 중심 (cy, cz), dir = ±1 (x = xe + dir·t)
-void addHoleRevolve(QVector<QVector3D> &out, const std::vector<QPointF> &prof, double xe, double dir,
-                    double cy, double cz, const Frame &f)
-{
-    addHoleRevolveAxis(out, prof, makeAxis(QVector3D(float(xe), float(cy), float(cz)), QVector3D(float(dir), 0.0f, 0.0f)), f);
 }
 
 // 구멍 하나의 3D 커터 모양 — 그리기 탭 "구멍 단면"(HoleSectionGenerator::buildLines)과 같은 규칙
@@ -509,24 +496,6 @@ Model3DFitFeature fitFeature(const QVector3D &o, double dx, double dy, double x0
     ft.radius = radius;
     ft.hole = hole;
     return ft;
-}
-
-// x 축과 나란한 원기둥 (중심 yc, zc, 반지름 rr, x0~x1, 양 끝 막음) — 구멍 커터
-void addCylinderX(QVector<QVector3D> &out, double x0, double x1, double yc, double zc, double rr, const Frame &f)
-{
-    const int n = std::max(24, MechModel3D::radialSteps() / 2);
-    const QVector3D c0 = f.map(x0, yc, zc), c1 = f.map(x1, yc, zc);
-    for (int k = 0; k < n; ++k) {
-        const double t0 = 2.0 * M_PI * double(k) / n, t1 = 2.0 * M_PI * double(k + 1) / n;
-        const QVector3D A = f.map(x0, yc + rr * std::cos(t0), zc + rr * std::sin(t0));
-        const QVector3D B = f.map(x1, yc + rr * std::cos(t0), zc + rr * std::sin(t0));
-        const QVector3D C = f.map(x1, yc + rr * std::cos(t1), zc + rr * std::sin(t1));
-        const QVector3D D = f.map(x0, yc + rr * std::cos(t1), zc + rr * std::sin(t1));
-        addTri(out, A, D, C);   // 옆면 (revolveOpen 과 같은 순서 → 바깥 법선)
-        addTri(out, A, C, B);
-        addTri(out, c0, D, A);  // 왼쪽 끝 (−x)
-        addTri(out, c1, B, C);  // 오른쪽 끝 (+x)
-    }
 }
 
 // x = xe 평면 위 원판 (3D 보기용 구멍 입구 표시). plusX = 법선 +x
@@ -1757,6 +1726,109 @@ QList<Model3DMeshPart> MechModel3D::shaftParts(const ShaftParams &params, const 
 // ─────────────────────────────────────────────────────────────────────────────
 namespace {
 // 해칭 단면 회전체: 태그된 해칭들의 현재 경로로 단면을 다시 뽑는다 (해칭을 고치거나 옮기면 3D 도 따라감)
+// [평행축기어] 3D 보기: 모든 이 (2026-12-17)
+//   GearTool 이 등록한 기어는 잇부분(이뿌리원 ~ 이끝원)을 해칭 없는 ExtraRegion 으로 단면에 더해 둔다.
+//   돌리면 이끝원 원통이 되므로, 그 대신 이 모양(GearToothPolar, 이 하나 [반지름, 각])을 잇수만큼 돌려 만든
+//   고리 단면을 축 방향(이폭 x0 ~ x1)으로 밀어 올린 입체를 쓴다. 안쪽 벽은 이뿌리원 (몸통 바깥면과 맞닿음).
+//   부품 로컬: x = 축 방향, (y, z) = 축에 수직 — revolveParts 의 Frame 과 같다.
+bool gearToothPolar(const QMap<QString, QVariant> &pr, QList<QPointF> &tooth, int &z, double &rf)
+{
+    z = pr.value(QStringLiteral("GearZ")).toInt();
+    rf = pr.value(QStringLiteral("GearRootDia")).toDouble() / 2.0;
+    const QJsonArray arr =
+        QJsonDocument::fromJson(pr.value(QStringLiteral("GearToothPolar")).toString().toUtf8()).array();
+    tooth.clear();
+    for (int i = 0; i < arr.size(); ++i)
+        tooth << QPointF(arr.at(i).toArray().at(0).toDouble(), arr.at(i).toArray().at(1).toDouble());
+    return z >= 3 && rf > kEps && tooth.size() >= 3 &&
+           !pr.value(QStringLiteral("ExtraRegion")).toString().isEmpty();
+}
+
+// helixK = 축 방향 1mm 당 회전각 [rad] (헬리컬: tanβ / 피치원 반지름, + = 오른나사). 이폭 가운데 xm 이 기준.
+//   헬리컬이면 이폭을 얇게 잘라 조각마다 단면을 돌린다 (조각당 비틀림 ≤ 이 간격의 1/8).
+void appendGearTeeth(QVector<QVector3D> &out, const QList<QPointF> &tooth, int z, double rf, double x0, double x1,
+                     double helixK, const Frame &f)
+{
+    const double pitch = 2.0 * M_PI / z;
+    QVector<double> rr, aa;                              // 둘레 점 (각이 커지는 순서)
+    for (int j = 0; j < z; ++j)
+        for (int k = 0; k < tooth.size(); ++k) {
+            rr << std::max(rf, tooth.at(k).x());
+            aa << M_PI / 2.0 + j * pitch + tooth.at(k).y();
+        }
+    const int n = rr.size();
+    const double xm = (x0 + x1) / 2.0;
+    const double twist = std::fabs(helixK) * (x1 - x0);
+    const int slices = std::clamp(int(std::ceil(twist / (pitch / 8.0))), 1, 400);
+    // 조각 s 의 점: 반지름 r, 각 a + φ_s
+    QVector<double> xs, phi;
+    for (int s = 0; s <= slices; ++s) {
+        const double x = x0 + (x1 - x0) * s / slices;
+        xs << x;
+        phi << helixK * (x - xm);
+    }
+    auto P = [&](int s, int k) {
+        const double a = aa[k] + phi[s];
+        return f.map(xs[s], rr[k] * std::cos(a), rr[k] * std::sin(a));
+    };
+    auto Q = [&](int s, int k) {
+        const double a = aa[k] + phi[s];
+        return f.map(xs[s], rf * std::cos(a), rf * std::sin(a));
+    };
+    for (int k = 0; k < n; ++k) {
+        const int k1 = (k + 1) % n;
+        // 끝면 (x1 = +x 쪽, x0 = −x 쪽)
+        addTri(out, Q(slices, k), P(slices, k), P(slices, k1));
+        addTri(out, Q(slices, k), P(slices, k1), Q(slices, k1));
+        addTri(out, Q(0, k), P(0, k1), P(0, k));
+        addTri(out, Q(0, k), Q(0, k1), P(0, k1));
+        for (int s = 0; s < slices; ++s) {
+            // 바깥 치면 (바깥 법선)
+            addTri(out, P(s, k), P(s, k1), P(s + 1, k1));
+            addTri(out, P(s, k), P(s + 1, k1), P(s + 1, k));
+            // 안쪽 벽 (이뿌리원, 축 쪽 법선)
+            addTri(out, Q(s, k), Q(s + 1, k1), Q(s, k1));
+            addTri(out, Q(s, k), Q(s + 1, k), Q(s + 1, k1));
+        }
+    }
+}
+
+// [평행축기어] 3D 보기 키홈 (2026-12-17)
+//   3D 보기 창은 커터를 빼지 않으므로 구멍을 키홈 바닥 반지름 rk = r0 + t2 로 넓혀 돌리고,
+//   r0 ~ rk 사이 고리에서 키홈 폭(b)만큼 뺀 "C" 모양 단면을 구멍 길이(xa ~ xb)만큼 밀어 채운다.
+//   키홈 바닥은 넓힌 구멍면(rk), 옆벽은 이 C 모양의 양 끝면. keyAngle = 키홈 가운데 방향 (y = 0, z = π/2).
+void appendGearKeyway(QVector<QVector3D> &out, double r0, double rk, double b, double xa, double xb,
+                      double keyAngle, const Frame &f)
+{
+    const double hb = b / 2.0;
+    if (hb >= r0 || rk <= r0 || xb - xa <= kEps)
+        return;
+    const double dIn = std::asin(hb / r0), dOut = std::asin(hb / rk);
+    const int nSeg = std::max(48, MechModel3D::radialSteps());
+    auto at = [&](double x, double r, double a) { return f.map(x, r * std::cos(a), r * std::sin(a)); };
+    for (int i = 0; i < nSeg; ++i) {
+        const double ai0 = keyAngle + dIn + (2.0 * M_PI - 2.0 * dIn) * i / nSeg;
+        const double ai1 = keyAngle + dIn + (2.0 * M_PI - 2.0 * dIn) * (i + 1) / nSeg;
+        const double ao0 = keyAngle + dOut + (2.0 * M_PI - 2.0 * dOut) * i / nSeg;
+        const double ao1 = keyAngle + dOut + (2.0 * M_PI - 2.0 * dOut) * (i + 1) / nSeg;
+        const QVector3D Ia0 = at(xa, r0, ai0), Ia1 = at(xa, r0, ai1), Ib0 = at(xb, r0, ai0), Ib1 = at(xb, r0, ai1);
+        const QVector3D Oa0 = at(xa, rk, ao0), Oa1 = at(xa, rk, ao1), Ob0 = at(xb, rk, ao0), Ob1 = at(xb, rk, ao1);
+        addTri(out, Ib0, Ob0, Ob1);                      // +x 끝면
+        addTri(out, Ib0, Ob1, Ib1);
+        addTri(out, Ia0, Oa1, Oa0);                      // −x 끝면
+        addTri(out, Ia0, Ia1, Oa1);
+        addTri(out, Ia0, Ib1, Ia1);                      // 구멍면 (축 쪽 법선)
+        addTri(out, Ia0, Ib0, Ib1);
+    }
+    // 키홈 옆벽: 시작 쪽(각이 작은 쪽)은 키홈 쪽(각 감소 방향) 법선, 끝 쪽은 반대
+    const double aiS = keyAngle + dIn, aoS = keyAngle + dOut;
+    const double aiE = keyAngle + 2.0 * M_PI - dIn, aoE = keyAngle + 2.0 * M_PI - dOut;
+    addTri(out, at(xa, r0, aiS), at(xa, rk, aoS), at(xb, rk, aoS));
+    addTri(out, at(xa, r0, aiS), at(xb, rk, aoS), at(xb, r0, aiS));
+    addTri(out, at(xa, r0, aiE), at(xb, rk, aoE), at(xa, rk, aoE));
+    addTri(out, at(xa, r0, aiE), at(xb, r0, aiE), at(xb, rk, aoE));
+}
+
 void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, const SymbolInfo &info,
                    QHash<QString, int> &nameCount)
 {
@@ -1768,19 +1840,81 @@ void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, co
     const double dx = ref.x() - pr.value(QStringLiteral("refX")).toDouble();
     const double dy = ref.y() - pr.value(QStringLiteral("refY")).toDouble();
     const QPointF a0(pr.value(QStringLiteral("ox")).toDouble() + dx, pr.value(QStringLiteral("oy")).toDouble() + dy);
-    const double ang = qDegreesToRadians(pr.value(QStringLiteral("angleDeg")).toDouble());
+    const double angDeg = pr.value(QStringLiteral("angleDeg")).toDouble();
+    const double ang = qDegreesToRadians(angDeg);
     const QPointF a1 = a0 + QPointF(std::cos(ang), std::sin(ang)) * 100.0;
+    // 기어: 잇부분(마지막 경로 = ExtraRegion)은 돌리지 않고 이 모양 입체로 따로 세운다
+    QList<QPointF> tooth;
+    int gearZ = 0;
+    double gearRf = 0.0;
+    double tx0 = 0.0, tx1 = 0.0;
+    bool gearTeeth = gearToothPolar(pr, tooth, gearZ, gearRf) && paths.size() >= 2;
+    if (gearTeeth) {
+        const QList<RevolveLoop> band = RevolveProfile::sectionLoops(QList<QPainterPath>{paths.last()}, a0, a1,
+                                                                     RevolveProfile::SideUpper);
+        gearTeeth = !band.isEmpty();
+        if (gearTeeth) {
+            const QRectF bb = band.first().pts.boundingRect();
+            tx0 = bb.left();
+            tx1 = bb.right();
+            gearTeeth = tx1 - tx0 > kEps;
+        }
+        if (gearTeeth)
+            paths.removeLast();
+    }
     const QList<RevolveLoop> loops =
         RevolveProfile::sectionLoops(paths, a0, a1, pr.value(QStringLiteral("Side")).toInt());
+
+    // 기어 키홈: 구멍(반지름 r0) 꼭짓점을 키홈 바닥 rk 로 넓힌 단면으로 돌린다 (끼워맞춤 표시는 원래 단면 기준)
+    const double r0 = pr.value(QStringLiteral("GearBore")).toDouble() / 2.0;
+    const double keyB = pr.value(QStringLiteral("GearKeyB")).toDouble();
+    const double keyT = pr.value(QStringLiteral("GearKeyT2")).toDouble();
+    const double rk = r0 + keyT;
+    QList<RevolveLoop> meshLoops = loops;
+    double kxa = 1e300, kxb = -1e300;
+    if (r0 > kEps && keyB > kEps && keyT > kEps && keyB / 2.0 < r0) {
+        for (int i = 0; i < meshLoops.size(); ++i)
+            for (int k = 0; k < meshLoops[i].pts.size(); ++k) {
+                QPointF &p = meshLoops[i].pts[k];
+                if (std::fabs(p.y() - r0) < 1e-4 || std::fabs(p.y() - rk) < 1e-4) {   // 이미 키홈 쪽 단면이어도 같음
+                    p.setY(rk);
+                    kxa = std::min(kxa, p.x());
+                    kxb = std::max(kxb, p.x());
+                }
+            }
+    }
+    const bool keyway = kxb - kxa > kEps;
+
     QString name = info.name;
     const int n = ++nameCount[name];
     if (n > 1)
         name += QStringLiteral("(%1)").arg(n);
-    model.meshes << MechModel3D::revolveParts(loops, a0, pr.value(QStringLiteral("angleDeg")).toDouble(), name,
-                                              RevolveProfile::fitsFromJson(pr.value(QStringLiteral("Fits")).toString()),
-                                              ProjectionView::holesOf(scene, id),
-                                              ProjectionView::sectionHolesOf(scene, id, loops, a0,
-                                                                             pr.value(QStringLiteral("angleDeg")).toDouble()));
+    const QMap<QString, QString> fits = RevolveProfile::fitsFromJson(pr.value(QStringLiteral("Fits")).toString());
+    const QList<HoleFeature> holes = ProjectionView::holesOf(scene, id);
+    const QList<SectionHole> secHoles = ProjectionView::sectionHolesOf(scene, id, loops, a0, angDeg);
+    QList<Model3DMeshPart> parts = MechModel3D::revolveParts(keyway ? meshLoops : loops, a0, angDeg, name, fits,
+                                                             holes, secHoles);
+    if (keyway && !parts.isEmpty()) {
+        const QList<Model3DMeshPart> orig = MechModel3D::revolveParts(loops, a0, angDeg, name, fits, holes, secHoles);
+        if (!orig.isEmpty())
+            parts[0].fits = orig.first().fits;          // 구멍 끼워맞춤은 원래 지름(H7 등)으로
+    }
+    if (!parts.isEmpty() && !parts[0].groups.isEmpty()) {
+        const Frame f = makeFrame(a0, angDeg);
+        if (gearTeeth) {
+            // 헬리컬: 피니언 오른나사(+β), 기어 왼나사(−β) — GearTool 이 부호를 붙여 기록
+            const double beta = qDegreesToRadians(pr.value(QStringLiteral("GearHelixDeg")).toDouble());
+            const double rp = pr.value(QStringLiteral("GearPitchDia")).toDouble() / 2.0;
+            const double helixK = (rp > kEps && std::fabs(beta) > 1e-9) ? std::tan(beta) / rp : 0.0;
+            appendGearTeeth(parts[0].groups[0].tris, tooth, gearZ, gearRf, tx0, tx1, helixK, f);
+        }
+        if (keyway) {
+            // 키홈 쪽: GearKeySide > 0 이면 축 왼쪽 법선(로컬 +y) 쪽
+            const double keyAngle = pr.value(QStringLiteral("GearKeySide")).toInt() < 0 ? M_PI : 0.0;
+            appendGearKeyway(parts[0].groups[0].tris, r0, rk, keyB, kxa, kxb, keyAngle, f);
+        }
+    }
+    model.meshes << parts;
 }
 } // namespace
 

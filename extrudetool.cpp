@@ -523,7 +523,6 @@ void ExtrudeTool::mousePress(QPointF pos, Qt::MouseButton button)
 
 void ExtrudeTool::finishArea()
 {
-    IAppContext *ctx = getContext();
     QWidget *parent = QApplication::activeWindow();
     if (m_region.isEmpty()) {
         QMessageBox::warning(parent, tr("돌출"), tr("닫힌 공간을 찾지 못했습니다."));

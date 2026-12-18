@@ -231,6 +231,14 @@ public:
     // 숨기기(on = true)·보이기(false). undo 매크로 안에서 부를 것 (기록 변경 + 다시 그리기)
     static bool setViewConcealed(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
                                  const QString &viewId, bool on);
+    // 선택 도구 오른쪽 클릭: pos 근처(화면 5픽셀)에 투상도 선·원이 있으면 [투상도 숨기기] 메뉴 (2026-12-17).
+    //   메뉴를 띄웠으면 true (고르지 않고 닫아도 true), 투상도가 아니면 false (다른 메뉴로)
+    static bool execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos);
+    // pos 근처(화면 5픽셀)의 숨길 수 있는 투상도(정면 제외) → 부품·뷰. 판 메뉴(BoolMenu·HalfView)도 씀
+    static bool hideableViewAt(MyGraphicsScene *scene, const QPointF &pos, QString &partUuid, QString &viewId);
+    // 오른쪽 클릭 메뉴의 [투상도 숨기기] 실행: undo 매크로 + 숨기기 + 명령창 안내
+    static bool hideViewFromMenu(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
+                                 const QString &viewId);
     // 숨긴 투상도 목록
     static QList<ConcealedView> concealedViews(MyGraphicsScene *scene);
     // 숨긴 측면도 안 구멍(HoleItem)의 보이기 상태를 기록에 맞춤 (도면 불러온 뒤·숨기기/보이기·실행 취소 때)

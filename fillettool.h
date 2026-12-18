@@ -4,6 +4,7 @@
 #include "abstracttool.h"
 #include "myvector.h"
 #include <QPointF>
+#include <QRectF>
 
 class CadItem;
 class MyLine;
@@ -48,6 +49,10 @@ public:
     void mouseRelease(QPointF pos, Qt::MouseButton button) override;
     void keyPress(QKeyEvent *event) override;
     bool processCommand(const QString &command) override;
+
+    // 모서리를 다듬은(FILLET·CHAMFER) 자리의 회전체 단면(해칭 방식 MechRevolve, 평행축기어 포함) 해칭을
+    //   새 외형대로 다시 만들고 투상도를 다시 그림 — 부른 쪽의 실행 취소 묶음 안에서 부른다
+    static void refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area);
 
 private:
     void updatePrompt();

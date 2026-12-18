@@ -38,6 +38,12 @@ private:
     QDoubleSpinBox *m_extOffset;
     QDoubleSpinBox *m_extExtend;
 
+    // 치수선 자동 생성 방향 (스마트 치수 영역)
+    QCheckBox      *m_autoTop;
+    QCheckBox      *m_autoBottom;
+    QCheckBox      *m_autoLeft;
+    QCheckBox      *m_autoRight;
+
     // 화살표
     QDoubleSpinBox *m_arrowSize;
     QButtonGroup   *m_arrowStyleGroup;

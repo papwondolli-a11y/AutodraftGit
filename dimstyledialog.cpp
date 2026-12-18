@@ -144,6 +144,27 @@ void DimStyleDialog::setupUi()
 
     mainLayout->addWidget(geoGroup);
 
+    // ── 1-1. 치수선 자동 생성 (스마트 치수에서 영역을 잡았을 때 치수를 놓을 쪽) ──
+    QGroupBox   *autoGroup  = new QGroupBox(tr("치수선 자동 생성"), this);
+    QHBoxLayout *autoLayout = new QHBoxLayout(autoGroup);
+    m_autoTop    = new QCheckBox(tr("상"), autoGroup);
+    m_autoBottom = new QCheckBox(tr("하"), autoGroup);
+    m_autoLeft   = new QCheckBox(tr("좌"), autoGroup);
+    m_autoRight  = new QCheckBox(tr("우"), autoGroup);
+    m_autoTop->setToolTip(tr("위쪽 치수선 생성 (가로 치수)"));
+    m_autoBottom->setToolTip(tr("아래쪽 치수선 생성 (가로 치수)"));
+    m_autoLeft->setToolTip(tr("왼쪽 치수선 생성 (세로 치수)"));
+    m_autoRight->setToolTip(tr("오른쪽 치수선 생성 (세로 치수)"));
+    m_autoTop->setChecked(true);
+    m_autoRight->setChecked(true);
+    autoLayout->addWidget(m_autoTop);
+    autoLayout->addWidget(m_autoBottom);
+    autoLayout->addWidget(m_autoLeft);
+    autoLayout->addWidget(m_autoRight);
+    autoLayout->addStretch();
+    autoGroup->setToolTip(tr("스마트 치수에서 빈 곳을 두 번 찍어 영역을 잡으면 이 방향으로 치수를 자동으로 넣습니다."));
+    mainLayout->addWidget(autoGroup);
+
     // ── 1-2. 화살표 ──────────────────────────────────────────────────────────
     QGroupBox   *arrowGroup  = new QGroupBox(tr("화살표"), this);
     QVBoxLayout *arrowOuter  = new QVBoxLayout(arrowGroup);
@@ -337,6 +358,10 @@ DimensionStyle DimStyleDialog::getStyle() const
     s.suppressTrailingZeros = m_suppressZero->isChecked();
     s.suppressTrailingZerosTol = m_suppressTolZero->isChecked();
     s.useThousandSep = m_useThousandSep->isChecked();
+    s.autoDimTop      = m_autoTop->isChecked();
+    s.autoDimBottom   = m_autoBottom->isChecked();
+    s.autoDimLeft     = m_autoLeft->isChecked();
+    s.autoDimRight    = m_autoRight->isChecked();
     s.dimLineLayer    = m_dimLineLayer->currentData().toString();
     s.dimTextLayer    = m_dimTextLayer->currentData().toString();
 
@@ -363,6 +388,10 @@ void DimStyleDialog::setStyle(const DimensionStyle &style)
     m_suppressZero->setChecked(style.suppressTrailingZeros);
     m_suppressTolZero->setChecked(style.suppressTrailingZerosTol);
     m_useThousandSep->setChecked(style.useThousandSep);
+    m_autoTop->setChecked(style.autoDimTop);
+    m_autoBottom->setChecked(style.autoDimBottom);
+    m_autoLeft->setChecked(style.autoDimLeft);
+    m_autoRight->setChecked(style.autoDimRight);
 
     setDimScale(style.dimScale);
 

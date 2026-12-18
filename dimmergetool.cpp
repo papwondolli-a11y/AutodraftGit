@@ -66,7 +66,6 @@ bool DimMergeTool::dimDirection(const MyDimension *d, MyVector &dir) {
 
 bool DimMergeTool::processCommand(const QString &command) {
     QString cmd = command.trimmed().toLower();
-    IAppContext *ctx = getContext();
 
     if (m_state == WaitOption) {
         if (cmd == "n") {

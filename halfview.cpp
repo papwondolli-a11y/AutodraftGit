@@ -872,9 +872,21 @@ bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const Q
     }
     QAction *full = menu.addAction(tr("전체 보기로"));
     full->setEnabled(isHalf);
+    // 투상도 기록(측면도·평면도·보조 투상도)이면 [투상도 숨기기] (2026-12-17) — 단면 평면(sect:)은 해당 없음
+    QAction *hideView = nullptr;
+    QString viewPart, viewId;
+    if (ProjectionView::hideableViewAt(scene, pos, viewPart, viewId)) {
+        menu.addSeparator();
+        hideView = menu.addAction(tr("투상도 숨기기"));
+    }
     QAction *chosen = menu.exec(QCursor::pos());
     if (!chosen)
         return true;
+    if (hideView && chosen == hideView) {
+        cache.reset();                                  // 도면을 바꾸기 전에 캐시를 끝냄 (set 과 같은 규칙)
+        ProjectionView::hideViewFromMenu(ctx, scene, viewPart, viewId);
+        return true;
+    }
     QUndoStack *undo = ctx->undoStack();
     QString why;
     if (chosen == full) {

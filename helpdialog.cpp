@@ -63,6 +63,7 @@ const HelpChapter kChapters[] = {
         {"폴리라인", "draw.polyline"},
         {"사각형", "draw.rectangle"},
         {"다각형", "draw.polygon"},
+        {"각도선", "draw.angledline"},
         {"해칭", "draw.hatch"},
         {"스플라인", "draw.spline"},
         {"멀티중심선", "draw.gridcenter"},

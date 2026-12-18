@@ -13,7 +13,12 @@
 #include "edgefillet.h"
 #include "entityfactory.h"
 #include "gripitem.h"
+#include "hatchitem.h"
 #include "mechpartdata.h"
+#include "projectionview.h"
+#include "revolveprofile.h"
+#include "revolvesymmetry.h"
+#include "scenesymbolregistry.h"
 #include "myarc.h"
 #include "mycircle.h"
 #include "mygraphicsscene.h"
@@ -350,7 +355,77 @@ void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
             return;
         }
     }
+    // 회전체 단면 모서리 R: 선을 다듬은 뒤 그 부품의 해칭·투상도도 새 외형을 따르게 (실행 취소 한 단계)
+    //   대칭 편집(오른쪽 클릭 > 대칭 편집)이 켜져 있으면 거울 자리 모서리에도 같은 R
+    QRectF area = item1->sceneBoundingRect().united(item2->sceneBoundingRect());
+    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsNear(m_scene, area);
+    QUndoStack *stack = m_appContext ? m_appContext->undoStack() : nullptr;
+    if (stack) stack->beginMacro(tr("Fillet"));
     executeFillet(item1, item2, p1, p2, trimLines);
+    QList<QPointF> done;
+    done << p1 << p2;
+    for (int i = 0; i < mirrors.size(); ++i) {
+        const QPointF q1 = mirrors.at(i).map(p1), q2 = mirrors.at(i).map(p2);
+        bool dup = false;                               // 대칭면 위 모서리(거울 자리가 같은 곳)는 한 번만
+        for (int k = 0; k + 1 < done.size() && !dup; k += 2)
+            dup = QLineF(done.at(k), q1).length() < 1e-6 && QLineF(done.at(k + 1), q2).length() < 1e-6;
+        if (dup)
+            continue;
+        CadItem *m1 = dynamic_cast<CadItem *>(itemAtPos(q1));
+        CadItem *m2 = dynamic_cast<CadItem *>(itemAtPos(q2));
+        if (!m1 || !m2 || m1 == m2)
+            continue;
+        area = area.united(m1->sceneBoundingRect()).united(m2->sceneBoundingRect());
+        executeFillet(m1, m2, q1, q2, trimLines);
+        done << q1 << q2;
+    }
+    refreshRevolveHatches(getContext(), m_scene, area);
+    if (stack) stack->endMacro();
+}
+
+// 해칭 방식 회전체(MechRevolve, 평행축기어 포함) 해칭이 area 에 걸치면
+//   해칭을 선 영역대로 다시 만들고(ProjectionView::updatePartHatch) 투상도를 다시 그린다 → 3D·측면도도 R 을 따름
+void FilletTool::refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area)
+{
+    if (!ctx || !scene || area.isEmpty())
+        return;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    QStringList uuids;
+    const QList<QGraphicsItem *> items = scene->items(area, Qt::IntersectsItemBoundingRect);
+    for (int i = 0; i < items.size(); ++i) {
+        if (!dynamic_cast<HatchItem *>(items.at(i)))
+            continue;
+        const QString uuid = items.at(i)->data(MECH_DATA_PART_ID).toString();
+        if (uuid.isEmpty() || uuids.contains(uuid) || !reg->hasSymbol(uuid))
+            continue;
+        const SymbolInfo info = reg->symbolInfo(uuid);
+        if (info.type == QLatin1String("MechRevolve") &&
+            info.props.value(QStringLiteral("Source")).toString() != QLatin1String("area"))
+            uuids << uuid;
+    }
+    for (int i = 0; i < uuids.size(); ++i) {
+        // 회전체는 단면 위·아래 반쪽 중 하나만 돌린다 (지정 없으면 넓은 쪽) → 모서리를 깎으면(C, 볼록 R)
+        //   다듬은 반쪽이 좁아져 손대지 않은 반쪽이 쓰임. 다듬은 반쪽을 쓰도록 "Side" 를 그쪽으로 (실행 취소 묶음 안)
+        const SymbolInfo info = reg->symbolInfo(uuids.at(i));
+        const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
+        const QPointF a0(info.props.value(QStringLiteral("ox")).toDouble(), info.props.value(QStringLiteral("oy")).toDouble());
+        const QPointF d = area.center() - a0;
+        const double sAx = -std::sin(ang) * d.x() + std::cos(ang) * d.y();   // 축 왼쪽(+) = 위쪽 반
+        //   상하 대칭이 켜져 있으면 두 반쪽을 같이 다듬으므로 그대로 둠
+        if (std::fabs(sAx) > 1e-6 && !RevolveSymmetry::isOn(scene, uuids.at(i), RevolveSymmetry::AxisY)) {
+            const int side = sAx > 0.0 ? RevolveProfile::SideUpper : RevolveProfile::SideLower;
+            if (info.props.value(QStringLiteral("Side")).toInt() != side) {
+                SymbolInfo ni = info;
+                ni.props[QStringLiteral("Side")] = side;
+                if (ctx->undoStack())
+                    ctx->undoStack()->push(new UpdateRegistryCommand(reg, uuids.at(i), info, ni));
+                else
+                    reg->registerSymbol(uuids.at(i), ni);
+            }
+        }
+        ProjectionView::updatePartHatch(ctx, scene, uuids.at(i), QPainterPath());
+        ProjectionView::regeneratePart(ctx, scene, uuids.at(i));
+    }
 }
 
 // ---------------------------------------------------------------------------------

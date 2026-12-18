@@ -285,6 +285,7 @@ SOURCES += \
     thrustbearingdialog.cpp \
     thrustbearingtool.cpp \
     revolveprofile.cpp \
+    revolvesymmetry.cpp \
     revolvebodydialog.cpp \
     revolvebodytool.cpp \
     cylinderpart.cpp \
@@ -330,12 +331,23 @@ SOURCES += \
     nuttool.cpp \
     nutsetupdialog.cpp \
     washertool.cpp \
+    gearcalc.cpp \
+    gearprofile.cpp \
+    gearsection.cpp \
+    gearsectiondims.cpp \
+    smartdimensiontool.cpp \
+    autodimensioner.cpp \
+    gearpreview.cpp \
+    geardialog.cpp \
+    geardrawsink.cpp \
+    geartool.cpp \
     washersetupdialog.cpp \
     keytool.cpp \
     keysetupdialog.cpp \
     bearingpickerdialog.cpp \
     bearinglayer.cpp \
     polygontool.cpp \
+    angledlinetool.cpp \
     rectangletool.cpp \
     rectangledialog.cpp \
     partplacement.cpp \
@@ -658,6 +670,7 @@ HEADERS += \
     thrustbearingdialog.h \
     thrustbearingtool.h \
     revolveprofile.h \
+    revolvesymmetry.h \
     revolvebodydialog.h \
     revolvebodytool.h \
     cylinderpart.h \
@@ -703,12 +716,23 @@ HEADERS += \
     nuttool.h \
     nutsetupdialog.h \
     washertool.h \
+    gearcalc.h \
+    gearprofile.h \
+    gearsection.h \
+    gearsectiondims.h \
+    smartdimensiontool.h \
+    autodimensioner.h \
+    gearpreview.h \
+    geardialog.h \
+    geardrawsink.h \
+    geartool.h \
     washersetupdialog.h \
     keytool.h \
     keysetupdialog.h \
     bearingpickerdialog.h \
     bearinglayer.h \
     polygontool.h \
+    angledlinetool.h \
     rectangletool.h \
     rectangledialog.h \
     partplacement.h \
