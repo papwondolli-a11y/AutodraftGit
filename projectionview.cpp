@@ -3383,6 +3383,46 @@ int ProjectionView::followViewMove(IAppContext *ctx, MyGraphicsScene *scene, con
         }
         if (shifted.isEmpty())
             continue;
+        // 선택되지 않은 숨긴 구멍(반쪽 보기 숨는 쪽 등)은 기록을 바꾸기 **전에** 고른다 (2026-12-21 사용자 보고:
+        //   평면도 "위쪽 반쪽 남기기" 뒤 반쪽만 골라 MOVE 하면 숨은 구멍이 제자리에 남음 — 예전엔 기록을 바꾼 뒤
+        //   PlateView::holes 로 뷰를 판정해, 이미 새 자리로 간 뷰 밖의 옛 구멍이 그 뷰에 안 속했음.
+        //   대칭 짝 구멍은 HoleSymLink::followMove 가 거울 방향(반대)으로 옮겨 버렸음)
+        //   판정 = 옛 뷰 범위(ViewMove::area, 옮기기 전) 안이거나, 반쪽 보기 숨는 쪽이면서 대칭선 거울 자리가 그 범위 안
+        QList<QPair<CadItem *, QPointF>> hiddenFollow;   // (숨긴 구멍, 옮길 양)
+        if (PlateView::isPlate(scene, part)) {
+            QList<QRectF> areas;
+            QList<QPointF> shifts;
+            QList<HalfView::Cut> cuts;
+            QList<bool> halfOn;
+            for (int s = 0; s < shifted.size(); ++s) {
+                for (int m = 0; m < it.value().size(); ++m) {
+                    if (it.value().at(m).viewId != shifted.at(s).first)
+                        continue;
+                    areas << it.value().at(m).area.adjusted(-0.5, -0.5, 0.5, 0.5);
+                    shifts << shifted.at(s).second;
+                    HalfView::Cut c;
+                    halfOn << HalfView::cutOf(scene, part, shifted.at(s).first, c);
+                    cuts << c;
+                    break;
+                }
+            }
+            const QList<QGraphicsItem *> scan = scene->items();
+            for (int i = 0; i < scan.size() && !areas.isEmpty(); ++i) {
+                HoleItem *hi = dynamic_cast<HoleItem *>(scan.at(i));
+                if (!hi || moved.contains(hi) || !hi->data(MECH_CONCEALED_HOLE).toBool())
+                    continue;
+                const QPointF p = hi->sceneTransform().map(hi->holeData().position.toPointF());
+                for (int k = 0; k < areas.size(); ++k) {
+                    const bool inView = areas.at(k).contains(p);
+                    const bool mirrorIn = halfOn.at(k) && cuts.at(k).f(p) < 0.0 &&
+                                          areas.at(k).contains(cuts.at(k).opt.mirror.map(p));
+                    if (inView || mirrorIn) {
+                        hiddenFollow << qMakePair(static_cast<CadItem *>(hi), shifts.at(k));
+                        break;
+                    }
+                }
+            }
+        }
         SymbolInfo info = oldInfo;
         info.props[QStringLiteral("Views")] = QString::fromUtf8(QJsonDocument(vj).toJson(QJsonDocument::Compact));
         if (undo)
@@ -3390,29 +3430,22 @@ int ProjectionView::followViewMove(IAppContext *ctx, MyGraphicsScene *scene, con
         else
             reg->registerSymbol(part, info);
         count += shifted.size();
-        // 선택되지 않은 숨긴 구멍(반쪽 보기 숨는 쪽 등)과 그 중심선도 뷰와 함께 — 판 구멍은 뷰 기준 상대 위치
-        if (!PlateView::isPlate(scene, part))
-            continue;
-        const QList<PlateHole> phs = PlateView::holes(scene, part);
+        // 선택되지 않은 숨긴 구멍(위에서 고름)과 그 중심선도 뷰와 함께 — 판 구멍은 뷰 기준 상대 위치
         QSet<QString> gids;
-        for (int h = 0; h < phs.size(); ++h) {
-            CadItem *hi = const_cast<CadItem *>(dynamic_cast<const CadItem *>(phs.at(h).item));
-            if (!hi || moved.contains(hi) || !hi->data(MECH_CONCEALED_HOLE).toBool())
+        for (int h = 0; h < hiddenFollow.size(); ++h) {
+            CadItem *hi = hiddenFollow.at(h).first;
+            const QPointF dd = hiddenFollow.at(h).second;
+            if (moved.contains(hi))
                 continue;
-            for (int s = 0; s < shifted.size(); ++s) {
-                if (shifted.at(s).first != phs.at(h).viewId)
-                    continue;
-                const QPointF dd = shifted.at(s).second;
-                if (undo)
-                    undo->push(new MoveEntityCommand(hi, MyVector(dd.x(), dd.y())));
-                else
-                    hi->move(MyVector(dd.x(), dd.y()));
-                moved.insert(hi);
-                const QString g = hi->data(HOLE_DATA_GROUP_ID).toString();
-                if (!g.isEmpty())
-                    gids.insert(g + QLatin1Char('|') + QString::number(dd.x(), 'g', 17) + QLatin1Char('|') +
-                                QString::number(dd.y(), 'g', 17));
-            }
+            if (undo)
+                undo->push(new MoveEntityCommand(hi, MyVector(dd.x(), dd.y())));
+            else
+                hi->move(MyVector(dd.x(), dd.y()));
+            moved.insert(hi);
+            const QString g = hi->data(HOLE_DATA_GROUP_ID).toString();
+            if (!g.isEmpty())
+                gids.insert(g + QLatin1Char('|') + QString::number(dd.x(), 'g', 17) + QLatin1Char('|') +
+                            QString::number(dd.y(), 'g', 17));
         }
         if (!gids.isEmpty()) {
             const QList<QGraphicsItem *> all = scene->items();

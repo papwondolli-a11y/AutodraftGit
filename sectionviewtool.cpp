@@ -381,6 +381,30 @@ void SectionView::followMove(IAppContext *ctx, MyGraphicsScene *scene, QSet<QGra
         // 판 구멍 계산(PlateView::holes)은 판 모양을 다시 풀어 수 초가 걸리므로 쓰지 않고, 숨긴 구멍 중
         //   대칭 짝이 이번에 함께 옮겨진 것만 고름 — 짝은 늘 같은 뷰 안의 거울 자리이므로 이 단면도의 숨긴 짝
         //   (2026-12-06 사용자 보고: 위 수정 뒤 단면 A-A 이동이 10초 가까이 걸렸음)
+        // (2026-12-21 사용자 보고: 평면도 "위쪽 반쪽 남기기" 뒤 반쪽만 골라 MOVE 하면 숨은 구멍이 제자리에 남음 —
+        //   대칭 짝으로 이어지지 않은 구멍(따로 놓은 구멍)은 위 짝 규칙에 안 걸렸음)
+        //   그래서 짝 규칙에 더해, 옮긴 단면 평면의 옛 범위(옮긴 선들의 범위 − delta) 안에 있거나,
+        //   반쪽 보기 숨는 쪽이면서 대칭선 거울 자리가 그 범위 안인 숨긴 구멍도 함께 옮긴다.
+        //   판 구멍 계산은 쓰지 않음 — 대칭선(HalfView::cutOf)과 선 범위만 씀 (속도)
+        QList<QRectF> oldAreas;                         // 단면 id 마다 옛 범위
+        QList<HalfView::Cut> halfCuts;                  // 반쪽 보기면 그 자름 (없으면 opt.p 등 기본값)
+        QList<bool> halfOn;
+        for (QSet<QString>::const_iterator c = m.value().constBegin(); c != m.value().constEnd(); ++c) {
+            const QString tag = QStringLiteral("sect:%1:%2").arg(m.key(), *c);
+            QRectF area;
+            for (QSet<QGraphicsItem *>::const_iterator it = moved.constBegin(); it != moved.constEnd(); ++it) {
+                if (!*it || (*it)->data(MECH_VIEW_ID).toString() != tag)
+                    continue;
+                const QRectF r = (*it)->sceneBoundingRect();
+                area = area.isNull() ? r : area.united(r);
+            }
+            if (area.isNull())
+                continue;
+            oldAreas << area.translated(-delta).adjusted(-0.5, -0.5, 0.5, 0.5);
+            HalfView::Cut hc;
+            halfOn << HalfView::cutOf(scene, m.key(), tag, hc);
+            halfCuts << hc;
+        }
         QSet<QString> gids;
         const QList<QGraphicsItem *> scan = scene->items();
         for (int i = 0; i < scan.size(); ++i) {
@@ -388,10 +412,21 @@ void SectionView::followMove(IAppContext *ctx, MyGraphicsScene *scene, QSet<QGra
             if (!hi || moved.contains(hi) || (hi->isVisible() && !hi->data(MECH_CONCEALED_HOLE).toBool()))
                 continue;                               // 보이는 구멍은 창 선택에 잡혔을 것
             const QList<HoleItem *> mates = HoleSymLink::partners(hi);
-            bool mateMoved = false;
-            for (int k = 0; k < mates.size() && !mateMoved; ++k)
-                mateMoved = moved.contains(mates.at(k)) && mates.at(k)->isVisible();
-            if (!mateMoved)
+            bool follow = false;
+            for (int k = 0; k < mates.size() && !follow; ++k)
+                follow = moved.contains(mates.at(k)) && mates.at(k)->isVisible();
+            // 짝이 없거나 짝이 안 옮겨졌어도: 숨긴 구멍 중심이 옮긴 단면 평면에 속하면 (위 설명)
+            if (!follow && hi->data(MECH_CONCEALED_HOLE).toBool()) {
+                const QPointF p = hi->sceneTransform().map(hi->holeData().position.toPointF());
+                for (int k = 0; k < oldAreas.size() && !follow; ++k) {
+                    if (oldAreas.at(k).contains(p))
+                        follow = true;          // 보이는 쪽에 숨긴 구멍 (뒷면 짝 등)
+                    else if (halfOn.at(k) && halfCuts.at(k).f(p) < 0.0 &&
+                             oldAreas.at(k).contains(halfCuts.at(k).opt.mirror.map(p)))
+                        follow = true;          // 숨는 쪽 구멍: 거울 자리가 남긴 반쪽 안
+                }
+            }
+            if (!follow)
                 continue;
             if (undo)
                 undo->push(new MoveEntityCommand(hi, MyVector(delta.x(), delta.y())));
