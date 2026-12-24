@@ -45,6 +45,7 @@ signals:
 private slots:
     void onTargetChanged(int index);
     void onValueChanged();
+    void onInsideToggled(bool on);      // 안쪽에서 시작(판 돌기): 시작 거리 칸 보이기
     void onSymmetricToggled(bool on);   // 가운데 기준(대칭): 시작 높이 칸 이름·값 바꿈
 
 private:
@@ -65,6 +66,7 @@ private:
     QLabel *m_startNote = nullptr;   // 시작 Z 자동 설명
     QDoubleSpinBox *m_depth = nullptr;
     QCheckBox *m_merge = nullptr;
+    QCheckBox *m_inside = nullptr;      // 안쪽에서 시작 (판 돌기 — 리브)
     QCheckBox *m_through = nullptr;
     // 새 판(대상 없음)만: 가운데 기준(대칭) — 켜면 시작 높이 = 두께의 가운데 Z (조립: 하우징 깊이 가운데 = Z 0 = 축선)
     QCheckBox *m_symmetric = nullptr;

@@ -1,6 +1,7 @@
 #ifndef HALFVIEW_H
 #define HALFVIEW_H
 
+#include "partsymmetry.h"
 #include "plateview.h"
 
 #include <QList>
@@ -45,9 +46,22 @@ public:
     };
 
     // 판 뷰의 대칭면 선택지 (켜진 면 중 이 뷰에서 대칭선으로 보이는 것)
-    static QList<Option> options(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv);
+    //   use = 기록 대신 쓸 대칭면 (아직 켜지 않은 면을 미리 볼 때)
+    static QList<Option> options(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv,
+                                 const PartSymmetry::Planes *use = nullptr);
+    // 메뉴에 보일 선택지: 켜진 면 + 꺼져 있지만 이 뷰에서 대칭선이 될 면 (off 에 축 이름, 2026-12-25)
+    static QList<Option> menuOptions(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv,
+                                     QStringList &off);
+    // 축의 실제 선택지. 꺼진 면이면 부품이 대칭인지 확인해 자리를 찾음 (turnOn = 적용 전에 PartSymmetry::set 필요)
+    static bool resolveAxis(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv, const QString &axis,
+                            Option &opt, bool &turnOn, QString *why = nullptr);
+    static PartSymmetry::Axis axisOf(const QString &axis);
+    // 오른쪽 클릭 메뉴에 나올 글자들 (시험용 — 메뉴를 띄우지 않음, 하위 메뉴는 "▸", 못 고르는 것은 "×")
+    static QStringList menuTexts(MyGraphicsScene *scene, const QPointF &pos);
     // 이 뷰의 반쪽 보기 (기록이 없거나 대칭면이 꺼졌으면 false)
     static bool cutOf(MyGraphicsScene *scene, const QString &plate, const QString &viewId, Cut &cut);
+    // 대칭선·대칭 기호 선인가 (대칭선 양쪽 기호 반 길이 안에 통째로 놓인 선). 반쪽 밖으로 조금 나와 창 선택에서 빠지기 쉬움
+    static bool isSymbolLine(const Cut &cut, const QGraphicsItem *item);
     // 뷰를 다 그린 뒤 (drawView): 반쪽 보기면 선·원·호를 자르고 대칭선·기호를 그림
     static void applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate, const QString &viewId,
                                const QString &centerLayer, const QString &fallbackLayer);
@@ -63,7 +77,8 @@ public:
     static QString opposite(const QString &keep);
     // 선택지와 남길 쪽으로 Cut 만들기 (keep 이 선택지 방향과 안 맞으면 false)
     static bool makeCut(const Option &opt, const QString &keep, Cut &cut);
-    // 오른쪽 클릭: 대칭면이 켜진 판의 측면도·평면도 위면 [반쪽 보기] 메뉴. 처리했으면 true
+    // 오른쪽 클릭: 판의 측면도·평면도 위면 [반쪽 보기 / 전체 보기로 / 투상도 숨기기] 메뉴. 처리했으면 true
+    //   대칭 편집이 꺼진 부품도 나오고, 반쪽 보기를 고르면 대칭인지 확인해 켬 (2026-12-25)
     static bool execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos);
     // 점이 든 판 뷰 (뷰 사각 안, 아니면 근처 투상도 선). 단면 평면·정면은 제외
     static bool viewAtPos(MyGraphicsScene *scene, const QPointF &pos, QString &plate, PlateView::FaceView &fv);

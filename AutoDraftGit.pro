@@ -215,6 +215,8 @@ SOURCES += \
     spacefinish.cpp \
     spacefinishgroupbox.cpp \
     offsettool.cpp \
+    offsetbothtool.cpp \
+    offsetbothgeometry.cpp \
     trimtool.cpp \
     explodetool.cpp \
     extendtool.cpp \
@@ -595,6 +597,8 @@ HEADERS += \
     spacefinish.h \
     spacefinishgroupbox.h \
     offsettool.h \
+    offsetbothtool.h \
+    offsetbothgeometry.h \
     trimtool.h \
     explodetool.h \
     extendtool.h \

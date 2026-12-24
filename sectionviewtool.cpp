@@ -311,6 +311,8 @@ bool SectionView::planFaceView(MyGraphicsScene *scene, const QString &tag, QStri
         fv.center = a0 + QPointF(cuts.at(i).dx, cuts.at(i).dy);
         fv.n = QPointF(0.0, 1.0);
         fv.u = QPointF(-1.0, 0.0);
+        fv.planCut = true;                              // 절단 높이 — 기운 모서리 R 은 이 높이에서의 자리로 찾음 (2026-12-24)
+        fv.wCut = cuts.at(i).y - a0.y();
         return true;
     }
     return false;

@@ -7408,7 +7408,8 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
       const QString buuid = ExtrudeFeature::registerPlateBoss(
           scene, bundo, plate, fv.viewId, fv.kind, box, picks, region,
           args.value(QStringLiteral("name")).toString(QStringLiteral("돌기")),
-          args.value(QStringLiteral("depth")).toDouble(10.0), args.value(QStringLiteral("merge")).toBool(true), &berr);
+          args.value(QStringLiteral("depth")).toDouble(10.0), args.value(QStringLiteral("merge")).toBool(true), &berr, false, false,
+          args.value(QStringLiteral("inside")).toBool(false), args.value(QStringLiteral("offset")).toDouble(0.0));   // 안쪽에서 시작 (리브)
       if (!buuid.isEmpty())
         ProjectionView::regeneratePart(m_ctx, scene, plate);
       if (bundo)
@@ -7822,6 +7823,9 @@ QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
     oj.append(o);
   }
   res.insert(QStringLiteral("options"), oj);
+  // 오른쪽 클릭 메뉴에 나올 글자 (시험용)
+  if (args.value(QStringLiteral("menu")).toBool(false))
+    res.insert(QStringLiteral("menu"), QJsonArray::fromStringList(HalfView::menuTexts(scene, at)));
   const QString keep = args.value(QStringLiteral("keep")).toString().toLower();
   if (!keep.isEmpty()) {
     QString why;
@@ -7835,12 +7839,20 @@ QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
         undo->endMacro();
     } else {
       QString axis = args.value(QStringLiteral("axis")).toString().toLower();
+      QStringList off;
+      const QList<HalfView::Option> cand = HalfView::menuOptions(scene, plate, fv, off);
       if (axis.isEmpty() && opts.size() == 1)
         axis = opts.first().axis;
+      else if (axis.isEmpty() && cand.size() == 1)
+        axis = cand.first().axis;
+      // 꺼진 대칭면이면 부품이 대칭인지 확인해 함께 켬 (오른쪽 클릭 메뉴와 같음, 2026-12-25)
       HalfView::Cut cut;
-      bool found = false;
-      for (int i = 0; i < opts.size() && !found; ++i)
-        found = opts.at(i).axis == axis && HalfView::makeCut(opts.at(i), keep, cut);
+      HalfView::Option opt;
+      bool turnOn = false;
+      const bool found = !axis.isEmpty() && HalfView::resolveAxis(scene, plate, fv, axis, opt, turnOn, &why) &&
+                         HalfView::makeCut(opt, keep, cut);
+      if (!found && !why.isEmpty())
+        return fail(why);
       if (!found)
         return fail(QStringLiteral("이 투상도에서 axis '%1' · keep '%2' 로 반쪽 보기를 할 수 없습니다 (options 참고).").arg(axis, keep));
       QList<HoleItem *> lonely;
@@ -7859,6 +7871,8 @@ QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
         cache.reset();                                  // 짝 구멍 = 모양이 바뀜 → 캐시 끝냄 ("half" 기록만이면 그대로)
       if (undo)
         undo->beginMacro(QStringLiteral("반쪽 보기"));
+      if (turnOn && PartSymmetry::set(m_ctx, scene, plate, HalfView::axisOf(axis), true, &why))
+        res.insert(QStringLiteral("symmetryTurnedOn"), axis);
       if (pair && !lonely.isEmpty())
         res.insert(QStringLiteral("pairedHoles"), HoleSymLink::mirrorNew(m_ctx, scene, lonely));
       ok = HalfView::set(m_ctx, scene, plate, fv.viewId, axis, keep, &why);

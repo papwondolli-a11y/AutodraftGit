@@ -1,6 +1,8 @@
 #ifndef MECHPARTDATA_H
 #define MECHPARTDATA_H
 
+#include <QGraphicsItem>
+
 // QGraphicsItem::setData() 키 — 기계 부품(파라메트릭 3D) 식별용
 //   기계 Tools 가 부품을 배치할 때 외형 폴리라인(닫힘)에 SceneSymbolRegistry UUID 를 붙인다.
 //   레지스트리 항목: type "MechShaft" …, props "Params"(JSON) + 배치 기준(refX/refY).
@@ -12,5 +14,15 @@ static constexpr int MECH_VIEW_ID = 241;
 static constexpr int MECH_EXTRUDE_ID = 242;
 // 숨긴 투상도(3D 기계용 > 투상도 숨기기) 안에 있어 화면에서 숨긴 구멍(HoleItem) 표시 — bool (저장 안 함, 불러올 때 다시 계산)
 static constexpr int MECH_CONCEALED_HOLE = 243;
+
+// 반쪽 보기에서 숨는 쪽에 있어 화면에서만 숨긴 스케치 선 — bool (저장 안 함, MECH_CONCEALED_HOLE 과 함께 붙음, 2026-12-25)
+//   화면에만 안 보일 뿐 돌출·리브 공간의 경계로는 계속 쓴다 (isHalfHiddenSketch 로 확인)
+static constexpr int MECH_HALF_SKETCH = 244;
+
+// 반쪽 보기로 숨긴 스케치 선인가 (레이어까지 꺼졌으면 false — 보이는 선과 같은 조건)
+inline bool isHalfHiddenSketch(const QGraphicsItem *it)
+{
+    return it && it->data(MECH_HALF_SKETCH).toBool() && (!it->parentItem() || it->parentItem()->isVisible());
+}
 
 #endif // MECHPARTDATA_H

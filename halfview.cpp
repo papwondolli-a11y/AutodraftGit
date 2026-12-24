@@ -1,4 +1,5 @@
 #include "halfview.h"
+#include "myellipse.h"
 #include "abstracttool.h"
 #include "arcitem.h"
 #include "cadcommands.h"
@@ -226,13 +227,14 @@ QString HalfView::opposite(const QString &keep)
     return QStringLiteral("top");
 }
 
-QList<HalfView::Option> HalfView::options(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv)
+QList<HalfView::Option> HalfView::options(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv,
+                                            const PartSymmetry::Planes *use)
 {
     QList<Option> out;
     if (!scene || (fv.planCut && !fv.viewId.startsWith(QLatin1String("sect:"))))
         return out;
     PartPlacement::CacheScope cache(scene);
-    const PartSymmetry::Planes pl = PartSymmetry::planesOf(scene, plate);
+    const PartSymmetry::Planes pl = use ? *use : PartSymmetry::planesOf(scene, plate);
     if (!pl.any())
         return out;
     ExtrudeInfo ei;
@@ -319,6 +321,19 @@ bool HalfView::cutOf(MyGraphicsScene *scene, const QString &plate, const QString
         if (opts.at(i).axis == axis)
             return makeCut(opts.at(i), h.value(QStringLiteral("keep")).toString(), cut);
     return false;                                       // 대칭면을 껐으면 전체 보기
+}
+
+bool HalfView::isSymbolLine(const Cut &cut, const QGraphicsItem *item)
+{
+    const CadItem *ci = dynamic_cast<const CadItem *>(item);
+    const MyEntity *en = ci ? ci->getEntityData() : nullptr;
+    if (!en || en->type() != EntityType::Line)
+        return false;
+    const MyLine *l = static_cast<const MyLine *>(en);
+    const QTransform t = ci->sceneTransform();
+    const double lim = kSymHalf + 0.05;
+    return std::fabs(cut.f(t.map(QPointF(l->start.x, l->start.y)))) <= lim &&
+           std::fabs(cut.f(t.map(QPointF(l->end.x, l->end.y)))) <= lim;
 }
 
 void HalfView::applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate, const QString &viewId,
@@ -415,6 +430,16 @@ void HalfView::applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QS
                 addViewItem(ctx, scene, nh, ci->layerName(), viewId);
             }
             removeViewItem(ctx, scene, gi);
+            continue;
+        }
+        // 타원호 (단면 평면의 기운 모서리 R, 2026-12-24): 모서리 하나의 짧은 호라 대칭선을 넘지 않음 → 가운데 점의 쪽으로 남기거나 지움
+        if (ent->type() == EntityType::Ellipse) {
+            const MyEllipse *me = static_cast<const MyEllipse *>(ent);
+            const QPointF mid = toScene.map(me->pointAt(0.5 * (me->startParam + me->endParam)).toPointF());
+            if (cut.f(mid) < lo)
+                removeViewItem(ctx, scene, gi);
+            else if (!isCenter)
+                kept << gi;
             continue;
         }
         if (ent->type() == EntityType::Circle || ent->type() == EntityType::Arc) {
@@ -819,66 +844,180 @@ bool HalfView::viewAtPos(MyGraphicsScene *scene, const QPointF &pos, QString &pl
     return false;
 }
 
-bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos)
+PartSymmetry::Axis HalfView::axisOf(const QString &axis)
 {
-    if (!ctx || !scene)
+    return axis == QLatin1String("x") ? PartSymmetry::AxisX
+                                      : (axis == QLatin1String("y") ? PartSymmetry::AxisY : PartSymmetry::AxisZ);
+}
+
+QList<HalfView::Option> HalfView::menuOptions(MyGraphicsScene *scene, const QString &plate,
+                                              const PlateView::FaceView &fv, QStringList &off)
+{
+    off.clear();
+    QList<Option> out = options(scene, plate, fv);
+    QStringList have;
+    for (int i = 0; i < out.size(); ++i)
+        have << out.at(i).axis;
+    // 꺼진 면: 자리는 아직 모르지만 이 뷰에서 대칭선으로 보이는지·세로인지는 방향만으로 정해짐
+    PartSymmetry::Planes all;
+    all.x = all.y = all.z = true;
+    const QList<Option> cand = options(scene, plate, fv, &all);
+    for (int i = 0; i < cand.size(); ++i)
+        if (!have.contains(cand.at(i).axis)) {
+            out << cand.at(i);
+            off << cand.at(i).axis;
+        }
+    return out;
+}
+
+bool HalfView::resolveAxis(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv,
+                           const QString &axis, Option &opt, bool &turnOn, QString *why)
+{
+    turnOn = false;
+    QList<Option> os = options(scene, plate, fv);
+    for (int i = 0; i < os.size(); ++i)
+        if (os.at(i).axis == axis) {
+            opt = os.at(i);
+            return true;
+        }
+    double center = 0.0;
+    const PartSymmetry::Axis ax = axisOf(axis);
+    if (!PartSymmetry::detect(scene, plate, ax, center, why))
         return false;
-    // 메뉴 열기·짝 확인 동안 판 모양·구멍 계산을 한 번만 — 도면을 바꾸기(set) 전에 끝냄
-    QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(scene));
+    PartSymmetry::Planes one;
+    one.x = ax == PartSymmetry::AxisX;
+    one.y = ax == PartSymmetry::AxisY;
+    one.z = ax == PartSymmetry::AxisZ;
+    one.xc = one.yc = one.zc = center;
+    os = options(scene, plate, fv, &one);
+    if (os.isEmpty())
+        return false;
+    opt = os.first();
+    turnOn = true;
+    return true;
+}
+
+namespace {
+struct MenuPick {
+    QAction *act = nullptr;
+    QString axis, keep;
+};
+
+// 오른쪽 클릭 메뉴 내용 (execContextMenu 와 시험용 menuTexts 가 같이 씀)
+struct ViewMenu {
     QString plate;
     PlateView::FaceView fv;
-    if (!viewAtPos(scene, pos, plate, fv))
+    HalfView::Cut cur;
+    bool isHalf = false;
+    QList<MenuPick> picks;
+    QAction *full = nullptr;
+    QAction *hideView = nullptr;
+    QString viewPart, viewId;
+};
+
+bool fillViewMenu(MyGraphicsScene *scene, const QPointF &pos, QMenu &menu, ViewMenu &m)
+{
+    if (!HalfView::viewAtPos(scene, pos, m.plate, m.fv))
         return false;
-    if (!PartSymmetry::planesOf(scene, plate).any())
-        return false;                                   // 대칭면이 없는 판 뷰는 다른 메뉴로
-    const QList<Option> opts = options(scene, plate, fv);
-    Cut cur;
-    const bool isHalf = cutOf(scene, plate, fv.viewId, cur);
-    QMenu menu;
+    QString sa, sid;
+    const bool sect = parseSect(m.fv.viewId, sa, sid);
+    QJsonObject rec;
+    if (!sect && viewRecord(scene, m.plate, m.fv.viewId, rec) && rec.value(QStringLiteral("concealed")).toBool())
+        return false;                                   // 숨긴 투상도 자리
+    // 대칭이 꺼진 판: 뷰 자리가 정면도와 겹치면 예전처럼 정면(합친 판) 메뉴
+    if (!PartSymmetry::planesOf(scene, m.plate).any() && !PlateView::plateAt(scene, pos, true).isEmpty())
+        return false;
+    QStringList off;
+    const QList<HalfView::Option> opts = HalfView::menuOptions(scene, m.plate, m.fv, off);
+    m.isHalf = HalfView::cutOf(scene, m.plate, m.fv.viewId, m.cur);
     // 제목: 단면 평면이면 "단면 A-A", 아니면 투상도 이름
-    QString viewTitle = ProjectionView::kindName(fv.kind);
-    {
-        QString sa, sid;
-        if (parseSect(fv.viewId, sa, sid)) {
-            const QList<SectionView::Cut> secs = SectionView::cutsOf(scene, sa);
-            for (int i = 0; i < secs.size(); ++i)
-                if (secs.at(i).id == sid)
-                    viewTitle = tr("단면 %1-%1").arg(secs.at(i).label);
-        }
+    QString viewTitle = ProjectionView::kindName(m.fv.kind);
+    if (sect) {
+        const QList<SectionView::Cut> secs = SectionView::cutsOf(scene, sa);
+        for (int i = 0; i < secs.size(); ++i)
+            if (secs.at(i).id == sid)
+                viewTitle = tr("단면 %1-%1").arg(secs.at(i).label);
     }
-    menu.addSection(QStringLiteral("%1 (%2)").arg(viewTitle, scene->symbolRegistry()->symbolInfo(plate).name));
-    struct Pick {
-        QAction *act;
-        QString axis, keep;
-    };
-    QList<Pick> picks;
+    menu.addSection(QStringLiteral("%1 (%2)").arg(viewTitle, scene->symbolRegistry()->symbolInfo(m.plate).name));
     for (int i = 0; i < opts.size(); ++i) {
-        QMenu *sub = menu.addMenu(tr("반쪽 보기 (%1)").arg(axisLabel(opts.at(i).axis)));
-        const QString ks[2] = {opts.at(i).vertical ? QStringLiteral("left") : QStringLiteral("top"),
-                               opts.at(i).vertical ? QStringLiteral("right") : QStringLiteral("bottom")};
+        const HalfView::Option &o = opts.at(i);
+        QMenu *sub = menu.addMenu(tr("반쪽 보기 (%1)").arg(HalfView::axisLabel(o.axis)));
+        const QString ks[2] = {o.vertical ? QStringLiteral("left") : QStringLiteral("top"),
+                               o.vertical ? QStringLiteral("right") : QStringLiteral("bottom")};
         for (int k = 0; k < 2; ++k) {
-            Pick p;
-            p.act = sub->addAction(keepLabel(ks[k]));
+            MenuPick p;
+            p.act = sub->addAction(HalfView::keepLabel(ks[k]));
             p.act->setCheckable(true);
-            p.act->setChecked(isHalf && cur.opt.axis == opts.at(i).axis && cur.keep == ks[k]);
-            p.axis = opts.at(i).axis;
+            p.act->setChecked(m.isHalf && m.cur.opt.axis == o.axis && m.cur.keep == ks[k]);
+            p.axis = o.axis;
             p.keep = ks[k];
-            picks << p;
+            m.picks << p;
+        }
+        if (off.contains(o.axis)) {
+            sub->addSeparator();
+            QAction *note = sub->addAction(tr("고르면 대칭 편집(%1)도 켜집니다").arg(HalfView::axisLabel(o.axis)));
+            note->setEnabled(false);
         }
     }
     if (opts.isEmpty()) {
         QAction *none = menu.addAction(tr("반쪽 보기 — 이 투상도에 대칭선으로 보이는 대칭면이 없습니다"));
         none->setEnabled(false);
     }
-    QAction *full = menu.addAction(tr("전체 보기로"));
-    full->setEnabled(isHalf);
+    m.full = menu.addAction(tr("전체 보기로"));
+    m.full->setEnabled(m.isHalf);
     // 투상도 기록(측면도·평면도·보조 투상도)이면 [투상도 숨기기] (2026-12-17) — 단면 평면(sect:)은 해당 없음
-    QAction *hideView = nullptr;
-    QString viewPart, viewId;
-    if (ProjectionView::hideableViewAt(scene, pos, viewPart, viewId)) {
+    //   선 위가 아니라 뷰 안쪽 빈 곳이어도 그 뷰를 숨김 (2026-12-25)
+    if (ProjectionView::hideableViewAt(scene, pos, m.viewPart, m.viewId)) {
         menu.addSeparator();
-        hideView = menu.addAction(tr("투상도 숨기기"));
+        m.hideView = menu.addAction(tr("투상도 숨기기"));
+    } else if (!sect && !rec.isEmpty()) {
+        m.viewPart = m.plate;
+        m.viewId = m.fv.viewId;
+        menu.addSeparator();
+        m.hideView = menu.addAction(tr("투상도 숨기기"));
     }
+    return true;
+}
+} // namespace
+
+QStringList HalfView::menuTexts(MyGraphicsScene *scene, const QPointF &pos)
+{
+    QStringList out;
+    QMenu menu;
+    ViewMenu m;
+    PartPlacement::CacheScope cache(scene);
+    if (!scene || !fillViewMenu(scene, pos, menu, m))
+        return out;
+    const QList<QAction *> acts = menu.actions();
+    for (int i = 0; i < acts.size(); ++i) {
+        if (acts.at(i)->text().isEmpty())
+            continue;
+        out << (acts.at(i)->isEnabled() ? QString() : QStringLiteral("×")) + acts.at(i)->text();
+        if (const QMenu *sub = acts.at(i)->menu())
+            for (int k = 0; k < sub->actions().size(); ++k)
+                if (!sub->actions().at(k)->text().isEmpty())
+                    out << QStringLiteral("▸") + sub->actions().at(k)->text();
+    }
+    return out;
+}
+
+bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &pos)
+{
+    if (!ctx || !scene)
+        return false;
+    // 메뉴 열기·짝 확인 동안 판 모양·구멍 계산을 한 번만 — 도면을 바꾸기(set) 전에 끝냄
+    QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(scene));
+    QMenu menu;
+    ViewMenu vm;
+    if (!fillViewMenu(scene, pos, menu, vm))
+        return false;
+    const QString plate = vm.plate;
+    const PlateView::FaceView fv = vm.fv;
+    const Cut cur = vm.cur;
+    const bool isHalf = vm.isHalf;
+    const QList<MenuPick> &picks = vm.picks;
+    QAction *full = vm.full, *hideView = vm.hideView;
+    const QString viewPart = vm.viewPart, viewId = vm.viewId;
     QAction *chosen = menu.exec(QCursor::pos());
     if (!chosen)
         return true;
@@ -905,14 +1044,18 @@ bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const Q
         QString axis = picks.at(i).axis, keep = picks.at(i).keep;
         if (isHalf && cur.opt.axis == axis && cur.keep == keep)
             return true;                                // 이미 그 상태
+        // 대칭이 꺼져 있었으면 부품이 실제 대칭인지 먼저 확인 (켜기는 아래 적용 때 같은 undo 로)
+        Option opt;
+        bool turnOn = false;
+        if (!resolveAxis(scene, plate, fv, axis, opt, turnOn, &why)) {
+            if (ctx->commandDock())
+                ctx->commandDock()->logMessage(tr("반쪽 보기를 할 수 없습니다 — %1").arg(why), CommandDock::Warning);
+            return true;
+        }
         // 숨는 쪽에 짝 없는 형상이 있으면 알림
         QList<HoleItem *> lonelyHoles;
         bool pairFirst = false;
         for (int round = 0; round < 2; ++round) {
-            Option opt;
-            for (int k = 0; k < opts.size(); ++k)
-                if (opts.at(k).axis == axis)
-                    opt = opts.at(k);
             Cut c;
             if (!makeCut(opt, keep, c))
                 return true;
@@ -958,6 +1101,8 @@ bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const Q
             cache.reset();
         if (undo)
             undo->beginMacro(tr("반쪽 보기"));
+        if (turnOn)
+            PartSymmetry::set(ctx, scene, plate, axisOf(axis), true, &why);   // 대칭면 기록만 — 판 모양은 그대로
         int made = 0;
         if (pairFirst && !lonelyHoles.isEmpty())
             made = HoleSymLink::mirrorNew(ctx, scene, lonelyHoles);
@@ -968,6 +1113,7 @@ bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const Q
             if (ok)
                 ctx->commandDock()->logMessage(
                     tr("반쪽 보기 (%1, %2)").arg(axisLabel(axis), keepLabel(keep)) +
+                        (turnOn ? tr(" · 대칭 편집도 켬 (R·구멍이 거울 자리에도 들어감)") : QString()) +
                         (made > 0 ? tr(" · 짝 구멍 %1개 만듦").arg(made) : QString()) +
                         tr(" — 숨는 쪽 구멍·R 은 화면에서만 숨김 (3D 그대로). 되돌리려면 오른쪽 클릭 [전체 보기로]."),
                     CommandDock::Info);

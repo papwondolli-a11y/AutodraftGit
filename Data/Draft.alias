@@ -68,6 +68,7 @@ m	move
 mcl	mcenterline
 mi	mirror
 o	offset
+oo	offsetboth
 ov	overkill
 pb	plandoorbiswing
 pc	parallelcenter

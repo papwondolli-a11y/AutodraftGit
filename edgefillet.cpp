@@ -3,7 +3,10 @@
 #include "booltool.h"
 #include "borechamfer.h"
 #include "cadcommands.h"
+#include "entityfactory.h"
 #include "extrudetarget.h"
+#include "extrudefeature.h"
+#include "holedata.h"
 #include "caditem.h"
 #include "iappcontext.h"
 #include "mechpartdata.h"
@@ -148,6 +151,15 @@ QString EdgeFillet::apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateV
     props[QStringLiteral("FilletW1")] = c.w1;
     props[QStringLiteral("FilletAngle")] = c.normalDeg;
     props[QStringLiteral("FilletFront")] = c.front;      // 정면도(단면 외형) R — 앞뒤(Z)로 뻗은 모서리
+    if (c.isLean()) {
+        // 기운 모서리 R (2026-12-24): FilletS·Z = 아래 끝(W0) 자리, LeanS·LeanZ = w 1 마다 옮겨 가는 양.
+        //   FilletPath 도 켜서 곧은 모서리 R 을 세는 계산(남는 살·꼭짓점 감김 등)에 끼지 않게 함
+        props[QStringLiteral("FilletPath")] = true;
+        props[QStringLiteral("FilletLean")] = true;
+        props[QStringLiteral("LeanS")] = c.leanS;
+        props[QStringLiteral("LeanZ")] = c.leanZ;
+        props[QStringLiteral("LeanFoot")] = c.leanFoot;
+    }
     if (g_chamferOn) {
         // 모서리 C (모따기): 조각 = 직각삼각형 (s 쪽 ChamferS, Z 쪽 ChamferZ). FilletR = 큰 값 (크기 확인·깎기 범위용)
         props[QStringLiteral("Chamfer")] = true;
@@ -215,13 +227,20 @@ QStringList viewFilletsAt(MyGraphicsScene *scene, const QString &plate, const Pl
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         const QMap<QString, QVariant> &p = it.value().props;
         if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("EdgeFillet")).toBool() ||
-            p.value(QStringLiteral("FilletFront")).toBool() || p.value(QStringLiteral("FilletPath")).toBool() ||
-            p.value(QStringLiteral("FilletFree")).toBool())
+            p.value(QStringLiteral("FilletFront")).toBool() || p.value(QStringLiteral("FilletFree")).toBool() ||
+            p.value(QStringLiteral("FilletLean")).toBool() != c.isLean() ||
+            (p.value(QStringLiteral("FilletPath")).toBool() && !c.isLean()))
             continue;                                   // 곧은 모서리 R 만 (정면 R·둘레 R·원호–직선 R 제외)
         const QString host = p.value(QStringLiteral("Host")).toString();
         if (host != plate && !(reg->hasSymbol(host) && reg->symbolInfo(host).props.value(QStringLiteral("BoolInto")).toString() == plate))
             continue;
-        if (p.value(QStringLiteral("ViewId")).toString() != c.viewId)
+        if (c.isLean()) {
+            // 기운 모서리는 단면 평면마다 같은 좌표(판 기준) — 다른 단면(B-B)에서 넣은 R 도 같은 모서리면 바꿈
+            if (std::fabs(p.value(QStringLiteral("FilletAngle")).toDouble() - c.normalDeg) > 1e-6 ||
+                std::fabs(p.value(QStringLiteral("LeanS")).toDouble() - c.leanS) > 1e-4 ||
+                std::fabs(p.value(QStringLiteral("LeanZ")).toDouble() - c.leanZ) > 1e-4)
+                continue;
+        } else if (p.value(QStringLiteral("ViewId")).toString() != c.viewId)
             continue;                                   // s·z 는 뷰 좌표라 같은 뷰끼리만 비교
         if (std::fabs(p.value(QStringLiteral("FilletS")).toDouble() - c.s) > 0.05 ||
             std::fabs(p.value(QStringLiteral("FilletZ")).toDouble() - c.z) > 0.05 ||
@@ -244,7 +263,260 @@ QStringList viewFilletsAt(MyGraphicsScene *scene, const QString &plate, const Pl
     }
     return out;
 }
+
+// 단면 평면에서 잘못 들어간 둘레 R 기록 (2026-12-24): 예전엔 단면 평면의 바닥 R 끝 선을 고르면 절단면 위쪽(보스 속 등)의
+//   보이지 않는 윗변에 둘레 R 이 들어갔음. 같은 단면에서 만든 곧은 구간 둘레 R 인데 경로가 모두 절단면 위에 있는 것
+QStringList strayPathFillets(MyGraphicsScene *scene, const QString &plate, const PlateView::FaceView &fv)
+{
+    QStringList out;
+    if (!fv.planCut)
+        return out;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("FilletPath")).toBool() ||
+            p.value(QStringLiteral("FilletLean")).toBool() || p.value(QStringLiteral("PathClosed")).toBool() ||
+            p.value(QStringLiteral("Host")).toString() != plate || p.value(QStringLiteral("ViewId")).toString() != fv.viewId)
+            continue;
+        const QJsonArray pts = QJsonDocument::fromJson(p.value(QStringLiteral("PathRel")).toString().toUtf8()).array();
+        bool above = pts.size() == 2;
+        for (int k = 0; k < pts.size() && above; ++k) {
+            const QJsonArray q = pts.at(k).toArray();   // 판 기준점에서 잰 (x, y)
+            above = q.at(0).toDouble() * fv.n.x() + q.at(1).toDouble() * fv.n.y() > fv.wCut;
+        }
+        if (above)
+            out << it.key();
+    }
+    return out;
+}
 } // namespace
+
+namespace {
+// 선이 정면도에 자동으로 그려진 판 선이면 그 판 묶음 A (판 외형 boolout:<A> / 정면 투상도의 돌기 선). 아니면 빈 문자열
+QString frontPlateOfItem(MyGraphicsScene *scene, const CadItem *it)
+{
+    const QString tag = it->data(MECH_VIEW_ID).toString();
+    if (tag.startsWith(QLatin1String("boolout:")))
+        return tag.mid(8);
+    if (tag.isEmpty() || tag.contains(QLatin1Char(':')))
+        return QString();
+    const QString a = ProjectionView::frontPlateOf(scene, tag);
+    // 스케치선을 끈 판만 — 스케치가 보이는 판은 정면이 사용자 스케치 그대로라 선을 직접 고침
+    return !a.isEmpty() && scene->symbolRegistry()->symbolInfo(a).props.value(QStringLiteral("SketchHidden")).toBool()
+               ? a : QString();
+}
+
+// 판에 합친 회전체 원본의 정면 자동 선(거울 반쪽)인가 — 판 외형이 이 선 위에는 겹쳐 그리지 않으므로 FILLET 에서 대신 고르게 됨
+bool isMergedRevolveLine(MyGraphicsScene *scene, const CadItem *it, const QString &plate)
+{
+    const QString tag = it->data(MECH_VIEW_ID).toString();
+    if (tag.isEmpty() || plate.isEmpty())
+        return false;
+    const QList<ExtrudeInfo> rms = PartPlacement::revolveMembers(scene, plate);
+    for (int i = 0; i < rms.size(); ++i)
+        if (ProjectionView::frontViewIds(scene, scene->symbolRegistry()->symbolInfo(rms.at(i).uuid)
+                                                    .props.value(QStringLiteral("Source")).toString()).contains(tag))
+            return true;
+    return false;
+}
+
+bool isUserItem(const QGraphicsItem *it)
+{
+    // 반쪽 보기로 숨긴 스케치 선도 사용자 선 (대칭 짝 R 이 숨는 쪽에도 들어가므로)
+    return (it->isVisible() || isHalfHiddenSketch(it)) && it->data(MECH_VIEW_ID).toString().isEmpty() && it->data(HOLE_SECTION_GROUP_ID).toString().isEmpty();
+}
+
+// 정면 모서리에 R 을 넣은 뒤 그 꼭짓점에 남은 사용자 스케치 정리 (2026-12-25, 사용자 보고: 리브 선에 R 을 넣으면 선이 겹침)
+//   · 같은 꼭짓점의 옛 스케치 R 호 → 지움 (새 R 호가 자동으로 그려짐)
+//   · 꼭짓점(또는 옛 호 접점)에서 끝나는 가로·세로선 → 자동 선이 똑같이 덮으면 지우고, 아니면 새 접점까지 자름
+//   돌출의 스케치로 쓰이는 선은 건드리지 않음. 반환 = 정리한 객체 수 (부른 쪽 undo 매크로 안)
+//   shapeOnly = 정면 단면(A-A)의 리브 발치: 단면은 리브의 R 호를 그리지 않고 스케치 선만 보이므로, 지우는 대신
+//   스케치 선을 새 접점까지 맞추고 호(모따기면 빗변)를 스케치로 그려 둔다 (전에는 호가 사라지고 선 끝만 남았음)
+int tidyCornerSketch(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::EdgeCorner &c, double rs, double rz,
+                     bool shapeOnly = false, bool chamfer = false)
+{
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (!undo || !c.concave)
+        return 0;
+    const QPointF P(c.s, c.z);
+    const double tol = 0.02;
+    const QList<QGraphicsItem *> items = scene->items(QRectF(P.x() - 100.0, P.y() - 100.0, 200.0, 200.0),
+                                                      Qt::IntersectsItemBoundingRect);
+    QList<CadItem *> arcs, lines;
+    double oldR = 0.0;
+    for (int i = 0; i < items.size(); ++i) {
+        CadItem *ci = dynamic_cast<CadItem *>(items.at(i));
+        const MyEntity *en = ci ? ci->getEntityData() : nullptr;
+        if (!en || !isUserItem(items.at(i)))
+            continue;
+        if (en->type() == EntityType::Line) {
+            lines << ci;
+        } else if (en->type() == EntityType::Arc) {
+            const MyArc *a = static_cast<const MyArc *>(en);
+            const QPointF q = ci->sceneTransform().map(QPointF(a->center.x, a->center.y)) - P;
+            if (std::fabs(q.x() - c.ds * a->radius) < tol && std::fabs(q.y() - c.dz * a->radius) < tol &&
+                std::fabs(std::fabs(a->spanAngle) - 90.0) < 1.0) {
+                arcs << ci;
+                oldR = std::max(oldR, double(a->radius));
+            }
+        }
+    }
+    // 꼭짓점에서 뻗는 두 방향 (0 = 가로, 1 = 세로) 위의 사용자 선과, 자동 선이 덮는 구간
+    QList<CadItem *> hit;
+    QList<int> hitDir;
+    QList<double> nearT, farT;
+    QList<bool> nearIsStart;
+    for (int i = 0; i < lines.size(); ++i) {
+        const MyLine *l = static_cast<const MyLine *>(lines.at(i)->getEntityData());
+        const QPointF a = lines.at(i)->sceneTransform().map(QPointF(l->start.x, l->start.y)) - P;
+        const QPointF b = lines.at(i)->sceneTransform().map(QPointF(l->end.x, l->end.y)) - P;
+        for (int k = 0; k < 2; ++k) {
+            const double oa = k == 0 ? a.y() : a.x(), ob = k == 0 ? b.y() : b.x();
+            const double ta = k == 0 ? a.x() * c.ds : a.y() * c.dz, tb = k == 0 ? b.x() * c.ds : b.y() * c.dz;
+            if (std::fabs(oa) > tol || std::fabs(ob) > tol)
+                continue;
+            const double t0 = std::min(ta, tb), t1 = std::max(ta, tb);
+            if (t0 < -tol || t0 > oldR + tol || t1 < (k == 0 ? rs : rz) + 0.05)
+                continue;                               // 이 꼭짓점에서 끝나는 선이 아님
+            hit << lines.at(i);
+            hitDir << k;
+            nearT << t0;
+            farT << t1;
+            nearIsStart << (ta < tb);
+        }
+    }
+    if (hit.isEmpty() && arcs.isEmpty())
+        return 0;
+    // 돌출 스케치로 쓰이는 선·호는 뺌
+    QSet<QGraphicsItem *> used;
+    {
+        PartPlacement::CacheScope cache(scene);
+        const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+            if (it.value().type == QLatin1String("MechExtrude") && !it.value().props.value(QStringLiteral("EdgeFillet")).toBool())
+                used.unite(ExtrudeFeature::sketchItemsOf(scene, it.key()));
+    }
+    int n = 0;
+    if (shapeOnly) {
+        if (!chamfer && !arcs.isEmpty() && std::fabs(oldR - rs) < 1e-3)
+            return 0;                                   // 스케치 호가 이미 같은 R
+        int up = -1;                                    // 세로(리브) 선이 있어야 함
+        for (int i = 0; i < hit.size(); ++i) {
+            if (used.contains(hit.at(i)))
+                return 0;
+            if (hitDir.at(i) == 1)
+                up = i;
+        }
+        for (int i = 0; i < arcs.size(); ++i)
+            if (used.contains(arcs.at(i)))
+                return 0;
+        if (up < 0 || !ctx->entityFactory())
+            return 0;
+        const QString layer = hit.at(up)->layerName();
+        const QPen pen = hit.at(up)->pen();
+        for (int i = 0; i < arcs.size(); ++i)
+            undo->push(new RemoveEntityCommand(scene, arcs.at(i)));
+        for (int i = 0; i < hit.size(); ++i) {
+            const int k = hitDir.at(i);
+            const double r = k == 0 ? rs : rz;
+            if (std::fabs(nearT.at(i) - r) <= 1e-3)
+                continue;
+            const MyLine *l = static_cast<const MyLine *>(hit.at(i)->getEntityData());
+            const QPointF old = nearIsStart.at(i) ? l->start.toPointF() : l->end.toPointF();
+            const QPointF to = hit.at(i)->sceneTransform().inverted().map(
+                P + (k == 0 ? QPointF(c.ds * r, 0.0) : QPointF(0.0, c.dz * r)));
+            undo->push(new ExtendEntityCommand(hit.at(i), old, to, nearIsStart.at(i)));
+        }
+        QGraphicsItem *it = nullptr;
+        if (chamfer) {
+            it = ctx->entityFactory()->createLine(QLineF(P + QPointF(c.ds * rs, 0.0), P + QPointF(0.0, c.dz * rz)), pen);
+        } else {
+            // 중심에서 본 두 접점 각도: 세로선 쪽(좌·우), 바닥 쪽(위·아래) — 반시계 90° 가 되는 쪽부터
+            const double aV = c.ds > 0 ? 180.0 : 0.0, aH = c.dz > 0 ? 270.0 : 90.0;
+            const bool fromV = std::fabs(std::fmod(aV + 90.0, 360.0) - aH) < 1e-6;
+            it = ctx->entityFactory()->createArc(P + QPointF(c.ds * rs, c.dz * rs), rs, fromV ? aV : aH, 90.0, pen);
+        }
+        if (CadItem *cad = dynamic_cast<CadItem *>(it))
+            cad->setLayerName(layer);
+        if (it)
+            undo->push(new AddEntityCommand(scene, it));
+        return 1;
+    }
+    for (int i = 0; i < arcs.size(); ++i)
+        if (!used.contains(arcs.at(i))) {
+            undo->push(new RemoveEntityCommand(scene, arcs.at(i)));
+            ++n;
+        }
+    for (int i = 0; i < hit.size(); ++i) {
+        if (used.contains(hit.at(i)))
+            continue;
+        const int k = hitDir.at(i);
+        const double r = k == 0 ? rs : rz;
+        // 같은 줄의 자동 선들이 [접점, 먼 끝]을 덮나
+        double at = std::max(nearT.at(i), r);
+        for (bool more = true; more && at < farT.at(i) - tol;) {
+            more = false;
+            for (int j = 0; j < items.size(); ++j) {
+                const CadItem *ci = dynamic_cast<const CadItem *>(items.at(j));
+                const MyEntity *en = ci ? ci->getEntityData() : nullptr;
+                if (!en || en->type() != EntityType::Line || !ci->scene() || frontPlateOfItem(scene, ci) != c.plate)
+                    continue;
+                const MyLine *l = static_cast<const MyLine *>(en);
+                const QPointF a = ci->sceneTransform().map(QPointF(l->start.x, l->start.y)) - P;
+                const QPointF b = ci->sceneTransform().map(QPointF(l->end.x, l->end.y)) - P;
+                if (std::fabs(k == 0 ? a.y() : a.x()) > tol || std::fabs(k == 0 ? b.y() : b.x()) > tol)
+                    continue;
+                const double ta = k == 0 ? a.x() * c.ds : a.y() * c.dz, tb = k == 0 ? b.x() * c.ds : b.y() * c.dz;
+                if (std::min(ta, tb) < at + tol && std::max(ta, tb) > at + tol) {
+                    at = std::max(ta, tb);
+                    more = true;
+                }
+            }
+        }
+        if (at >= farT.at(i) - tol) {
+            undo->push(new RemoveEntityCommand(scene, hit.at(i)));
+            ++n;
+        } else if (std::fabs(nearT.at(i) - r) > 1e-3) {
+            const MyLine *l = static_cast<const MyLine *>(hit.at(i)->getEntityData());
+            const QPointF old = nearIsStart.at(i) ? l->start.toPointF() : l->end.toPointF();
+            const QPointF to = hit.at(i)->sceneTransform().inverted().map(
+                P + (k == 0 ? QPointF(c.ds * r, 0.0) : QPointF(0.0, c.dz * r)));
+            undo->push(new ExtendEntityCommand(hit.at(i), old, to, nearIsStart.at(i)));
+            ++n;
+        }
+    }
+    return n;
+}
+
+// 기록 uuid 가 돌기(리브) 발치 R 인가 (판 외형이 아니라 정면 투상도가 리브 선과 함께 그림)
+bool isBossFoot(MyGraphicsScene *scene, const QString &plate, const QString &uuid)
+{
+    const QList<PlateView::BossFrontFillet> bf = PlateView::bossFrontFillets(scene, plate);
+    for (int i = 0; i < bf.size(); ++i)
+        if (bf.at(i).uuid == uuid)
+            return true;
+    return false;
+}
+} // namespace
+
+void EdgeFillet::tidyBossFeet(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate)
+{
+    const QList<PlateView::BossFrontFillet> bf = PlateView::bossFrontFillets(scene, plate);
+    for (int i = 0; i < bf.size(); ++i) {
+        if (!bf.at(i).visible)
+            continue;                                   // 정면도가 그리지 않은 R — 스케치를 남김
+        PlateView::EdgeCorner c;
+        c.plate = plate;
+        c.s = bf.at(i).at.x();
+        c.z = bf.at(i).at.y();
+        c.ds = bf.at(i).ds;
+        c.dz = bf.at(i).dz;
+        c.concave = true;
+        c.front = true;
+        tidyCornerSketch(ctx, scene, c, bf.at(i).chamfer ? bf.at(i).cs : bf.at(i).r,
+                         bf.at(i).chamfer ? bf.at(i).cz : bf.at(i).r);
+    }
+}
 
 bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem *a, CadItem *b, double r,
                                QString &message, bool &ok, const QPointF *pickA, const QPointF *pickB, bool oneSide)
@@ -254,10 +526,27 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
         return false;
     // 같은 투상도의 자동 생성 선 둘인가
     const QString va = a->data(MECH_VIEW_ID).toString(), vb = b->data(MECH_VIEW_ID).toString();
-    if (va.isEmpty() || va != vb)
-        return false;
-    const bool frontOutline = va.startsWith(QLatin1String("boolout:"));   // 스케치선을 끈 판의 정면 외형·단면 A-A
     const MyEntity *ea = a->getEntityData(), *eb = b->getEntityData();
+    // 정면도 (2026-12-25, 사용자 보고: 세로 리브 선에 R 을 넣으면 선이 겹침): 리브 선(정면 투상도)과 바닥선(판 외형)은 태그가
+    //   달라 일반 2D FILLET 으로 넘어갔음 — 선만 잘렸다가 다시 그릴 때 되돌아와 R 호와 겹쳤다. 같은 판의 정면 선이면 한 뷰로 본다.
+    //   그 위에 겹쳐 둔 사용자 스케치 선(태그 없음)을 골라도, 꼭짓점이 판의 모서리면 똑같이 처리 (loose — 아래에서 확인)
+    QString frontPlate;
+    bool loose = false;
+    if (ea && eb && ea->type() == EntityType::Line && eb->type() == EntityType::Line) {
+        const QString pa = frontPlateOfItem(scene, a), pb = frontPlateOfItem(scene, b);
+        if (!pa.isEmpty() && (pa == pb || vb.isEmpty() || isMergedRevolveLine(scene, b, pa))) {
+            frontPlate = pa;
+            loose = pa != pb;
+        } else if (!pb.isEmpty() && (va.isEmpty() || isMergedRevolveLine(scene, a, pb))) {
+            frontPlate = pb;
+            loose = true;
+        } else if (va.isEmpty() && vb.isEmpty()) {
+            loose = true;                               // 둘 다 사용자 선: 꼭짓점에 닿은 판 외형이 있을 때만 (아래)
+        }
+    }
+    if (frontPlate.isEmpty() && !loose && (va.isEmpty() || va != vb))
+        return false;
+    bool frontOutline = !frontPlate.isEmpty() || va.startsWith(QLatin1String("boolout:"));   // 스케치선을 끈 판의 정면 외형·단면 A-A
     // 원호–직선 R: 판 뷰의 직선 하나 + 원(호) 하나 (2026-12-05, 사용자 요청: 측면도 하우징 원호와 수직판 사이 R)
     if (ea && eb && !frontOutline) {
         const bool aLine = ea->type() == EntityType::Line, bLine = eb->type() == EntityType::Line;
@@ -303,6 +592,29 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             wantDy = bis.y() > 1e-6 ? 1 : (bis.y() < -1e-6 ? -1 : 0);
         }
     }
+    if (loose) {
+        // 사용자 선이 낀 경우: 꼭짓점이 정말 그 판의 (클릭한 쪽) 모서리일 때만 판 모서리 R. 아니면 예전처럼 선을 자르는 FILLET
+        if (frontPlate.isEmpty()) {
+            const QList<QGraphicsItem *> near = scene->items(QRectF(corner.x() - 0.05, corner.y() - 0.05, 0.1, 0.1),
+                                                             Qt::IntersectsItemBoundingRect);
+            for (int i = 0; i < near.size() && frontPlate.isEmpty(); ++i) {
+                const CadItem *ci = dynamic_cast<const CadItem *>(near.at(i));
+                if (ci && near.at(i)->isVisible() && near.at(i)->data(MECH_VIEW_ID).toString().startsWith(QLatin1String("boolout:")))
+                    frontPlate = frontPlateOfItem(scene, ci);
+            }
+        }
+        if (frontPlate.isEmpty() || !scene->symbolRegistry()->hasSymbol(frontPlate) || r <= 1e-6 || !wantDx || !wantDy)
+            return false;
+        PlateView::EdgeCorner pre;
+        double zm = 0.0;
+        const bool sec = scene->symbolRegistry()->symbolInfo(frontPlate).props.value(QStringLiteral("FrontSection")).toBool() &&
+                         BoolMenu::frontSectionDepth(scene, frontPlate, zm);
+        PartPlacement::CacheScope cache(scene);
+        if (!PlateView::frontCornerOf(scene, frontPlate, corner, pre, sec ? &zm : nullptr, nullptr, r * 0.25, wantDx, wantDy) ||
+            pre.ds != wantDx || pre.dz != wantDy)
+            return false;
+        frontOutline = true;
+    }
     // 판 투상도: 구멍 모서리 찾기 → 판 모서리 찾기 → 거울 자리 R 크기 확인까지 판 모양을 한 번만 읽음
     //   (기록을 바꾸기 전에 reset). 2026-12-08 사용자 보고: 측면도 외형선 모서리 R 이 Debug 1.4 초 — 구멍 모서리 찾기가
     //   캐시 없이 판 모양을 여러 번 읽고(약 0.9 초), 판 모서리 찾기가 같은 모양을 또 읽었음
@@ -319,7 +631,7 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     }
     if (frontOutline) {
         // 정면 외형선: 판 A = 태그 뒤 UUID. 단면 A-A 면 그 깊이를 지나는 모서리
-        const QString plate = va.mid(8);
+        const QString plate = frontPlate.isEmpty() ? va.mid(8) : frontPlate;
         if (!scene->symbolRegistry()->hasSymbol(plate))
             return false;
         double zMid = 0.0;
@@ -350,9 +662,9 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
         const QStringList old = frontFilletsAt(scene, plate, corner);
         QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
         // 한 번의 FILLET = undo 한 단계 (옛 R 지우기 + 새 R + 거울 자리 R)
-        const bool macro = undo && (!old.isEmpty() || !mirrors.isEmpty());
+        const bool macro = undo != nullptr;             // 겹친 스케치 정리(tidyCornerSketch)까지 한 단계
         if (macro)
-            undo->beginMacro(mirrors.isEmpty() ? QCoreApplication::translate("EdgeFillet", "모서리 R 바꾸기")
+            undo->beginMacro(mirrors.isEmpty() ? QCoreApplication::translate("EdgeFillet", "정면 모서리 R")
                                                : QCoreApplication::translate("EdgeFillet", "대칭 모서리 R"));
         SceneSymbolRegistry *reg = scene->symbolRegistry();
         for (int i = 0; i < old.size(); ++i)
@@ -404,6 +716,12 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             message = err;
             return true;
         }
+        // 이 꼭짓점에 겹쳐 있던 사용자 스케치 선·호 정리 (R 거리: 가로·세로)
+        double tidyS = r, tidyZ = r;
+        if (g_chamferOn)
+            chamferLengths(c, tidyS, tidyZ);
+        const bool foot = section && isBossFoot(scene, plate, uuid);   // 단면에서는 스케치가 리브를 보여 줌
+        int tidied = tidyCornerSketch(ctx, scene, c, tidyS, tidyZ, foot, g_chamferOn);
         // 거울 자리: 사분면 부호를 대칭면 쪽으로 뒤집어 같은 R
         int symDone = 0;
         QStringList symFail;
@@ -430,8 +748,11 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
                 why2 = QCoreApplication::translate("EdgeFillet", "거울 자리 모서리의 안·바깥이 다름");
             }
             QString err2;
-            if (found2 && !apply(ctx, scene, c2, r, &err2, false, group).isEmpty()) {
+            const QString uuid2 = found2 ? apply(ctx, scene, c2, r, &err2, false, group) : QString();
+            if (!uuid2.isEmpty()) {
                 ++symDone;
+                tidied += tidyCornerSketch(ctx, scene, c2, tidyS, tidyZ, section && isBossFoot(scene, plate, uuid2),
+                                           g_chamferOn);
             } else {
                 if (!old2.isEmpty()) {
                     PartPlacement::CacheScope cache(scene);
@@ -450,6 +771,8 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
                            c.concave ? QCoreApplication::translate("EdgeFillet", "안쪽(살 붙이기)")
                                      : QCoreApplication::translate("EdgeFillet", "바깥(깎기)"))
                       .arg(QString::number(c.w1 - c.w0, 'g', 6));
+        if (tidied > 0)
+            message += QCoreApplication::translate("EdgeFillet", " · 겹친 스케치 선 %1개 정리").arg(tidied);
         if (!mirrors.isEmpty()) {
             message += QCoreApplication::translate("EdgeFillet", " · 대칭 적용 %1곳").arg(symDone);
             if (!symFail.isEmpty())
@@ -493,6 +816,10 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             wantDz = bz > 1e-6 ? 1 : (bz < -1e-6 ? -1 : 0);
         }
         found = PlateView::edgeCornerOf(scene, plate, fv, vertex, c, &why, r * 0.25, wantDs, wantDz);
+        if (found && c.isLean() && g_chamferOn) {
+            message = QCoreApplication::translate("EdgeFillet", "빗면을 따라 기운 모서리에는 모따기를 넣을 수 없습니다 (모서리 R 은 됩니다).");
+            return true;
+        }
         // 곧은 모서리 R 이 들어갈 수 있나 (모서리가 R 보다 길고 두 면이 R 만큼 이어짐)
         //   R 보다 짧아도 판 고리의 곧은 변이 만든 모서리면 곧은 모서리 R (두께보다 큰 평면 모서리 R, 2026-12-02)
         const double len = c.w1 - c.w0;
@@ -509,6 +836,10 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
         message = found ? QCoreApplication::translate("EdgeFillet", "모따기 거리가 모서리 면보다 크거나 곧은 모서리가 아닙니다. "
                                                                     "더 작은 거리를 입력하세요.")
                         : why;
+        return true;
+    }
+    if (!straightOk && c.isLean()) {
+        message = QCoreApplication::translate("EdgeFillet", "반지름 R%1 이 모서리 면보다 큽니다. 더 작은 R 을 입력하세요.").arg(r);
         return true;
     }
     if (!straightOk) {
@@ -561,6 +892,15 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
                 PlateView::EdgeCorner c2 = cFound;
                 PartSymmetry::mirrorView(vms.at(i), cFound.s, cFound.z, cFound.w0, cFound.w1, cFound.ds, cFound.dz, c2.s,
                                          c2.z, c2.w0, c2.w1, c2.ds, c2.dz);
+                if (cFound.isLean()) {
+                    // 기운 모서리: 기울기도 뒤집고, 모서리 방향이 뒤집히면 자리를 새 아래 끝 기준으로
+                    c2.leanS = cFound.leanS * vms.at(i).eu * vms.at(i).en;
+                    c2.leanZ = cFound.leanZ * (vms.at(i).zflip ? -1.0 : 1.0) * vms.at(i).en;
+                    if (vms.at(i).en < 0) {
+                        c2.s -= c2.leanS * (c2.w1 - c2.w0);
+                        c2.z -= c2.leanZ * (c2.w1 - c2.w0);
+                    }
+                }
                 c2.at = c2.viewCenter + c2.u * c2.s - c2.n * c2.z;
                 // 거울 자리가 같은 모서리면(대칭면이 모서리를 가르는 방향 — 모서리가 대칭면을 가로질러 뻗음) 하나만
                 bool same = std::fabs(c2.s - cFound.s) < 0.05 && std::fabs(c2.z - cFound.z) < 0.05 &&
@@ -590,7 +930,7 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
     //   판 모양 계산(collectSolids)에는 모서리 R 기록이 들어가지 않아 옛 R 이 있어도 모서리를 그대로 찾음 →
     //   예전엔 옛 R12 위에 R5 가 덧쌓여 모양은 그대로이고 기록만 늘었음
     SceneSymbolRegistry *reg = scene->symbolRegistry();
-    const QStringList old = viewFilletsAt(scene, plate, cFound, !oneSide);
+    QStringList old = viewFilletsAt(scene, plate, cFound, !oneSide);
     for (int i = 0; i < old.size(); ++i) {
         const QMap<QString, QVariant> &op = reg->symbolInfo(old.at(i)).props;
         bool sameKind = op.value(QStringLiteral("Chamfer")).toBool() == g_chamferOn;
@@ -607,6 +947,7 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
             return true;                                // 같은 R — 바꿀 것이 없음 (기록을 더 쌓지 않음)
         }
     }
+    old << strayPathFillets(scene, plate, fv);          // 이 단면에서 잘못 들어간 둘레 R 도 함께 정리
     QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
     // 한 번의 FILLET = undo 한 단계 (옛 R 지우기 + 새 R + 거울 자리 R)
     const bool macro = undo && (!mirrorCorners.isEmpty() || !old.isEmpty());
@@ -657,7 +998,7 @@ bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem
                   .arg(scene->symbolRegistry()->symbolInfo(uuid).name,
                        c.concave ? QCoreApplication::translate("EdgeFillet", "안쪽(살 붙이기)")
                                  : QCoreApplication::translate("EdgeFillet", "바깥(깎기)"))
-                  .arg(QString::number(c.w1 - c.w0, 'g', 6));
+                  .arg(QString::number((c.w1 - c.w0) * std::sqrt(1.0 + c.leanS * c.leanS + c.leanZ * c.leanZ), 'g', 6));
     if (!mirrorCorners.isEmpty()) {
         message += QCoreApplication::translate("EdgeFillet", " · 대칭 적용 %1곳").arg(symDone);
         if (!symFail.isEmpty())

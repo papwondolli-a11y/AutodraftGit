@@ -65,6 +65,7 @@ public:
     static bool viewAt(MyGraphicsScene *scene, const QPointF &pos, QString &plateUuid, FaceView &view);
     // 판 돌기 단면: 뷰 안 공간(도면) → info.rings (s, Z)·a0·angleDeg·x0~x1 (판 표면 가장 깊은 곳 ~ 가장 앞 + depth)
     //   bases = 이 돌기·파내기를 올린 돌기들 (OnBosses, 2026-12-03) — 그 바깥 면도 받침 면 (돌기 위 돌기)
+    //   info.fromEnd (돌기, 부르기 전에 채움) = 부품의 보는 쪽 끝면에서 info.offset 들어간 곳부터 안쪽으로 depth
     static bool bossSection(MyGraphicsScene *scene, const QString &plateUuid, const QString &viewId,
                             const QPainterPath &region, double depth, bool merge, ExtrudeInfo &info,
                             const QStringList &bases = QStringList());
@@ -81,6 +82,20 @@ public:
     static QList<ExtrudeInfo> viewBosses(MyGraphicsScene *scene, const QString &plateUuid, int kind);
     // 축 방향에서 본 뷰(측면도)에서 구멍 원 위에 놓인 판 선을 지움 — 그 원은 합친 회전체 원(drawInHousingView)이
     //   참 원으로 그리므로, 판 쪽 72 조각 꺾은선이 겹쳐 남지 않게 (2026-12-04)
+    // 돌기(리브) 발치의 정면 모서리 R·C (2026-12-25, 사용자 보고: 세로 리브 선에 R 을 넣으면 선이 겹침)
+    //   — 꼭짓점의 벽이나 바닥이 돌기만으로 된 곳. 판 외형(boolout)이 아니라 정면 투상도가 리브 선과 함께 그린다
+    struct BossFrontFillet {
+        QString uuid;
+        QPointF at;                 // 꼭짓점 (도면)
+        int ds = 0, dz = 0;         // 호 중심 쪽 (도면 X, Y 부호)
+        double r = 0.0;
+        bool chamfer = false;       // 모따기면 cs(X 쪽)·cz(Y 쪽) 거리
+        double cs = 0.0, cz = 0.0;
+        bool visible = true;        // 앞쪽 재료에 가리지 않음
+        bool cutWall = true;        // 세로 변(꼭짓점 → Y 방향)이 R 앞 끝면과 한 평면이라 접점까지 지움
+        bool cutFloor = false;      // 가로 변(꼭짓점 → X 방향)도 마찬가지
+    };
+    static QList<BossFrontFillet> bossFrontFillets(MyGraphicsScene *scene, const QString &plate);
     static void dropBoreRings(ProjDrawing &d, int kind, const QPointF &a0, double param, const QList<ExtrudeInfo> &bossList);
     // 점이 판 공간 안인가 (투상도 만들기에서 부품 고르기)
     //   outerOnly = 공간 안 닫힌 모양(섬)도 판으로 봄 (정면 파내기 스케치 고르기)
@@ -108,6 +123,10 @@ public:
         int ds = 0, dz = 0;      // 홀로 다른 사분면 방향 (±1)
         bool concave = false;    // 안쪽 모서리 (살 붙이기)
         double w0 = 0.0, w1 = 0.0;   // 모서리가 뻗은 법선 방향 범위 (판 기준 a0 에서)
+        // 기운 모서리 (2026-12-24): w0 에서 (s, z), w 가 1 늘 때마다 (leanS, leanZ) 만큼 옮겨 감. 둘 다 0 = 곧은 모서리
+        double leanS = 0.0, leanZ = 0.0;
+        bool leanFoot = false;       // 빗변 아래에 각진 발(세로 면)이 남음
+        bool isLean() const { return leanS != 0.0 || leanZ != 0.0; }
         bool front = false;          // 정면도(단면 외형) 모서리: 앞뒤(Z)로 뻗음. s, z = 도면 X, Y / w0~w1 = Z 범위
     };
     // (정면도) 판 A 의 정면 외형·단면 꼭짓점 vertex(도면 X, Y)의 모서리 — 앞뒤(Z)로 뻗은 모서리.
@@ -145,9 +164,22 @@ public:
     static bool filletFits(MyGraphicsScene *scene, const EdgeCorner &c, double r);
     // R 조각 단면 (뷰 좌표 s, Z): 꼭짓점 쪽 R×R 사각 − R 원. over = 두 직선 변을 반대쪽으로 내미는 길이
     static QPolygonF filletRing(double s, double z, int ds, int dz, double r, double over);
+    // 기운 모서리 R 조각 단면 (2026-12-24): filletRing 과 같은 짜임이지만 호가 타원 (s 쪽 반지름 rs, Z 쪽 rz)
+    static QPolygonF leanRing(double s, double z, int ds, int dz, double rs, double rz, double over);
     // 모따기 조각 단면 (뷰 좌표 s, Z, 2026-12-07): 꼭짓점 (s, z) 에서 사분면 (ds, dz) 쪽으로 s 방향 a · Z 방향 b 를
     //   잇는 빗변까지의 삼각형. over = 두 직선 변을 반대쪽으로 내미는 길이 (filletRing 과 같은 규칙)
     static QPolygonF chamferRing(double s, double z, int ds, int dz, double a, double b, double over);
+    // ── 스케치 호로 그린 바닥 R 이 세로 모서리 R 을 따라 도는 곳 (2026-12-24, 사용자 보고: 단면 A-A 웹 오른쪽 끝 모양) ──
+    //   벽 끝면 아래가 판 고리의 호(바닥 R)로 퍼지고, 옆면 바닥에도 같은 크기의 안쪽 R 기록이 있으면 두 바닥 R 은
+    //   둥근 세로 모서리를 따라 이어져야 한다. 고리로 만든 각진 토막은 깎고, 연결 조각(filletCorners)으로 잇는다.
+    struct FlareWrap {
+        double flare = 0.0;      // 벽 끝면에서 바깥으로 퍼진 길이 (= 바닥 R)
+        double base = 0.0;       // 받침 윗면의 법선 위치 (호가 끝나는 곳)
+        double top = 0.0;        // 호가 시작하는 법선 위치
+        double z0 = 0.0, z1 = 0.0;   // 벽의 깊이 범위
+    };
+    // v = 세로 바깥 모서리 R 해석 결과 (위아래로 뻗음). 해당하지 않으면 false
+    static bool flareWrapOf(MyGraphicsScene *scene, const ExtrudeInfo &v, FlareWrap &out);
     // ── 둘레 R (곡면을 따라 휘는 모서리, 2026-12-01) ─────────────────────────
     //   보조 투상도·측면도에서 꼭짓점이 판 외곽 곡면(R) 윤곽의 끝이면 그 면(윗면/아랫면) 모서리를 경로를 따라 깎는다.
     //   all = false: 그 뷰가 마주 보는 곧은 면 구간만 / true: 접선으로 이어진 모서리 전체 (둥근 판이면 한 바퀴)

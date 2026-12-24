@@ -56,6 +56,9 @@ public:
     static QString applyFree(IAppContext *ctx, MyGraphicsScene *scene, const PlateView::FreeFillet &ff,
                              QString *error = nullptr);
 
+    // 정면도(단면 아님)에서 리브 발치 R 자리에 겹친 사용자 스케치 선·호 정리 — [정면 단면으로 보기]를 끌 때 (undo 매크로 안에서)
+    static void tidyBossFeet(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate);
+
 private:
     // fromViewLines 의 원호–직선 경우: lineItem = 판 뷰 직선, roundItem = 같은 뷰의 원·호 (viewId = 그 뷰 태그)
     static bool fromLineAndArc(IAppContext *ctx, MyGraphicsScene *scene, const QString &viewId, CadItem *lineItem,

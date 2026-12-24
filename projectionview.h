@@ -227,6 +227,10 @@ public:
         QString label;   // "부품 이름 — 좌측면도"
     };
     // 클릭한 투상도 선·원 → 부품·뷰 (정면 기록이면 false)
+    // 정면 투상도 뷰 id → 그 판의 묶음(합치기 A) UUID. 정면 뷰가 아니면 빈 문자열 (2026-12-25, FILLET 이 리브 선을 알아보게)
+    // 부품의 정면 뷰 id 들 (회전체 단면의 거울 반쪽·구멍 단면 선에 붙는 태그)
+    static QStringList frontViewIds(MyGraphicsScene *scene, const QString &partUuid);
+    static QString frontPlateOf(MyGraphicsScene *scene, const QString &viewId);
     static bool viewOfItem(MyGraphicsScene *scene, const QGraphicsItem *item, QString &partUuid, QString &viewId);
     // 숨기기(on = true)·보이기(false). undo 매크로 안에서 부를 것 (기록 변경 + 다시 그리기)
     static bool setViewConcealed(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
@@ -258,6 +262,7 @@ public:
         int kind = 0;
         QPointF ref;             // 옮기기 전 부품 이동 추적 기준점 (부품째 옮겼는지 판별)
         QPointF dir;             // 이 뷰가 움직일 수 있는 방향 (단위)
+        QList<QGraphicsItem *> rest;   // 고르지 않은 대칭 기호·대칭선 (반쪽 보기) — 뷰와 함께 옮김 (2026-12-25)
         QRectF area;             // 뷰 선들의 범위 (구멍·기호 등 태그 없는 객체가 이 뷰 것인지 판별)
     };
     // 고른 객체 안에 선이 모두 든 투상도(정면 제외)

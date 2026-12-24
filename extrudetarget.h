@@ -42,6 +42,7 @@ struct ExtrudeValues {
     bool symmetric = false;
     bool through = false;
     bool cut = false;
+    bool fromEnd = false;     // 판 돌기: 안쪽에서 시작 (부품 끝면에서 offset)
 };
 
 class ExtrudeTargets {

@@ -162,6 +162,8 @@ set(SOURCES
     spacefinish.cpp
     spacefinishgroupbox.cpp
     offsettool.cpp
+    offsetbothtool.cpp
+    offsetbothgeometry.cpp
     trimtool.cpp
     explodetool.cpp
     advancedboundaryfinder.cpp
@@ -537,6 +539,8 @@ set(HEADERS
     spacefinish.h
     spacefinishgroupbox.h
     offsettool.h
+    offsetbothtool.h
+    offsetbothgeometry.h
     trimtool.h
     explodetool.h
     advancedboundaryfinder.h

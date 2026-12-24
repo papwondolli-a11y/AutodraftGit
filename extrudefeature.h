@@ -59,12 +59,22 @@ struct ExtrudeInfo {
     bool filletPath = false;   // 둘레 R: 판 윗면·아랫면 모서리를 경로(곧은 면 구간 또는 접선으로 이어진 둘레)를 따라 깎음
     QList<QPointF> filletPathPts;   // 둘레 R 경로 (도면 X, Y — 판 외곽 고리 순서)
     bool filletPathClosed = false;  // 둘레 R 경로가 한 바퀴인가
+    // 기운 모서리 R (2026-12-24, 사용자 보고: 단면 A-A 에서 리브 모서리 하나에만 R 이 들어감) — 리브 빗변처럼 비스듬한 면의
+    //   모서리. 경로 R 의 하나(filletPath 도 true)라 곧은 R 계산에는 끼지 않는다.
+    //   모서리는 법선 위치 x0(=w0) 에서 (filletS, filletZ), w 가 1 늘 때마다 (leanS, leanZ) 만큼 옮겨 감 (둘 중 하나만 0 이 아님)
+    //   w 가 같은 단면에서 둥근 면은 타원: 기운 방향 반지름 = R·√(1 + 기울기²)
+    bool filletLean = false;
+    double leanS = 0.0, leanZ = 0.0;
+    bool leanFoot = false;     // 빗변 아래에 각진 발(세로 면)이 남음 — 위에서 보면 아래 끝 모서리가 각져 보임
     bool filletFront = false;  // 모서리 R: 정면도(단면 외형)에서 넣은 R — 앞뒤(Z)로 뻗은 모서리, rings = 도면 X, Y
     bool plateFront = false; // 판 정면(판 공간 안)에 그린 공간 → 앞면에서 −Z 로 파내기 (rings = 도면 X, Y)
     bool sketchConcealed = false; // 투상도 파내기가 바깥면으로 관통 → 스케치 선을 숨기고 그 뷰에 열린 변을 뺀 윤곽을 그림
     bool cut = false;        // 파내기 (메뉴 "파내기", cut3d) — 3D 는 커터로 빼고, 투상도는 파낸 모서리
     bool through = false;    // 파내기: 관통 (판 반대쪽 면까지)
     bool symmetric = false;  // 단독: 시작 Z 를 가운데로 대칭
+    // 판 돌기 "안쪽에서 시작" (2026-12-24, 사용자 요청: 측면도에 그린 리브를 보스 가운데에):
+    //   판 표면이 아니라 부품의 보는 쪽 끝면에서 offset 만큼 들어간 곳부터 안쪽으로 depth (props FromEnd, Offset)
+    bool fromEnd = false;
     QString host;            // 호스트 회전체 UUID (판 돌기면 판 UUID)
     QString viewId;          // 그린 측면도
     int viewKind = 0;        // ProjectionView::Left / Right
@@ -140,7 +150,10 @@ public:
     // 뷰를 숨기기 직전: 그 뷰에 그린 돌출·파내기의 기록을 지금 모양으로 맞춤 (숨긴 동안은 기록 모양을 쓰므로)
     static void freezeRegions(MyGraphicsScene *scene, QUndoStack *undo, const QString &host, const QString &viewId);
     // 숨긴 뷰에 그린 스케치 선들 (숨김 대상) — 판 자체의 윤곽·정면 파내기에도 쓰는 선은 뺌
-    static QSet<QGraphicsItem *> concealedSketchItems(MyGraphicsScene *scene);
+    //   half = 그중 반쪽 보기 때문에 숨기는 선 (숨는 쪽에 통째로 든 것, 2026-12-25). 대칭선에 걸친 선은 숨기지 않음
+    static QSet<QGraphicsItem *> concealedSketchItems(MyGraphicsScene *scene, QSet<QGraphicsItem *> *half = nullptr);
+    // 반쪽 보기로 숨긴 스케치 선 중 사각에 걸치는 것 (QGraphicsScene::items(사각) 은 숨긴 도형을 빼므로 따로 찾음)
+    static QList<QGraphicsItem *> halfHiddenSketchIn(MyGraphicsScene *scene, const QRectF &box);
 
     // ── 속성 도크: 판 높이·두께 편집 ──
     // 도형 item 이 속한 판(단독 돌출) UUID — 판의 바깥 윤곽 스케치 선이거나 판 투상도(MECH_VIEW_ID) 선. 없으면 빈 문자열
@@ -196,7 +209,11 @@ public:
     static QString registerPlateBoss(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,
                                      const QString &viewId, int viewKind, const QRectF &box, const QList<QPointF> &picks,
                                      const QPainterPath &region, const QString &name, double depth, bool merge,
-                                     QString *error, bool cut = false, bool through = false);
+                                     QString *error, bool cut = false, bool through = false, bool fromEnd = false,
+                                     double startOffset = 0.0);
+    // 투상도 선을 경계로 함께 쓰는 돌기·파내기(props SketchMask)의 등록 모양을 지금 선으로 맞춤 (2026-12-24).
+    //   투상도를 다시 그릴 때는 옛 투상 선을 먼저 지우므로, 지우기 전에 불러 둔다. 사용자 선이 그대로면 아무것도 안 함
+    static void refreshViewEdgeRegions(MyGraphicsScene *scene, QUndoStack *undo, const QString &host);
     // 판 돌기·파내기의 대칭 짝 기록 (켜진 대칭면 조합마다, 원래 자리와 같으면 뺌). props = 원래 기록의 props
     static void registerBossMirrors(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid,
                                     const QMap<QString, QVariant> &props, const PartSymmetry::Planes &planes,

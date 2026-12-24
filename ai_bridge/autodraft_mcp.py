@@ -890,8 +890,11 @@ TOOLS = [
                         "offset(시작 Z)부터 depth(두께)만큼, symmetric=true 면 시작 Z 가 가운데. 공간 안의 닫힌 모양 = 관통 구멍, "
                         "공간 안에 create_hole 로 놓은 구멍 = 앞면에서 파는 구멍(탭·C/B·C/S 포함). "
                         "판의 측면도·보조 투상도(create_projection) 안의 공간이면 그 면에 붙는 '돌기': 뷰의 바깥 법선으로 depth, "
-                        "시작 = 그 아래 판 표면, merge(기본 true) = 판에 합치기."),
+                        "시작 = 그 아래 판 표면, merge(기본 true) = 판에 합치기. "
+                        "inside=true 면(리브) 표면 대신 부품의 보는 쪽 끝면에서 offset 들어간 곳부터 안쪽으로 depth "
+                        "(예: 폭 54 보스 가운데 두께 6 → offset 24, depth 6)."),
         "inputSchema": {"type": "object", "properties": {
+            "inside": {"type": "boolean", "description": "판 돌기를 안쪽에서 시작 (offset = 부품 끝면에서 거리)"},
             "area": {"type": "object"}, "name": {"type": "string"},
             "offset": {"type": "number"}, "depth": {"type": "number"}, "merge": {"type": "boolean"},
             "standalone": {"type": "boolean"}, "symmetric": {"type": "boolean"}, "alignTo": {"type": "string", "description": "새 판의 깊이를 맞출 기준 판 이름 (관계로 저장, 기준 판이 바뀌면 따라감)"}, "alignMode": {"type": "string", "enum": ["center", "front", "back", "offset"], "description": "가운데|앞면(+Z)|뒷면|앞면에서 alignDist"}, "alignDist": {"type": "number"},
@@ -1030,11 +1033,12 @@ TOOLS = [
                         "한쪽만 그리고 대칭선 양 끝에 대칭 기호(짧은 평행선 두 줄)를 넣는다. 숨는 쪽 구멍R·구멍P 는 화면에서만 숨김(3D 그대로). "
                         "at = 그 투상도 안의 점, axis = x|y|z (선택지가 하나면 생략), keep = left|right|top|bottom (남길 쪽) | off (전체 보기로). "
                         "keep 없이 부르면 선택지(options)와 지금 상태(half)만. 숨는 쪽에 짝 없는 구멍·R 이 있으면 적용하지 않고 개수를 돌려줌 — "
-                        "pairHoles = true 면 구멍 짝을 만들고 적용, force = true 면 그대로 적용."),
+                        "pairHoles = true 면 구멍 짝을 만들고 적용, force = true 면 그대로 적용. 꺼진 대칭면의 axis 를 주면 부품이 대칭인지 확인해 함께 켠다(symmetryTurnedOn). "
+                        "menu = true 면 오른쪽 클릭 메뉴 글자도 돌려줌."),
         "inputSchema": {"type": "object", "properties": {
             "at": POINT, "axis": {"type": "string", "enum": ["x", "y", "z"]},
             "keep": {"type": "string", "enum": ["left", "right", "top", "bottom", "off"]},
-            "pairHoles": {"type": "boolean"}, "force": {"type": "boolean"}},
+            "pairHoles": {"type": "boolean"}, "force": {"type": "boolean"}, "menu": {"type": "boolean"}},
             "required": ["at"]},
     },
     {

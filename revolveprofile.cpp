@@ -753,10 +753,11 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
     //   → 선을 사각 밖으로 늘려도(고쳐도) 다시 찾을 수 있게 사각 크기만큼 사방으로 넓힌다
     const double grow = picks.isEmpty() ? 0.0 : std::max(box.width(), box.height());
     const QList<QGraphicsItem *> gi =
-        scene->items(box.adjusted(-grow, -grow, grow, grow), Qt::IntersectsItemShape);
+        scene->items(box.adjusted(-grow, -grow, grow, grow), Qt::IntersectsItemShape) +
+        ExtrudeFeature::halfHiddenSketchIn(scene, box.adjusted(-grow, -grow, grow, grow));   // 반쪽 보기로 숨긴 스케치도 경계
     for (int i = 0; i < gi.size(); ++i) {
         CadItem *ci = dynamic_cast<CadItem *>(gi.at(i));
-        if (!ci || dynamic_cast<HatchItem *>(ci) || !ci->isVisible())
+        if (!ci || dynamic_cast<HatchItem *>(ci) || (!ci->isVisible() && !isHalfHiddenSketch(ci)))
             continue;
         const QString vid = ci->data(MECH_VIEW_ID).toString();
         if (!vid.isEmpty() && (!includeViewLines || excludeViewIds.contains(vid)))

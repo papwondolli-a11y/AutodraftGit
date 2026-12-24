@@ -1,6 +1,7 @@
 #include "extrudefeature.h"
 
 #include "caditem.h"
+#include "halfview.h"
 #include "hatchitem.h"
 #include "holedata.h"
 #include "iappcontext.h"
@@ -399,6 +400,75 @@ bool sketchOff(MyGraphicsScene *scene, const QMap<QString, QVariant> &p)
            scene->symbolRegistry()->symbolInfo(into).props.value(QStringLiteral("SketchHidden")).toBool();
 }
 
+// ── 투상도 선을 경계로 함께 쓰는 돌기 공간 (2026-12-24, 리브) ──
+//   리브처럼 빗변만 사용자가 그리고 나머지 변은 투상도의 원·베이스 윗선인 공간은, 투상 선을 빼고 찾으면 닫히지 않아
+//   등록 직후 돌기가 없어졌다. 투상 선은 다시 그릴 때마다 지워졌다 생기므로 그것으로 찾을 수도 없다.
+//   → 등록할 때 둘레 표본마다 "사용자 선 위인가"(1/0)를 props SketchMask 에 적어 두고,
+//     그 사용자 선들이 그대로 있으면 등록 모양을 쓴다.
+const int kMaskSamples = 60;                            // 고리 하나의 둘레 표본 수
+
+// 모양 둘레의 표본마다 사용자 선(투상도 선·해칭 제외) 위면 '1', 아니면 '0'
+QString sketchMask(MyGraphicsScene *scene, const QPainterPath &region)
+{
+    QString mask;
+    const QRectF bb = region.boundingRect();
+    const double tol = std::max(0.02, 2e-4 * std::max(bb.width(), bb.height()));
+    const QList<QPolygonF> polys = region.toSubpathPolygons();
+    // 반쪽 보기로 숨긴 스케치 선도 그대로 있는 선 (2026-12-25)
+    const QList<QGraphicsItem *> halfHidden = ExtrudeFeature::halfHiddenSketchIn(scene, bb.adjusted(-tol, -tol, tol, tol));
+    for (int i = 0; i < polys.size(); ++i) {
+        QPainterPath one;
+        one.addPolygon(polys.at(i));
+        one.closeSubpath();
+        for (int k = 0; k < kMaskSamples; ++k) {
+            const QPointF q = one.pointAtPercent((k + 0.5) / kMaskSamples);
+            const QRectF qr(q.x() - tol, q.y() - tol, 2.0 * tol, 2.0 * tol);
+            const QList<QGraphicsItem *> near = scene->items(qr, Qt::IntersectsItemShape);
+            bool hit = false;
+            for (int t = 0; t < halfHidden.size() && !hit; ++t)
+                hit = halfHidden.at(t)->mapToScene(halfHidden.at(t)->shape()).intersects(qr);
+            for (int t = 0; t < near.size() && !hit; ++t) {
+                const CadItem *ci = dynamic_cast<const CadItem *>(near.at(t));
+                hit = ci && !dynamic_cast<const HatchItem *>(ci) && ci->data(MECH_VIEW_ID).toString().isEmpty();
+            }
+            mask += QLatin1Char(hit ? '1' : '0');
+        }
+    }
+    return mask;
+}
+
+// 등록 때 사용자 선이 있던 표본(mask 의 '1')에 지금도 사용자 선이 있는가 (3 % 까지는 봐줌)
+bool sketchIntact(MyGraphicsScene *scene, const QPainterPath &stored, const QString &mask)
+{
+    const QString now = sketchMask(scene, stored);
+    if (now.size() != mask.size())
+        return false;
+    int total = 0, missing = 0;
+    for (int i = 0; i < mask.size(); ++i)
+        if (mask.at(i) == QLatin1Char('1')) {
+            ++total;
+            missing += now.at(i) == QLatin1Char('1') ? 0 : 1;
+        }
+    return total > 0 && missing * 100 <= total * 3;
+}
+
+// 사용자 선을 고친 경우: 그린 뷰의 투상 선도 경계로 넣어 다시 찾음 (다른 뷰 선은 뺌). 등록 모양과 딴판이면 빈 경로
+QPainterPath repickWithViewEdges(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
+                                 const QPainterPath &stored, const QString &viewId)
+{
+    // 사각 근처(areaRegion 이 넓혀 보는 범위)의 다른 뷰 태그
+    const double grow = std::max(box.width(), box.height());
+    const QList<QGraphicsItem *> near = scene->items(box.adjusted(-grow, -grow, grow, grow), Qt::IntersectsItemShape);
+    QStringList others;
+    for (int i = 0; i < near.size(); ++i) {
+        const QString v = near.at(i)->data(MECH_VIEW_ID).toString();
+        if (!v.isEmpty() && v != viewId && !others.contains(v))
+            others << v;
+    }
+    const QPainterPath region = repickRegion(scene, box, picks, regionJson(stored), others, true, true);
+    return overlapRatio(stored, region) >= 0.7 ? region : QPainterPath();
+}
+
 // 판의 측면·보조 뷰에 그린 돌기·파내기의 현재 공간 (그 뷰의 판 투상선은 경계에서 뺌)
 //   숨긴 뷰는 스케치 선도 숨으므로 기록 모양을 그대로 씀
 QPainterPath bossRegion(MyGraphicsScene *scene, const QMap<QString, QVariant> &pr)
@@ -417,6 +487,14 @@ QPainterPath bossRegion(MyGraphicsScene *scene, const QMap<QString, QVariant> &p
     const QJsonArray pj = QJsonDocument::fromJson(pr.value(QStringLiteral("Picks")).toString().toUtf8()).array();
     for (int i = 0; i < pj.size(); ++i)
         picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble());
+    // 투상도 선을 경계로 함께 쓰는 공간 (리브 등): 사용자 선이 그대로면 등록 모양, 고쳤으면 투상 선까지 넣어 다시 찾음
+    const QString mask = pr.value(QStringLiteral("SketchMask")).toString();
+    if (!mask.isEmpty()) {
+        const QPainterPath stored = regionFromJson(pr.value(QStringLiteral("Region")).toString());
+        if (sketchIntact(scene, stored, mask))
+            return stored;
+        return repickWithViewEdges(scene, box, picks, stored, viewId);
+    }
     // 스케치를 옮겨 고른 점이 빈 곳이 되면 도면틀 같은 엉뚱한 큰 공간이 잡히므로 등록 모양과 비교 (repickRegion)
     return repickRegion(scene, box, picks, pr.value(QStringLiteral("Region")).toString(), QStringList{viewId}, true);
 }
@@ -715,6 +793,33 @@ QPainterPath ExtrudeFeature::currentArea(MyGraphicsScene *scene, const QString &
                         standalone && !plateFront);     // 판은 엄격하게 (resolve 와 같은 규칙)
 }
 
+void ExtrudeFeature::refreshViewEdgeRegions(MyGraphicsScene *scene, QUndoStack *undo, const QString &host)
+{
+    if (!scene)
+        return;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    const QList<QString> ids = attachedTo(scene, host);
+    for (int i = 0; i < ids.size(); ++i) {
+        const SymbolInfo oldInfo = reg->symbolInfo(ids.at(i));
+        const QString mask = oldInfo.props.value(QStringLiteral("SketchMask")).toString();
+        if (mask.isEmpty() || viewConcealed(scene, host, oldInfo.props.value(QStringLiteral("ViewId")).toString()))
+            continue;
+        const QPainterPath stored = regionFromJson(oldInfo.props.value(QStringLiteral("Region")).toString());
+        if (sketchIntact(scene, stored, mask))
+            continue;                                   // 사용자 선이 그대로 — 등록 모양을 계속 씀
+        const QPainterPath region = bossRegion(scene, oldInfo.props);
+        if (region.isEmpty())
+            continue;                                   // 스케치를 지움 — 돌기도 없어짐 (선을 되살리면 다시 나타남)
+        SymbolInfo info = oldInfo;
+        info.props[QStringLiteral("Region")] = regionJson(region);
+        info.props[QStringLiteral("SketchMask")] = sketchMask(scene, region);
+        if (undo)
+            undo->push(new UpdateRegistryCommand(reg, ids.at(i), oldInfo, info));
+        else
+            reg->registerSymbol(ids.at(i), info);
+    }
+}
+
 void ExtrudeFeature::freezeRegions(MyGraphicsScene *scene, QUndoStack *undo, const QString &host, const QString &viewId)
 {
     if (!scene)
@@ -734,8 +839,11 @@ void ExtrudeFeature::freezeRegions(MyGraphicsScene *scene, QUndoStack *undo, con
             info.props[QStringLiteral("ConcealedGone")] = true;
         else
             info.props.remove(QStringLiteral("ConcealedGone"));
-        if (!region.isEmpty())
+        if (!region.isEmpty()) {
             info.props[QStringLiteral("Region")] = regionJson(region);
+            if (info.props.contains(QStringLiteral("SketchMask")))   // 둘레 표본은 모양과 짝이므로 함께 다시 만듦
+                info.props[QStringLiteral("SketchMask")] = sketchMask(scene, region);
+        }
         // 측면도가 옮겨졌으면 사각·고른 점·등록 중심도 지금 자리로
         QPointF c;
         if (!gone && info.props.contains(QStringLiteral("ViewCx")) && sideViewCenter(scene, host, viewId, c)) {
@@ -838,6 +946,35 @@ QPainterPath outerLoop(const QPainterPath &region)
             out.addPolygon(polys.at(i));
         }
     return out;
+}
+} // namespace
+
+namespace {
+// 돌출 기록이 반쪽 보기 중인 투상도에 그린 것이면 그 자름선
+bool halfCutOf(MyGraphicsScene *scene, const SymbolInfo &info, HalfView::Cut &cut)
+{
+    const QString viewId = info.props.value(QStringLiteral("ViewId")).toString();
+    const QString host = info.props.value(QStringLiteral("Host")).toString();
+    return info.type == QLatin1String("MechExtrude") && !viewId.isEmpty() && scene->symbolRegistry()->hasSymbol(host) &&
+           HalfView::cutOf(scene, host, viewId, cut);
+}
+
+// 도형이 대칭선의 숨는 쪽에 통째로 있는가 (선은 두 끝점, 그 밖은 경계 사각의 네 모서리로 판정)
+bool onHiddenSide(const HalfView::Cut &cut, const QGraphicsItem *gi)
+{
+    const CadItem *ci = dynamic_cast<const CadItem *>(gi);
+    if (!ci)
+        return false;
+    const QRectF r = gi->sceneTransform().mapRect(ci->geometryPath().boundingRect());
+    const QPointF c[4] = {r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()};
+    double lo = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const double f = cut.f(c[i]);
+        if (f > 1e-3)
+            return false;                               // 남는 쪽으로 나옴
+        lo = std::min(lo, f);
+    }
+    return lo < -1e-3;                                  // 대칭선 위에 놓인 선은 숨기지 않음
 }
 } // namespace
 
@@ -966,6 +1103,44 @@ void ExtrudeFeature::outlinesMovedBy(MyGraphicsScene *scene, const QSet<QGraphic
                 if (!moved.contains(*s))
                     extra.insert(*s);
         }
+    }
+
+    // 반쪽 보기로 숨긴 스케치 선 (2026-12-25): 선택되지 않으므로, 그 투상도를 통째로(보이는 스케치 선까지) 옮기면
+    //   숨긴 선과 돌출 기록도 함께 옮긴다. 보이는 선만 조금 고치는 이동은 예전처럼 스케치 고치기로 봄
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        HalfView::Cut cut;
+        // 이미 따라가기로 정해진 기록이어도 볼 것 — sketchesMovedBy 는 가장 큰 고리만 봐서, 리브 두 짝 중 보이는 쪽만
+        //   옮겨도 기록이 들어온다 (숨긴 짝을 안 옮기면 리브가 없어짐)
+        if (!halfCutOf(scene, it.value(), cut))
+            continue;
+        const QString host = it.value().props.value(QStringLiteral("Host")).toString();
+        const QString viewId = it.value().props.value(QStringLiteral("ViewId")).toString();
+        bool any = false, allMoved = true;
+        for (int i = 0; i < items.size() && allMoved; ++i) {
+            if (items.at(i)->data(MECH_VIEW_ID).toString() != viewId)
+                continue;
+            if (moved.contains(items.at(i)))
+                any = true;
+            else
+                allMoved = HalfView::isSymbolLine(cut, items.at(i));   // 대칭 기호는 창 선택에서 빠질 수 있음
+        }
+        if (!any || !allMoved)
+            continue;
+        QSet<QGraphicsItem *> sk, hidden;
+        collectSketch(items, currentArea(scene, it.key()), sk);
+        for (QSet<QGraphicsItem *>::const_iterator s = sk.constBegin(); s != sk.constEnd() && allMoved; ++s) {
+            if ((*s)->data(MECH_HALF_SKETCH).toBool())
+                hidden.insert(*s);
+            else
+                allMoved = moved.contains(*s);
+        }
+        if (!allMoved || hidden.isEmpty())
+            continue;
+        QPointF c;
+        sideViewCenter(scene, host, viewId, c);
+        if (!records.contains(it.key()))
+            records.insert(it.key(), c);
+        extra.unite(hidden);
     }
 
     // 스케치를 숨긴 관통 파내기 (SketchConcealed): 숨긴 선은 선택되지 않아 같이 옮겨지지 않으므로,
@@ -1489,9 +1664,25 @@ QStringList ExtrudeFeature::platesStackedOn(MyGraphicsScene *scene, const QStrin
     return out;
 }
 
-QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scene)
+QList<QGraphicsItem *> ExtrudeFeature::halfHiddenSketchIn(MyGraphicsScene *scene, const QRectF &box)
 {
-    QSet<QGraphicsItem *> hide, keep;
+    QList<QGraphicsItem *> out;
+    if (!scene)
+        return out;
+    const QRectF b = box.adjusted(-0.01, -0.01, 0.01, 0.01);
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i)
+        if (isHalfHiddenSketch(items.at(i)) &&
+            b.intersects(items.at(i)->sceneBoundingRect().adjusted(-0.01, -0.01, 0.01, 0.01)))
+            out << items.at(i);
+    return out;
+}
+
+QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scene, QSet<QGraphicsItem *> *half)
+{
+    QSet<QGraphicsItem *> hide, keep, byHalf;
+    if (half)
+        half->clear();
     if (!scene)
         return hide;
     const QList<QGraphicsItem *> items = scene->items();
@@ -1516,6 +1707,18 @@ QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scen
         if (it.value().type == QLatin1String("MechExtrude") && p.value(QStringLiteral("SketchConcealed")).toBool())
             collectSketch(items, currentArea(scene, it.key()), hide);
     }
+    // 반쪽 보기: 그 투상도에 그린 스케치 선 중 숨는 쪽에 통째로 든 것 (리브 빗변 등, 2026-12-25)
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        HalfView::Cut cut;
+        if (!halfCutOf(scene, it.value(), cut))
+            continue;
+        QSet<QGraphicsItem *> sk;
+        collectSketch(items, currentArea(scene, it.key()), sk);
+        for (QSet<QGraphicsItem *>::const_iterator s = sk.constBegin(); s != sk.constEnd(); ++s)
+            if (!hide.contains(*s) && onHiddenSide(cut, *s))
+                byHalf.insert(*s);
+    }
+    hide.unite(byHalf);
     if (hide.isEmpty())
         return hide;
     // 판의 윤곽·정면 파내기에도 쓰는 선은 숨기지 않음 (숨기면 그 판이 없어짐)
@@ -1527,6 +1730,8 @@ QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scen
             collectSketch(items, currentArea(scene, it.key()), keep);
     }
     hide.subtract(keep);
+    if (half)
+        *half = byHalf.subtract(keep);
     return hide;
 }
 
@@ -1938,6 +2143,7 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
     info.sketchConcealed = pr.value(QStringLiteral("SketchConcealed")).toBool();
     info.cut = pr.value(QStringLiteral("Cut")).toBool();
     info.through = pr.value(QStringLiteral("Through")).toBool();
+    info.fromEnd = info.plateBoss && !info.cut && pr.value(QStringLiteral("FromEnd")).toBool();   // 돌기: 안쪽에서 시작
 
     if (info.plateFront) {
         // 판 정면 파내기: 판 공간 안의 닫힌 모양 (판 자기 투상선은 경계에서 뺌) → 앞면 z1 에서 −Z
@@ -2361,7 +2567,8 @@ QStringList ExtrudeFeature::bossBases(MyGraphicsScene *scene, const QString &pla
 QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *undo, const QString &plate,
                                           const QString &viewId, int viewKind, const QRectF &box,
                                           const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
-                                          double depth, bool merge, QString *error, bool cut, bool through)
+                                          double depth, bool merge, QString *error, bool cut, bool through,
+                                          bool fromEnd, double startOffset)
 {
     if (!scene || region.isEmpty() || plate.isEmpty()) {
         if (error)
@@ -2430,7 +2637,22 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
         pa.append(QJsonArray{picks.at(i).x(), picks.at(i).y()});
     props[QStringLiteral("Picks")] = QString::fromUtf8(QJsonDocument(pa).toJson(QJsonDocument::Compact));
     props[QStringLiteral("Region")] = regionJson(region);
-    props[QStringLiteral("Offset")] = 0.0;
+    // 투상도 선 없이는 같은 공간을 다시 찾을 수 없으면(빗변만 그린 리브 등) 사용자 선의 자리를 적어 둠 (bossRegion)
+    if (!conceal) {
+        const QPainterPath plain = repickRegion(scene, box, picks, regionJson(region), QStringList{viewId}, true);
+        const QRectF nb = region.boundingRect();
+        const double tol = std::max(0.05, 0.005 * std::max(nb.width(), nb.height()));
+        if (!sameRect(plain.boundingRect(), nb, tol) || !sameRing(outerRing(plain), outerRing(region))) {
+            const QString mask = sketchMask(scene, region);
+            if (mask.contains(QLatin1Char('1')))
+                props[QStringLiteral("SketchMask")] = mask;
+        }
+    }
+    // 안쪽에서 시작 (돌기만): 시작 거리 = 부품의 보는 쪽 끝면에서 안쪽으로
+    const bool inside = fromEnd && !cut;
+    if (inside)
+        props[QStringLiteral("FromEnd")] = true;
+    props[QStringLiteral("Offset")] = inside ? startOffset : 0.0;
     props[QStringLiteral("Depth")] = depth;
     props[QStringLiteral("Merge")] = merge;
     const QPointF ref = region.boundingRect().topLeft();

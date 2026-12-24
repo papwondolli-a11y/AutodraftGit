@@ -85,6 +85,7 @@ const HelpChapter kChapters[] = {
         {"확대/축소", "modify.scale"},
         {"지우기", "modify.erase"},
         {"옵셋", "modify.offset"},
+        {"양쪽옵셋", "modify.offsetboth"},
         {"자르기", "modify.trim"},
         {"연장", "modify.extend"},
         {"둥근모따기", "modify.fillet"},

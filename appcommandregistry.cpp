@@ -64,6 +64,7 @@
 #include "windowsettingsdialog.h"
 #include "movetool.h"
 #include "newsubwindowcommand.h"
+#include "offsetbothtool.h"
 #include "offsettool.h"
 #include "polylinetool.h"
 #include "texttool.h"
@@ -457,6 +458,10 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   });
   factory.registerCommand("modify.offset", [](IAppContext *c) {
     return new ToolCommand<OffsetTool>(c);
+  });
+  // 양쪽 옵셋 : 선택 객체를 중심선으로 양쪽에 거리/2 씩 옵셋
+  factory.registerCommand("modify.offsetboth", [](IAppContext *c) {
+    return new ToolCommand<OffsetBothTool>(c);
   });
   factory.registerCommand("modify.trim", [](IAppContext *c) {
     return new ToolCommand<TrimTool>(c);
@@ -998,6 +1003,15 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      QStringLiteral("of"));
     CommandBase *cmd = factory.createCommand("modify.offset", ctx);
     mgr->registerCommand(cmd, info, "offset");
+  }
+
+  {
+    // 양쪽 옵셋 (옵셋 버튼 바로 옆)
+    CommandInfo info(QStringLiteral("tab.modify.offsetboth"), tr("편집하기"),
+                     tr("양쪽옵셋"), QString(":/icons/offsetboth.png"),
+                     QStringLiteral("oo"));
+    mgr->registerCommand(factory.createCommand("modify.offsetboth", ctx), info,
+                         "offsetboth");
   }
 
   {

@@ -450,6 +450,84 @@ static bool segmentIntersectsRect(const QPointF &a, const QPointF &b,
   return true;
 }
 
+// 3차 베지어 곡선(a, c1, c2, b)이 사각형 r과 만나는지.
+// 곡선을 짧은 선분으로 나눠 선분 판정을 그대로 쓴다. 한 조각(최대 90° 호)을
+// 32등분하면 실제 곡선과의 오차가 반지름의 약 0.03%로 화면에서 구분되지 않는다.
+static bool cubicIntersectsRect(const QPointF &a, const QPointF &c1,
+                                const QPointF &c2, const QPointF &b,
+                                const QRectF &r) {
+  // [성능] 베지어 곡선은 네 조절점의 경계 안에만 있으므로, 그 경계가 상자와
+  // 떨어져 있으면 나눠 볼 필요가 없다.
+  if (qMax(qMax(a.x(), b.x()), qMax(c1.x(), c2.x())) < r.left() ||
+      qMin(qMin(a.x(), b.x()), qMin(c1.x(), c2.x())) > r.right() ||
+      qMax(qMax(a.y(), b.y()), qMax(c1.y(), c2.y())) < r.top() ||
+      qMin(qMin(a.y(), b.y()), qMin(c1.y(), c2.y())) > r.bottom())
+    return false;
+
+  const int kSteps = 32;
+  QPointF prev = a;
+  for (int i = 1; i <= kSteps; ++i) {
+    const double t = static_cast<double>(i) / kSteps;
+    const double u = 1.0 - t;
+    const QPointF cur = (i == kSteps)
+                            ? b
+                            : a * (u * u * u) + c1 * (3.0 * u * u * t) +
+                                  c2 * (3.0 * u * t * t) + b * (t * t * t);
+    if (segmentIntersectsRect(prev, cur, r))
+      return true;
+    prev = cur;
+  }
+  return false;
+}
+
+// 경로의 실제 선(직선 + 곡선)이 사각형 r과 만나는지. tr = 경로 좌표 → 씬 좌표
+static bool pathOutlineIntersectsRect(const QPainterPath &path,
+                                      const QTransform &tr, const QRectF &r) {
+  const int n = path.elementCount();
+  QPointF prev;
+  for (int k = 0; k < n; ++k) {
+    const QPainterPath::Element e = path.elementAt(k);
+    const QPointF cur = tr.map(QPointF(e.x, e.y));
+    if (e.type == QPainterPath::MoveToElement) {
+      prev = cur;
+    } else if (e.type == QPainterPath::LineToElement) {
+      if (segmentIntersectsRect(prev, cur, r))
+        return true;
+      prev = cur;
+    } else if (e.type == QPainterPath::CurveToElement && k + 2 < n) {
+      // 곡선 = CurveTo(조절점1) + CurveToData(조절점2) + CurveToData(끝점)
+      const QPainterPath::Element e2 = path.elementAt(k + 1);
+      const QPainterPath::Element e3 = path.elementAt(k + 2);
+      const QPointF c2 = tr.map(QPointF(e2.x, e2.y));
+      const QPointF end = tr.map(QPointF(e3.x, e3.y));
+      if (cubicIntersectsRect(prev, cur, c2, end, r))
+        return true;
+      prev = end;
+      k += 2;
+    }
+  }
+  return false;
+}
+
+// 선으로만 보이는 곡선 객체(원·호·타원·스플라인·폴리선·구멍)인지.
+// 문자·치수·해치·블록은 속까지 객체로 보므로 여기 넣지 않는다.
+static bool isCurveOutlineItem(const CadItem *item) {
+  const MyEntity *ent = item->getEntityData();
+  if (!ent)
+    return false;
+  switch (ent->type()) {
+  case EntityType::Circle:
+  case EntityType::Arc:
+  case EntityType::Ellipse:
+  case EntityType::Spline:
+  case EntityType::Polyline:
+  case EntityType::Hole:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // ──────────────────────────────────────────────────────────────
 // Crossing 선택 공통 헬퍼
 // ──────────────────────────────────────────────────────────────
@@ -462,8 +540,8 @@ QList<CadItem *> AbstractTool::collectItemsInCrossingRect(const QPointF &p1,
   // ① 후보를 유일 최상위 CadItem으로 축약 (이미 boundingRect 교차로 걸러짐)
   const QList<CadItem *> tops = topLevelCandidatesInRect(selRect);
 
-  // ② [성능] 크로싱 = "조금이라도 걸치면 선택"이므로 boundingRect 교차만으로
-  //    충분하다. 예전에는 후보 수천 개마다 shape()(치수·스플라인·해치는 매번
+  // ② [성능] 문자·치수·해치·블록은 boundingRect 교차만으로 채택한다.
+  //    (선·폴리선·원·호·타원·스플라인·구멍은 아래에서 실제 선으로 판정) 예전에는 후보 수천 개마다 shape()(치수·스플라인·해치는 매번
   //    스트로크) + mapToScene(전체 경로) + QPainterPath::intersects(경로-경로
   //    교차)를 돌려, 도면을 여러 개 배치하면 확정에 7초+가 걸렸다.
   //    유일한 예외: 선택 상자가 아이템 경계상자 "안에" 완전히 들어간 경우
@@ -506,6 +584,15 @@ QList<CadItem *> AbstractTool::collectItemsInCrossingRect(const QPointF &p1,
           result.append(cadItem);
         continue;
       }
+    }
+
+    // 원·호·타원·스플라인 등은 경계상자가 실제 선보다 훨씬 넓다. (예: 왼쪽으로
+    // 볼록한 호의 안쪽·모서리 빈 곳) 상자가 곡선에 실제로 닿을 때만 선택한다.
+    if (isCurveOutlineItem(cadItem)) {
+      if (pathOutlineIntersectsRect(cadItem->geometryPath(),
+                                    cadItem->sceneTransform(), selRect))
+        result.append(cadItem);
+      continue;
     }
 
     if (!r.contains(selRect)) {

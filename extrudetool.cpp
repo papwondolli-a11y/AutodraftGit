@@ -63,6 +63,10 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     m_merge = new QCheckBox(this);
     m_merge->setChecked(true);
     m_through = new QCheckBox(tr("관통 (반대쪽 면까지)"), this);
+    // 안쪽에서 시작: 판의 측면도·보조 투상도 돌기에만 (2026-12-24, 보스 가운데 리브). 끄면 예전처럼 판 표면에서 바깥으로
+    m_inside = new QCheckBox(tr("안쪽에서 시작 (리브 — 끝면에서 시작 거리 지정)"), this);
+    m_inside->setToolTip(tr("부품의 보는 쪽 끝면에서 시작 거리만큼 들어간 곳부터 안쪽으로 깊이만큼 만듭니다.\n"
+                            "예: 폭 54 보스의 가운데에 두께 6 리브 → 시작 거리 24, 깊이 6"));
     // 가운데 기준(대칭): 새 판에만. 마지막 설정을 도면마다 기억 (조립용 하우징을 연달아 만들 때)
     m_symmetric = new QCheckBox(tr("가운데 기준 (대칭 — 시작 높이를 두께의 가운데로)"), this);
     m_symmetric->setToolTip(tr("단면 정면도 기초 조립: 하우징을 가운데 기준으로 돌출하면 깊이 가운데가 Z 0 = 축선이 되어\n"
@@ -72,6 +76,7 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     form->addRow(tr("방향"), m_direction);
     form->addRow(m_warning);
     form->addRow(tr("이름"), m_name);
+    form->addRow(m_inside);
     form->addRow(m_offsetLabel, m_offset);
     form->addRow(m_startNote);
     m_depthLabel = new QLabel(this);
@@ -90,6 +95,7 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     connect(m_depth, &QDoubleSpinBox::valueChanged, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, m_depth, &QWidget::setDisabled);
+    connect(m_inside, &QCheckBox::toggled, this, &ExtrudeDialog::onInsideToggled);
     connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onSymmetricToggled);
     connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
     if (m_symmetric->isChecked())
@@ -109,6 +115,11 @@ void ExtrudeDialog::onSymmetricToggled(bool on)
     m_offsetLabel->setText(on ? tr("가운데 높이 (mm, 보통 0 = 축선)") : tr("시작 높이 (mm, 보는 쪽 +)"));
     m_startNote->setVisible(!on && !t.startNote.isEmpty());
     adjustSize();
+}
+
+void ExtrudeDialog::onInsideToggled(bool)
+{
+    onTargetChanged(m_target->currentIndex());          // 방향 글자·시작 거리 칸·미리보기를 함께 갱신
 }
 
 ExtrudeTarget ExtrudeDialog::target() const
@@ -132,7 +143,9 @@ void ExtrudeDialog::onTargetChanged(int)
     const ExtrudeTarget t = target();
     const bool none = t.type == ExtrudeTarget::None;
     const bool side = t.type == ExtrudeTarget::RevolveSide;
-    m_direction->setText(ExtrudeTargets::directionText(m_scene, t, m_cut));
+    const bool face = t.type == ExtrudeTarget::PlateFace && !m_cut;   // 판의 면에 붙는 돌기
+    const bool inside = face && m_inside->isChecked();                // 안쪽에서 시작 (리브)
+    m_direction->setText(ExtrudeTargets::directionText(m_scene, t, m_cut || inside));
     m_warning->setVisible(t.away);
     if (m_name->text().isEmpty() || m_name->text() == m_autoName) {   // 사용자가 고친 이름은 유지
         m_autoName = defaultName(t);
@@ -145,8 +158,9 @@ void ExtrudeDialog::onTargetChanged(int)
     m_offsetLabel->setText(none ? tr("시작 높이 (mm, 보는 쪽 +)") : tr("시작 거리 (끝면에서, mm)"));
     // 새 판(돌출)은 판 두께, 돌기·받침대·파내기는 들어가는/나오는 깊이
     m_depthLabel->setText(none && !m_cut ? tr("두께 (mm)") : tr("깊이 (mm)"));
-    m_offsetLabel->setVisible(none || side);
-    m_offset->setVisible(none || side);
+    m_inside->setVisible(face);
+    m_offsetLabel->setVisible(none || side || inside);
+    m_offset->setVisible(none || side || inside);
     m_startNote->setText(t.startNote);
     m_startNote->setVisible(none && !t.startNote.isEmpty());
     m_merge->setText(tr("'%1'에 합치기 (한 덩어리)").arg(t.hostName));
@@ -169,7 +183,9 @@ ExtrudeValues ExtrudeDialog::values() const
 {
     const ExtrudeTarget t = target();
     ExtrudeValues v;
-    v.offset = (t.type == ExtrudeTarget::None || t.type == ExtrudeTarget::RevolveSide) ? m_offset->value() : 0.0;
+    v.fromEnd = t.type == ExtrudeTarget::PlateFace && !m_cut && m_inside->isChecked();   // 돌기: 안쪽에서 시작
+    v.offset = (t.type == ExtrudeTarget::None || t.type == ExtrudeTarget::RevolveSide || v.fromEnd) ? m_offset->value()
+                                                                                                    : 0.0;
     v.depth = m_depth->value();
     // 가운데 기준(대칭): 새 판에만 (2026-11-25 에 뺐다가 조립 하우징용으로 되살림, 2026-11-28)
     v.symmetric = t.type == ExtrudeTarget::None && !m_cut && m_symmetric->isChecked();
@@ -640,7 +656,8 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
     QString err, uuid;
     if (t.type == ExtrudeTarget::PlateFace)
         uuid = ExtrudeFeature::registerPlateBoss(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks, m_region,
-                                                 partName, v.depth, m_pendMerge, &err, m_cut, v.through);
+                                                 partName, v.depth, m_pendMerge, &err, m_cut, v.through, v.fromEnd,
+                                                 v.offset);
     else if (t.type == ExtrudeTarget::PlateFront)
         uuid = ExtrudeFeature::registerPlateFrontCut(m_scene, undo, t.host, m_box, m_picks, m_region, partName,
                                                      v.depth, v.through, &err);

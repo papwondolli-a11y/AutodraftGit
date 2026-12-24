@@ -358,7 +358,7 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
         return out;
     addPathItem(scene, out, t.outline, QColor(240, 130, 20), 3.0, Qt::SolidLine, false);
     QColor axis;
-    directionText(scene, t, v.cut, &axis);
+    directionText(scene, t, v.cut || v.fromEnd, &axis);   // 안쪽에서 시작하는 돌기는 파내기처럼 안쪽 방향
 
     const QRectF rb = region.boundingRect();
     if (t.type == ExtrudeTarget::None || t.type == ExtrudeTarget::PlateFront) {
@@ -410,6 +410,8 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
         ExtrudeInfo info;
         info.cut = v.cut;
         info.through = v.through;
+        info.fromEnd = v.fromEnd;
+        info.offset = v.offset;
         // 미리보기도 받침 돌기 위에서 (돌기 위 돌기, 2026-12-03)
         if (!PlateView::bossSection(scene, t.host, t.viewId, region, v.depth, false, info,
                                     ExtrudeFeature::bossBases(scene, t.host, t.viewId, region)))
@@ -418,7 +420,7 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
         ang = info.angleDeg;
         x0 = info.x0;
         x1 = info.x1;
-        forward = !v.cut;
+        forward = !v.cut && !v.fromEnd;
         for (int r = 0; r < info.rings.size(); ++r)
             for (int k = 0; k < info.rings.at(r).size(); ++k) {
                 y0 = std::min(y0, info.rings.at(r).at(k).x());
