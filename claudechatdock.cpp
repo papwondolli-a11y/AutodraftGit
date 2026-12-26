@@ -542,9 +542,11 @@ void ClaudeChatDock::checkAuth() {
     if (o.value(QStringLiteral("loggedIn")).toBool()) {
       m_authState = Auth::LoggedIn;
       QStringList d;
-      for (const char *k : {"email", "subscriptionType", "orgName"}) {
+      // 이메일은 화면에 표시하지 않는다(화면 녹화·캡처 때 노출 방지).
+      // 개인 계정은 조직명도 "이메일's Organization" 꼴이라 '@' 가 든 값은 함께 숨긴다.
+      for (const char *k : {"subscriptionType", "orgName"}) {
         const QString v = o.value(QLatin1String(k)).toString();
-        if (!v.isEmpty())
+        if (!v.isEmpty() && !v.contains(QLatin1Char('@')))
           d << v;
       }
       m_authDetail = d.isEmpty() ? QString() : QStringLiteral("(%1)").arg(d.join(QStringLiteral(" · ")));

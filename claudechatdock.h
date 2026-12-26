@@ -73,7 +73,7 @@ private:
   QProcess *m_authProc = nullptr;   // auth status / login / logout
   enum class Auth { Unknown, Checking, LoggedIn, LoggedOut, LoggingIn };
   Auth m_authState = Auth::Unknown;
-  QString m_authDetail;             // 계정·요금제 표시용
+  QString m_authDetail;             // 요금제·조직 표시용(이메일 제외)
 
   QProcess *m_proc = nullptr;
   QByteArray m_buffer;
