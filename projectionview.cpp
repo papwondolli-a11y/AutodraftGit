@@ -24,6 +24,7 @@
 #include "mechmodel3d.h"
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
+#include "outlinekeep.h"
 #include "plateview.h"
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
@@ -713,8 +714,54 @@ bool ProjectionView::partFrame(MyGraphicsScene *scene, const QString &uuid, QPoi
     return MechModel3D::revolveSection(scene, uuid, loops, a0, angleDeg, name, ref);
 }
 
+// 모따기의 끝면 쪽 모서리 판정 (헤더 설명 참조)
+bool ProjectionView::isChamferFaceVertex(const QPolygonF &p, int k, double rMax, double *keepR)
+{
+    const int m = p.size();
+    if (m < 4)
+        return false;
+    const double same = 1e-6;                           // 같은 점이 겹쳐 있으면 건너뜀
+    const QPointF v = p.at(k);
+    for (int dir = -1; dir <= 1; dir += 2) {
+        // v → w = 모따기 후보, w → e = 그 너머 면, v → f = 반대쪽(끝면이어야 함)
+        int i = 1;
+        while (i < m && QLineF(v, p.at((k + dir * i + m * 2) % m)).length() < same)
+            ++i;
+        const QPointF w = p.at((k + dir * i + m * 2) % m);
+        int j = i + 1;
+        while (j < m && QLineF(w, p.at((k + dir * j + m * 2) % m)).length() < same)
+            ++j;
+        const QPointF e = p.at((k + dir * j + m * 2) % m);
+        int b = 1;
+        while (b < m && QLineF(v, p.at((k - dir * b + m * 2) % m)).length() < same)
+            ++b;
+        const QPointF f = p.at((k - dir * b + m * 2) % m);
+        if (i >= m || j >= m || b >= m)
+            return false;
+
+        const double dx = std::fabs(w.x() - v.x()), dr = std::fabs(w.y() - v.y());
+        if (dx < 1e-4 || dr < 1e-4)
+            continue;                                   // 경사가 아님
+        if (std::fabs(f.x() - v.x()) > 1e-5)
+            continue;                                   // 반대쪽이 축과 직각인 면이 아님
+        const bool deg45 = std::fabs(dx - dr) < 0.02 * std::max(dx, dr);
+        if (std::max(dx, dr) > rMax * (deg45 ? 0.3 : 0.1) + 1e-6)
+            continue;                                   // 큰 경사 = 원뿔 면
+        const double beyond = QLineF(w, e).length();
+        const bool cylinder = std::fabs(e.y() - w.y()) < 1e-5 && beyond > 1e-3;
+        // 테이퍼 축의 끝 모따기. R(짧은 직선 여러 개)은 옆 조각 길이가 비슷하므로 걸리지 않음
+        const bool longCone = std::fabs(e.x() - w.x()) > 1e-4 && beyond > 3.0 * std::hypot(dx, dr);
+        if (!cylinder && !longCone)
+            continue;
+        if (keepR)
+            *keepR = w.y();
+        return true;
+    }
+    return false;
+}
+
 ProjDrawing ProjectionView::buildPart(MyGraphicsScene *scene, const QString &uuid, int kind, double param,
-                                      bool showHidden)
+                                      bool showHidden, bool noChamfer)
 {
     PartPathsCache pathsCache(scene);                   // 이 작업 동안 부품 단면 계산은 한 번만
     PartPlacement::CacheScope plateCache(scene);        // 판 모양(resolve)·판 구멍 계산도 한 번만
@@ -735,8 +782,10 @@ ProjDrawing ProjectionView::buildPart(MyGraphicsScene *scene, const QString &uui
     QString name;
     if (!MechModel3D::revolveSection(scene, uuid, loops, a0, angleDeg, name))
         return ProjDrawing();
-    return build(loops, kind, a0, angleDeg, param, showHidden, holesOf(scene, uuid),
-                 sectionHolesOf(scene, uuid, loops, a0, angleDeg));
+    ProjDrawing rd = build(loops, kind, a0, angleDeg, param, showHidden, holesOf(scene, uuid),
+                           sectionHolesOf(scene, uuid, loops, a0, angleDeg), noChamfer);
+    OutlineKeep::applyView(scene, uuid, kind, param, loops, a0, angleDeg, showHidden, rd, noChamfer);   // 윤곽 안쪽만 남기기
+    return rd;
 }
 
 double ProjectionView::paramFor(int kind, const QPointF &a0, double angleDeg, const QPointF &p)
@@ -766,9 +815,9 @@ QPointF ProjectionView::anchorFor(int kind, const QPointF &a0, double angleDeg, 
 
 ProjDrawing ProjectionView::build(const QList<RevolveLoop> &loops, int kind, const QPointF &a0, double angleDeg,
                                   double param, bool showHidden, const QList<HoleFeature> &holes,
-                                  const QList<SectionHole> &secHoles)
+                                  const QList<SectionHole> &secHoles, bool noChamfer)
 {
-    ProjDrawing d = buildAll(loops, kind, a0, angleDeg, param, holes, secHoles);
+    ProjDrawing d = buildAll(loops, kind, a0, angleDeg, param, holes, secHoles, noChamfer);
     if (!showHidden) {
         d.hidden.clear();
         d.hiddenCircles.clear();
@@ -778,7 +827,7 @@ ProjDrawing ProjectionView::build(const QList<RevolveLoop> &loops, int kind, con
 
 ProjDrawing ProjectionView::buildAll(const QList<RevolveLoop> &loops, int kind, const QPointF &a0, double angleDeg,
                                      double param, const QList<HoleFeature> &holes,
-                                     const QList<SectionHole> &secHoles)
+                                     const QList<SectionHole> &secHoles, bool noChamfer)
 {
     ProjDrawing out;
     if (loops.isEmpty())
@@ -802,6 +851,8 @@ ProjDrawing ProjectionView::buildAll(const QList<RevolveLoop> &loops, int kind, 
             const QPolygonF &p = loops.at(i).pts;
             for (int k = 0; k < p.size(); ++k) {
                 if (!isSideCircleVertex(p, k))   // R 모서리 원통면(평탄 극값)도 원 (2026-12-04)
+                    continue;
+                if (noChamfer && isChamferFaceVertex(p, k, rMax))   // 모따기선 끄기 (2026-12-27)
                     continue;
                 const double xv = p.at(k).x(), rv = p.at(k).y();
                 bool blocked = false;
@@ -1126,7 +1177,8 @@ void addBossFrontFillets(MyGraphicsScene *scene, const QString &plateUuid, ProjD
 } // namespace
 
 bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
-                              const QString &viewId, int kind, double param, bool showHidden, QString *error)
+                              const QString &viewId, int kind, double param, bool showHidden, QString *error,
+                              bool noChamfer)
 {
     if (!ctx || !scene || !ctx->entityFactory() || !ctx->layerManager())
         return false;
@@ -1179,7 +1231,9 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
         return false;
     } else {
         d = build(loops, kind, a0, angleDeg, param, showHidden, holesOf(scene, partUuid),
-                  sectionHolesOf(scene, partUuid, loops, a0, angleDeg));
+                  sectionHolesOf(scene, partUuid, loops, a0, angleDeg), noChamfer);
+        // 윤곽 안쪽만 남기기(파내기)로 깎인 회전체 외형 (2026-12-27)
+        OutlineKeep::applyView(scene, partUuid, kind, param, loops, a0, angleDeg, showHidden, d, noChamfer);
         if (isRevFaceKind(kind)) {
             // 받침대 등 붙은 돌출에 가려지는 회전체 외형 → 숨은선
             occludeByExtrudes(scene, partUuid, kind, param, loops, a0, angleDeg, d);
@@ -1195,6 +1249,7 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
         drawFrontMirror(ctx, scene, partUuid, viewId, a0, angleDeg, holeArea);
         drawFrontHoles(ctx, scene, partUuid, viewId, loops, a0, angleDeg);
         updatePartHatch(ctx, scene, partUuid, holeArea);
+        drawKeptSection(ctx, scene, partUuid, viewId, holeArea);
         drawExtrudes(ctx, scene, partUuid, viewId, kind, param, showHidden, loops, a0, angleDeg);
         drawAuxHoles(ctx, scene, partUuid, viewId, kind, param, showHidden, a0, angleDeg);
         return true;
@@ -1304,10 +1359,13 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
     if (!plate) {
         drawExtrudes(ctx, scene, partUuid, viewId, kind, param, showHidden, loops, a0, angleDeg);
         drawAuxHoles(ctx, scene, partUuid, viewId, kind, param, showHidden, a0, angleDeg);
+        // 회전체 측면도 반쪽 보기 (2026-12-27)
+        if (kind == Left || kind == Right)
+            HalfView::applyAfterDraw(ctx, scene, partUuid, viewId, cenLayer, visLayer);
     } else {
         // 하우징을 지나가는 회전체 배치(축·원기둥 등)도 이 뷰에 조립 선으로 (2026-12-03)
         //   부품 합치기로 이 판에 합친 회전체는 이 판 외형선 레이어로 (2026-12-03)
-        PartPlacement::drawInHousingView(ctx, scene, partUuid, viewId, kind, param, visLayer);
+        PartPlacement::drawInHousingView(ctx, scene, partUuid, viewId, kind, param, visLayer, nullptr, noChamfer);
         // 원호–직선 R 이 닿는 원(합친 회전체 외형)은 R 조각 속 구간을 빼고 호로 (2026-12-05)
         PlateView::trimFreeFilletCircles(ctx, scene, partUuid, viewId, kind, param);
         // 대칭 부품 반쪽 보기 (2026-12-05): 대칭선에서 자르고 대칭 기호
@@ -1317,7 +1375,7 @@ bool ProjectionView::drawView(IAppContext *ctx, MyGraphicsScene *scene, const QS
 }
 
 void ProjectionView::addViewRecord(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
-                                   const QString &viewId, int kind, double param, bool showHidden)
+                                   const QString &viewId, int kind, double param, bool showHidden, bool noChamfer)
 {
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     if (!reg->hasSymbol(partUuid))
@@ -1342,6 +1400,8 @@ void ProjectionView::addViewRecord(IAppContext *ctx, MyGraphicsScene *scene, con
     v.insert(QStringLiteral("kind"), kind);
     v.insert(QStringLiteral("param"), param);
     v.insert(QStringLiteral("hidden"), showHidden);
+    if (noChamfer)                                      // 모따기선 끄기 — 다시 그리기·저장 뒤에도 유지 (2026-12-27)
+        v.insert(QStringLiteral("noChamfer"), true);
     views.append(v);
     info.props[QStringLiteral("Views")] = QString::fromUtf8(QJsonDocument(views).toJson(QJsonDocument::Compact));
     if (ctx && ctx->undoStack())
@@ -1356,6 +1416,12 @@ int ProjectionView::regeneratePart(IAppContext *ctx, MyGraphicsScene *scene, con
         return 0;
     // 투상도 선을 경계로 쓰는 돌기(리브)의 스케치를 고쳤으면, 옛 투상 선을 지우기 전에 모양을 기록 (2026-12-24)
     ExtrudeFeature::refreshViewEdgeRegions(scene, ctx->undoStack(), partUuid);
+    // 윤곽 안쪽만 남기기가 있으면: 숨긴 스케치를 옮겨진 측면도에 맞추고, 끝에서 숨김을 다시 적용 (실행 취소 때도)
+    //   회전체 측면도 반쪽 보기도 같음: 새로 놓거나 옮긴 구멍의 반쪽 표시를 맞춤
+    const bool kept = !OutlineKeep::of(scene, partUuid).isEmpty();
+    const bool roundHalf = HalfView::hasRoundHalf(scene, partUuid);
+    if (kept || roundHalf)
+        pushApplyConcealedOnUndo(ctx->undoStack(), scene);
     PartPathsCache pathsCache(scene);                   // 이 작업 동안 부품 단면 계산은 한 번만
     PartPlacement::CacheScope plateCache(scene);        // 판 모양(resolve)·판 구멍 계산도 한 번만
     // 옛 선을 지우기 전에 그 레이어를 기억 — 스케치를 숨긴 부품도 다시 그린 선이 같은 레이어로 (2026-12-06)
@@ -1376,6 +1442,8 @@ int ProjectionView::regeneratePart(IAppContext *ctx, MyGraphicsScene *scene, con
         QString name;
         if (MechModel3D::revolveSection(scene, partUuid, loops, a0, angleDeg, name))
             needFront = !sectionHolesOf(scene, partUuid, loops, a0, angleDeg).isEmpty();
+        if (!needFront)
+            needFront = !OutlineKeep::frontCut(scene, partUuid).isEmpty();   // 윤곽으로 깎인 정면 단면
     }
     if (needFront)
         ensureFrontView(ctx, scene, partUuid);
@@ -1430,11 +1498,16 @@ int ProjectionView::regeneratePart(IAppContext *ctx, MyGraphicsScene *scene, con
         }
         if (v.value(QStringLiteral("concealed")).toBool() && kind != Front)
             continue;                                   // 숨긴 투상도: 기록만 남기고 그리지 않음
-        if (drawView(ctx, scene, partUuid, viewId, kind, param, v.value(QStringLiteral("hidden")).toBool(), nullptr))
+        if (drawView(ctx, scene, partUuid, viewId, kind, param, v.value(QStringLiteral("hidden")).toBool(), nullptr,
+                     v.value(QStringLiteral("noChamfer")).toBool()))
             ++count;
     }
     // 단면도 만들기로 만든 단면도(묶음 A 의 Sections)와 평면도의 절단선도 지금 모양으로
     SectionView::regenerate(ctx, scene, partUuid);
+    if (kept)
+        OutlineKeep::syncSketch(ctx, scene);
+    if (kept || roundHalf)
+        pushApplyConcealed(ctx->undoStack(), scene);
     return count;
 }
 
@@ -1501,7 +1574,26 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
         if (!v.isEmpty())
             alive.insert(v);
     }
-    QSet<QString> regen;
+    // 반쪽 보기 측면도(회전체)를 통째로 지웠으면 숨는 쪽에 숨겨 둔 원래 객체(구멍·구멍 중심선·피치원)도 함께 지움 (2026-12-27).
+    //   화면에서는 잘린 사본만 골라 지울 수 있어, 숨은 원본이 남았다가 다시 나타나고 구멍은 계속 부품을 뚫고 있었음
+    bool hiddenHoleGone = false;
+    {
+        QStringList goneViews;
+        for (QSet<QString>::const_iterator t = touchedViews.constBegin(); t != touchedViews.constEnd(); ++t)
+            if (!t->contains(QLatin1Char(':')) && !alive.contains(*t))
+                goneViews << *t;
+        const QSet<QGraphicsItem *> hid = HalfView::hiddenOf(scene, goneViews);
+        for (QSet<QGraphicsItem *>::const_iterator h = hid.constBegin(); h != hid.constEnd(); ++h) {
+            if (!(*h)->data(MECH_CONCEALED_HOLE).toBool())
+                continue;                               // 화면에 보이던 것은 사용자가 고른 것만 지움
+            hiddenHoleGone = hiddenHoleGone || dynamic_cast<HoleItem *>(*h);
+            if (ctx->undoStack())
+                ctx->undoStack()->push(new RemoveEntityCommand(scene, *h));
+            else
+                scene->removeItem(*h);
+        }
+    }
+    QSet<QString> regen = OutlineKeep::syncAfterErase(ctx, scene, touchedViews);   // 윤곽 안쪽만 남기기 (2026-12-27)
     QSet<QString> frontRegen;                               // 정면 R 기록을 지운 판 (투상도 없어도 다시 그림)
     const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 기록을 고침)
     if (!touchedViews.isEmpty()) {
@@ -1511,11 +1603,13 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
                 continue;
             QJsonArray kept;
             bool changed = false;
+            bool halfGone = false;                      // 반쪽 보기 뷰를 지움 → 숨겼던 구멍·선을 다시 보이게
             for (int i = 0; i < views.size(); ++i) {
                 const QJsonObject v = views.at(i).toObject();
                 const QString id = v.value(QStringLiteral("id")).toString();
                 if (touchedViews.contains(id) && !alive.contains(id) && v.value(QStringLiteral("kind")).toInt() != Front) {
                     changed = true;                     // 뷰 선을 모두 지움 = 뷰 삭제
+                    halfGone = halfGone || v.contains(QStringLiteral("half"));
                     continue;
                 }
                 kept.append(v);
@@ -1524,10 +1618,14 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
                 continue;
             SymbolInfo info = it.value();
             info.props[QStringLiteral("Views")] = QString::fromUtf8(QJsonDocument(kept).toJson(QJsonDocument::Compact));
+            if (halfGone)
+                pushApplyConcealedOnUndo(ctx->undoStack(), scene);
             if (ctx->undoStack())
                 ctx->undoStack()->push(new UpdateRegistryCommand(reg, it.key(), it.value(), info));
             else
                 reg->registerSymbol(it.key(), info);
+            if (halfGone)
+                pushApplyConcealed(ctx->undoStack(), scene);
             regen.insert(it.key());
         }
     }
@@ -1695,7 +1793,7 @@ int ProjectionView::syncAfterErase(IAppContext *ctx, MyGraphicsScene *scene, con
     }
     // 구멍을 지웠으면 구멍을 받는 부품들을 다시 그림 — 지운 구멍의 정면 단면 선이 남지 않게
     //   (남아 있으면 구멍이 있는 것처럼 보이다가 나중에 다시 그릴 때 갑자기 사라짐)
-    if (touchedViews.contains(QStringLiteral("hole:")))
+    if (hiddenHoleGone || touchedViews.contains(QStringLiteral("hole:")))
         n += syncHoleLinks(ctx, scene);
     return n;
 }
@@ -2500,8 +2598,8 @@ void ProjectionView::drawExtrudes(IAppContext *ctx, MyGraphicsScene *scene, cons
 
     for (int e = 0; e < ids.size(); ++e) {
         ExtrudeInfo ei;
-        if (!ExtrudeFeature::resolve(scene, ids.at(e), ei))
-            continue;
+        if (!ExtrudeFeature::resolve(scene, ids.at(e), ei) || ei.keepInside)
+            continue;                                   // 윤곽 안쪽만 남기기는 회전체 외형 자체를 바꿈 (OutlineKeep)
         QList<QLineF> vis, hid;
 
         if (isRevFaceKind(kind)) {
@@ -2632,6 +2730,49 @@ void ProjectionView::setMirror(IAppContext *ctx, MyGraphicsScene *scene, const Q
     regeneratePart(ctx, scene, partUuid);
 }
 
+// 윤곽 안쪽만 남기기로 정면 단면이 깎이면(돌출부가 45° 자리 등) 원래 단면 선·해칭은 숨기고 깎인 단면을 대신 그림
+void ProjectionView::drawKeptSection(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
+                                     const QString &viewId, const QPainterPath &holeArea)
+{
+    ProjDrawing d;
+    QPainterPath area;
+    if (!OutlineKeep::frontSection(scene, partUuid, d, area))
+        return;
+    const QString layer = partLayer(ctx, scene, partUuid);
+    const QPen pen = AbstractTool::layerPenFor(ctx, layer);
+    EntityFactory *ef = ctx->entityFactory();
+    mergeCollinear(d.visible);
+    for (int i = 0; i < d.visible.size(); ++i)
+        addItem(ctx, scene, ef->createLine(d.visible.at(i), pen), layer, viewId);
+    for (int i = 0; i < d.visibleEllipses.size(); ++i) {
+        const ProjEllipse &e = d.visibleEllipses.at(i);
+        const double r = std::hypot(e.major.x(), e.major.y());
+        addItem(ctx, scene,
+                e.full ? ef->createCircle(e.c, r, pen)
+                       : ef->createArc(e.c, r, qRadiansToDegrees(std::atan2(e.major.y(), e.major.x())),
+                                       qRadiansToDegrees(e.t1), pen),
+                layer, viewId);
+    }
+    if (!holeArea.isEmpty()) {
+        area = area.subtracted(holeArea);
+        area.setFillRule(Qt::OddEvenFill);
+    }
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const HatchItem *h = dynamic_cast<const HatchItem *>(items.at(i));
+        if (!h || h->data(MECH_DATA_PART_ID).toString() != partUuid)
+            continue;
+        const QMap<QString, QVariant> hp = h->getProperties();
+        const QString hl = h->layerName();
+        addItem(ctx, scene,
+                ef->createHatch(area, hp.value(QStringLiteral("Pattern")).toString(),
+                                hp.value(QStringLiteral("Scale"), 1.0).toDouble(),
+                                hp.value(QStringLiteral("Angle"), 0.0).toDouble(), AbstractTool::layerPenFor(ctx, hl)),
+                hl, viewId);
+        break;
+    }
+}
+
 void ProjectionView::drawFrontMirror(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
                                      const QString &viewId, const QPointF &a0, double angleDeg,
                                      const QPainterPath &holeArea)
@@ -2650,8 +2791,10 @@ void ProjectionView::drawFrontMirror(IAppContext *ctx, MyGraphicsScene *scene, c
     if (hasUp == hasLo)
         return;                                         // 이미 양쪽이 그려져 있음 (또는 없음)
     const int side = hasUp ? RevolveProfile::SideUpper : RevolveProfile::SideLower;
-    const QList<RevolveLoop> loops = RevolveProfile::sectionLoops(paths, a0, a0 + u * 100.0, side);
     const double toward = hasUp ? -1.0 : 1.0;           // 그릴 쪽 (위가 원본이면 아래로)
+    // 윤곽 안쪽만 남기기로 깎이는 자리는 뺌
+    const QList<RevolveLoop> loops =
+        OutlineKeep::clipLoops(scene, partUuid, RevolveProfile::sectionLoops(paths, a0, a0 + u * 100.0, side), toward);
 
     const QString visLayer = partLayer(ctx, scene, partUuid);     // 부품 원본 선의 레이어
     const QPen visPen = AbstractTool::layerPenFor(ctx, visLayer);
@@ -3044,6 +3187,11 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
             if (phs.at(h).item && hiddenIds.contains(phs.at(h).viewId))
                 auxHidden.insert(phs.at(h).item);
     }
+    // 회전체 측면도 반쪽 보기: 숨는 쪽 구멍은 숨기고, 대칭선에 걸친 구멍은 남는 쪽 반만 그림 (2026-12-27)
+    QHash<const QGraphicsItem *, HalfView::Cut> halfClip;
+    HalfView::roundHoles(scene, auxHidden, halfClip);
+    QSet<QGraphicsItem *> halfSketch;
+    const QSet<QGraphicsItem *> sketch = ExtrudeFeature::concealedSketchItems(scene, &halfSketch);
     const QList<QGraphicsItem *> items = scene->items();
     QSet<QString> hiddenGids;
     for (int i = 0; i < items.size(); ++i) {
@@ -3062,6 +3210,11 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
         if (inHidden && !gid.isEmpty())
             hiddenGids.insert(gid);
         setConcealed(hi, inHidden);
+        const QHash<const QGraphicsItem *, HalfView::Cut>::const_iterator hc = halfClip.constFind(hi);
+        if (hc != halfClip.constEnd())
+            hi->setHalfClip(true, hc.value().f(p), hc.value().keepN);
+        else
+            hi->setHalfClip(false);
     }
     // 구멍과 함께 만들어진 중심선(같은 HOLE_DATA_GROUP_ID 의 독립 선)도 같이 숨김·보이기
     for (int i = 0; i < items.size(); ++i) {
@@ -3071,12 +3224,10 @@ void ProjectionView::applyConcealedHoles(MyGraphicsScene *scene)
         const QString gid = gi->data(HOLE_DATA_GROUP_ID).toString();
         if (gid.isEmpty())
             continue;
-        setConcealed(gi, hiddenGids.contains(gid));
+        setConcealed(gi, hiddenGids.contains(gid) || halfSketch.contains(gi));   // 대칭선에 걸친 구멍 중심선은 잘린 사본이 대신
     }
     // 숨긴 뷰에 그린 돌출·파내기 스케치 선도 같이 숨김·보이기
     //   반쪽 보기로 숨기는 선은 표시를 하나 더 붙임 — 돌출 공간을 찾을 때는 있는 선으로 봐야 하므로 (2026-12-25)
-    QSet<QGraphicsItem *> halfSketch;
-    const QSet<QGraphicsItem *> sketch = ExtrudeFeature::concealedSketchItems(scene, &halfSketch);
     for (int i = 0; i < items.size(); ++i) {
         QGraphicsItem *gi = items.at(i);
         if (dynamic_cast<HoleItem *>(gi) || !gi->data(HOLE_DATA_GROUP_ID).toString().isEmpty())
@@ -3716,7 +3867,8 @@ int ProjectionView::followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene
     QSet<QString> ids;
     for (int p = 0; p < movedParts.size(); ++p) {
         QMap<QString, SymbolInfo>::const_iterator it = syms.constFind(movedParts.at(p));
-        if (it == syms.constEnd() || !PlateView::isPlate(scene, it.key()))
+        if (it == syms.constEnd() ||
+            (!PlateView::isPlate(scene, it.key()) && it.value().type != QLatin1String("MechRevolve")))
             continue;
         const QJsonArray views = viewsOf(it.value());
         for (int i = 0; i < views.size(); ++i) {
@@ -3746,6 +3898,9 @@ int ProjectionView::followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene
             boxes << a.value().adjusted(-0.5, -0.5, 0.5, 0.5);
     if (boxes.isEmpty())
         return 0;
+    // 회전체 측면도 반쪽 보기에서 숨는 쪽 구멍 (뷰 선 범위 밖)
+    const QSet<QGraphicsItem *> halfHidden =
+        HalfView::hiddenOf(scene, QStringList((ids - wholeMoved).values()));
     // 그 범위 안의 구멍 (숨긴 것 포함) + 대칭 짝 (반쪽 보기 숨는 쪽은 뷰 선 범위 밖)
     QList<HoleItem *> holes;
     QSet<HoleItem *> seen;
@@ -3754,7 +3909,7 @@ int ProjectionView::followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene
         if (!hi || moved.contains(hi) || seen.contains(hi))
             continue;
         const QPointF c = hi->sceneTransform().map(hi->holeData().position.toPointF());
-        bool in = false;
+        bool in = halfHidden.contains(hi);
         for (int b = 0; b < boxes.size() && !in; ++b)
             in = boxes.at(b).contains(c);
         if (!in)

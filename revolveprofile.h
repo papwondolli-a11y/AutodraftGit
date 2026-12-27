@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 
+class CadItem;
 class QGraphicsItem;
 class QUndoStack;
 class MyGraphicsScene;
@@ -103,6 +104,13 @@ public:
 
     // 회전체 부품의 현재 단면 경로 (해칭 방식 = 태그된 해칭, 영역 방식 = 다시 찾은 공간)와 기준점
     static bool partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref);
+    // 해칭 방식 회전체 중 item 이 단면의 외형선(경계에 겹쳐 놓인 선·호)인 부품들의 UUID (2026-12-27).
+    //   FILLET·CHAMFER 가 "정말 모서리를 다듬은 부품"만 갱신하는 데 씀 — 옆을 지나거나 가로지르는 선은 아님
+    static QStringList partsOutlinedBy(MyGraphicsScene *scene, CadItem *item);
+    // 정면 투상도가 자동으로 그린 거울 쪽(한쪽만 그린 단면의 반대쪽) 외형선 → 거울 자리의 원본 선 (2026-12-27).
+    //   거울 선은 다시 그릴 때마다 새로 만들어지므로 FILLET·CHAMFER 는 원본을 다듬어야 남는다.
+    //   pos = 고른 점, originalPos = 원본 쪽 고른 점. 거울 선이 아니거나 원본을 못 찾으면 nullptr
+    static CadItem *originalOfMirror(MyGraphicsScene *scene, CadItem *item, const QPointF &pos, QPointF &originalPos);
     // 해치 방식 회전체에 해칭 없이 더하는 단면 (예: 기어 잇부분 — 단면도에서 해칭하지 않는 곳).
     //   props["ExtraRegion"] 에 기준점(refX, refY) 기준 상대 좌표로 저장 → partPaths 가 해칭 단면에 더한다.
     static QString extraRegionJson(const QPainterPath &pathFromRef);

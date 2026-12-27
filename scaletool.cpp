@@ -310,7 +310,8 @@ void ScaleTool::processBoxSelection(QPointF p2) {
 
 QPointF ScaleTool::applyOrtho(const QPointF &pos) {
   auto ctx = getContext();
-  if (!ctx || !ctx->snapManager() || !ctx->snapManager()->isOrtho())
+  if (!ctx || !ctx->snapManager() || !ctx->snapManager()->isOrtho() ||
+      ctx->snapManager()->isTypedPoint(pos))        // 각도·좌표로 입력한 점은 직교 적용 안 함
     return pos;
 
   if (m_currentState == State_WaitingForScaleFactor) {

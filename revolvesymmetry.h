@@ -3,8 +3,8 @@
 
 #include <QList>
 #include <QPointF>
-#include <QRectF>
 #include <QString>
+#include <QStringList>
 #include <QTransform>
 
 class IAppContext;
@@ -33,8 +33,8 @@ public:
     static bool isOn(MyGraphicsScene *scene, const QString &uuid, Axis axis);
     // 좌우 대칭면 판별: 단면을 축 방향 가운데로 뒤집어 겹쳐 봄 — center = 대칭면 위치 (ox,oy 에서 축 방향)
     static bool detectX(MyGraphicsScene *scene, const QString &uuid, double &center, QString *why = nullptr);
-    // area(도면 영역)에 단면이 걸친, 대칭이 켜진 회전체들의 거울 변환 (좌우, 상하, 둘 다) — 같은 변환은 한 번만
-    static QList<QTransform> mirrorsNear(MyGraphicsScene *scene, const QRectF &area);
+    // uuids 중 대칭이 켜진 회전체들의 거울 변환 (좌우, 상하, 둘 다) — 같은 변환은 한 번만
+    static QList<QTransform> mirrorsOf(MyGraphicsScene *scene, const QStringList &uuids);
     static QString axisName(Axis axis);
 };
 

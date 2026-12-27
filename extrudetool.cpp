@@ -12,6 +12,8 @@
 #include "mypolyline.h"
 #include "iappcontext.h"
 #include "mygraphicsscene.h"
+#include "mechpartdata.h"
+#include "outlinekeep.h"
 #include "projectionview.h"
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
@@ -36,8 +38,9 @@
 #include <cmath>
 
 // ── 설정창 ──
-ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> &targets, bool cut, QWidget *parent)
-    : QDialog(parent), m_scene(scene), m_targets(targets), m_cut(cut)
+ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> &targets, bool cut, QWidget *parent,
+                             bool canKeep, bool keepOnly)
+    : QDialog(parent), m_scene(scene), m_targets(targets), m_cut(cut), m_canKeep(cut && canKeep), m_keepOnly(cut && keepOnly)
 {
     setWindowTitle(cut ? tr("파내기") : tr("돌출"));
     QVBoxLayout *lay = new QVBoxLayout(this);
@@ -63,6 +66,13 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     m_merge = new QCheckBox(this);
     m_merge->setChecked(true);
     m_through = new QCheckBox(tr("관통 (반대쪽 면까지)"), this);
+    // 고른 윤곽 안쪽만 남기기: 회전체 측면도 파내기에만 (2026-12-27, 회전체에서 돌출부 깎아 내기)
+    m_keep = new QCheckBox(tr("고른 윤곽 안쪽만 남기기"), this);
+    m_keep->setToolTip(tr("고른 선들을 합친 바깥 테두리의 안쪽만 남기고 바깥쪽을 깎아 냅니다.\n"
+                          "겹친 원은 자르지(TRIM) 않아도 됩니다. 예: Ø70 원 + R7.5 원 4개"));
+    m_keep->setChecked(m_keepOnly);
+    m_keepAsked = m_keepOnly;
+    m_through->setChecked(m_keepOnly);
     // 안쪽에서 시작: 판의 측면도·보조 투상도 돌기에만 (2026-12-24, 보스 가운데 리브). 끄면 예전처럼 판 표면에서 바깥으로
     m_inside = new QCheckBox(tr("안쪽에서 시작 (리브 — 끝면에서 시작 거리 지정)"), this);
     m_inside->setToolTip(tr("부품의 보는 쪽 끝면에서 시작 거리만큼 들어간 곳부터 안쪽으로 깊이만큼 만듭니다.\n"
@@ -83,6 +93,7 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     form->addRow(m_depthLabel, m_depth);
     lay->addLayout(form);
     lay->addWidget(m_merge);
+    lay->addWidget(m_keep);
     lay->addWidget(m_through);
     lay->addWidget(m_symmetric);
     QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -95,6 +106,8 @@ ExtrudeDialog::ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> 
     connect(m_depth, &QDoubleSpinBox::valueChanged, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
     connect(m_through, &QCheckBox::toggled, m_depth, &QWidget::setDisabled);
+    m_depth->setDisabled(m_through->isChecked());
+    connect(m_keep, &QCheckBox::toggled, this, &ExtrudeDialog::onKeepToggled);
     connect(m_inside, &QCheckBox::toggled, this, &ExtrudeDialog::onInsideToggled);
     connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onSymmetricToggled);
     connect(m_symmetric, &QCheckBox::toggled, this, &ExtrudeDialog::onValueChanged);
@@ -115,6 +128,15 @@ void ExtrudeDialog::onSymmetricToggled(bool on)
     m_offsetLabel->setText(on ? tr("가운데 높이 (mm, 보통 0 = 축선)") : tr("시작 높이 (mm, 보는 쪽 +)"));
     m_startNote->setVisible(!on && !t.startNote.isEmpty());
     adjustSize();
+}
+
+void ExtrudeDialog::onKeepToggled(bool on)
+{
+    if (on && !m_keepAsked) {                           // 처음 켤 때는 관통이 보통
+        m_keepAsked = true;
+        m_through->setChecked(true);
+    }
+    onTargetChanged(m_target->currentIndex());          // 관통 칸·미리보기를 함께 갱신
 }
 
 void ExtrudeDialog::onInsideToggled(bool)
@@ -165,13 +187,17 @@ void ExtrudeDialog::onTargetChanged(int)
     m_startNote->setVisible(none && !t.startNote.isEmpty());
     m_merge->setText(tr("'%1'에 합치기 (한 덩어리)").arg(t.hostName));
     m_merge->setVisible(!none && !m_cut);
-    m_through->setVisible(m_cut && !side);
+    // 고른 윤곽 안쪽만 남기기: 회전체 측면도에만. 내부 점을 고르지 않았으면 이것만 되므로 끌 수 없음
+    m_keep->setVisible(m_canKeep && side);
+    m_keep->setEnabled(!m_keepOnly);
+    const bool keep = m_canKeep && side && m_keep->isChecked();
+    m_through->setVisible(m_cut && (!side || keep));
     m_symmetric->setVisible(none && !m_cut);            // 가운데 기준은 새 판에만
     if (none && !m_cut && m_symmetric->isChecked()) {
         m_offsetLabel->setText(tr("가운데 높이 (mm, 보통 0 = 축선)"));
         m_startNote->setVisible(false);
     }
-    if (side && m_through->isChecked())
+    if (side && !keep && m_through->isChecked())
         m_through->setChecked(false);                   // 회전체 홈에는 관통이 없음 (깊이 칸도 다시 켜짐)
     adjustSize();
     emit previewChanged();
@@ -189,7 +215,8 @@ ExtrudeValues ExtrudeDialog::values() const
     v.depth = m_depth->value();
     // 가운데 기준(대칭): 새 판에만 (2026-11-25 에 뺐다가 조립 하우징용으로 되살림, 2026-11-28)
     v.symmetric = t.type == ExtrudeTarget::None && !m_cut && m_symmetric->isChecked();
-    v.through = m_cut && t.type != ExtrudeTarget::RevolveSide && m_through->isChecked();
+    v.keepInside = m_canKeep && t.type == ExtrudeTarget::RevolveSide && m_keep->isChecked();
+    v.through = m_cut && (t.type != ExtrudeTarget::RevolveSide || v.keepInside) && m_through->isChecked();
     v.cut = m_cut;
     return v;
 }
@@ -261,7 +288,7 @@ void ExtrudeTool::showPrompt()
     else if (m_state == AlignPick)
         dock->showInteractivePrompt(tr(" 깊이를 맞출 기준 판을 클릭하세요 [건너뛰기(엔터)] : "), {});
     else
-        dock->showInteractivePrompt(m_cut ? tr(" 파낼 내부 공간을 지정하세요 (여러 곳 가능, 끝: 엔터) : ")
+        dock->showInteractivePrompt(m_cut ? tr(" 파낼 내부 공간을 지정하세요 (끝: 엔터) [점 없이 엔터 = 고른 윤곽 안쪽만 남기기] : ")
                                           : tr(" 돌출할 내부 공간을 지정하세요 (여러 곳 가능, 끝: 엔터) : "),
                                     {});
 }
@@ -284,9 +311,11 @@ void ExtrudeTool::toggleSelected(CadItem *item)
     const int i = m_selected.indexOf(item);
     if (i >= 0) {
         m_selected.removeAt(i);
+        m_clicked.remove(item);
         item->setSelected(false);
     } else {
         m_selected << item;
+        m_clicked.insert(item);
         item->setSelected(true);
     }
     hideGripsOfSelectedItems();
@@ -298,6 +327,7 @@ void ExtrudeTool::clearSelected()
         if (m_selected.at(i) && m_selected.at(i)->scene())
             m_selected.at(i)->setSelected(false);
     m_selected.clear();
+    m_clicked.clear();
     m_boxDragging = false;
 }
 
@@ -399,6 +429,7 @@ void ExtrudeTool::finishSelection()
     m_box = box.adjusted(-pad, -pad, pad, pad);
     m_picks.clear();
     m_region = QPainterPath();
+    m_outline = m_cut ? OutlineKeep::outline(items, m_clicked) : QPainterPath();   // 윤곽 안쪽만 남기기용
     // 닫힌 객체 하나: 그 모양 안쪽 점 하나를 자동으로 골라 바로 돌출
     if (items.size() == 1 && isClosedShape(items.first())) {
         const QPainterPath whole = AdvancedBoundaryFinder::findBoundaryPathInRect(items, m_box);
@@ -417,6 +448,32 @@ void ExtrudeTool::finishSelection()
     showPrompt();
 }
 
+void ExtrudeTool::finishOutline()
+{
+    // 회전체 측면도가 아니거나 닫힌 윤곽이 없으면 예전처럼 끝냄
+    const QList<ExtrudeTarget> all = m_cut && !m_outline.isEmpty()
+                                         ? ExtrudeTargets::forCut(m_scene, m_outline, m_outline.boundingRect().center())
+                                         : QList<ExtrudeTarget>();
+    bool side = false;
+    for (int i = 0; i < all.size() && !side; ++i)
+        side = all.at(i).type == ExtrudeTarget::RevolveSide;
+    if (!side) {
+        cancelTool();
+        return;
+    }
+    // 사각형으로 함께 고른 투상 원(Ø79 외형 등)은 윤곽에서 빠지므로 알려 줌
+    const QList<CadItem *> items = boundaryItems();
+    bool skipped = false;
+    for (int i = 0; i < items.size() && !skipped; ++i)
+        skipped = !items.at(i)->data(MECH_VIEW_ID).toString().isEmpty() && !m_clicked.contains(items.at(i));
+    IAppContext *ctx = getContext();
+    if (skipped && ctx && ctx->commandDock())
+        ctx->commandDock()->logMessage(tr("사각형으로 고른 투상 선은 남길 윤곽에서 뺐습니다. 윤곽으로 쓰려면 그 선을 하나씩 클릭해 고르세요."),
+                                       CommandDock::Info);
+    m_region = m_outline;
+    finishArea();                                       // m_picks 가 비어 있음 = 윤곽 안쪽만 남기기
+}
+
 bool ExtrudeTool::processCommand(const QString &command)
 {
     const QString c = command.trimmed().toUpper();
@@ -431,7 +488,7 @@ bool ExtrudeTool::processCommand(const QString &command)
         return true;
     }
     if (m_picks.isEmpty())
-        cancelTool();
+        finishOutline();                                // 점 없이 엔터: 윤곽 안쪽만 남기기 (안 되면 끝)
     else
         finishArea();
     return true;
@@ -455,7 +512,7 @@ void ExtrudeTool::keyPress(QKeyEvent *event)
         else if (m_state == SelectObjects)
             finishSelection();
         else if (m_picks.isEmpty())
-            cancelTool();
+            finishOutline();
         else
             finishArea();
         return;
@@ -487,7 +544,7 @@ void ExtrudeTool::mousePress(QPointF pos, Qt::MouseButton button)
         else if (!m_picks.isEmpty())
             finishArea();
         else
-            cancelTool();
+            finishOutline();
         return;
     }
     if (button != Qt::LeftButton)
@@ -551,15 +608,19 @@ void ExtrudeTool::finishArea()
     //   대화상자를 닫을 때까지 한 번만 계산 (속도, 2026-12-08: 측면도 원 파내기가 느렸음). 등록 전에 풂
     QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(m_scene));
     const QPointF probe = regionProbe(m_picks, m_region);
-    const QList<ExtrudeTarget> targets = m_cut ? ExtrudeTargets::forCut(m_scene, m_region, probe)
+    const bool keepOnly = m_picks.isEmpty();            // 내부 점 없음 = 윤곽 안쪽만 남기기 (finishOutline)
+    QList<ExtrudeTarget> targets = m_cut ? ExtrudeTargets::forCut(m_scene, m_region, probe)
                                                : ExtrudeTargets::forExtrude(m_scene, m_region, probe);
+    for (int i = targets.size() - 1; i >= 0 && keepOnly; --i)
+        if (targets.at(i).type != ExtrudeTarget::RevolveSide)
+            targets.removeAt(i);
     if (targets.isEmpty()) {
         QMessageBox::warning(parent, title,
                              tr("파낼 부품을 찾지 못했습니다.\n판의 정면·측면도·보조 투상도, 또는 회전체 측면도 안에 닫힌 공간을 그리세요."));
         cancelTool();
         return;
     }
-    ExtrudeDialog dlg(m_scene, targets, m_cut, parent);
+    ExtrudeDialog dlg(m_scene, targets, m_cut, parent, !m_outline.isEmpty(), keepOnly);
     m_dialog = &dlg;
     connect(&dlg, &ExtrudeDialog::previewChanged, this, &ExtrudeTool::updatePreview);
     updatePreview();
@@ -569,7 +630,7 @@ void ExtrudeTool::finishArea()
     cache.reset();                                      // 아래부터 도면을 바꿈 (옛 기록 지우기·등록)
     if (ok) {
         t = dlg.target();
-        ok = askOldRecords(t, parent, oldRecords);
+        ok = dlg.values().keepInside || askOldRecords(t, parent, oldRecords);   // 윤곽 남기기는 다른 파내기와 겹쳐도 별개
     }
     m_dialog = nullptr;
     clearPreview();
@@ -662,8 +723,10 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
         uuid = ExtrudeFeature::registerPlateFrontCut(m_scene, undo, t.host, m_box, m_picks, m_region, partName,
                                                      v.depth, v.through, &err);
     else if (t.type == ExtrudeTarget::RevolveSide)
-        uuid = ExtrudeFeature::registerExtrude(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks, m_region,
-                                               partName, v.offset, v.depth, m_pendMerge, &err, m_cut);
+        uuid = ExtrudeFeature::registerExtrude(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks,
+                                               v.keepInside ? m_outline : m_region, partName, v.offset, v.depth,
+                                               m_pendMerge, &err, m_cut, v.through, v.keepInside,
+                                               v.keepInside ? OutlineKeep::sketchJson(boundaryItems()) : QString());
     else
         uuid = ExtrudeFeature::registerStandalone(m_scene, undo, m_box, m_picks, m_region, partName, v.offset,
                                                   v.depth, v.symmetric, &err);
@@ -695,6 +758,9 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
                            .arg(m_scene->symbolRegistry()->symbolInfo(align.host).name,
                                 ExtrudeFeature::alignModeLabel(align.mode, align.dist));
         }
+        else if (v.keepInside)
+            msg = tr("'%1' → '%2' — 고른 윤곽 바깥을 깎았습니다. 그린 윤곽 선은 숨겼습니다 (실행 취소하거나 깎인 윤곽 선을 지우면 다시 보임).")
+                      .arg(partName, t.label());
         else if (m_cut)
             msg = tr("'%1' 파내기 → '%2' — 투상도 갱신. 3D 는 부품 3D 보기 [새로고침] (Blender 에서 빼기).")
                       .arg(partName, t.label());
@@ -732,7 +798,8 @@ void ExtrudeTool::updatePreview()
 {
     clearPreview();
     if (m_scene && m_dialog)
-        m_preview = ExtrudeTargets::addPreview(m_scene, m_dialog->target(), m_region, m_dialog->values());
+        m_preview = ExtrudeTargets::addPreview(m_scene, m_dialog->target(),
+                                               m_dialog->values().keepInside ? m_outline : m_region, m_dialog->values());
 }
 
 void ExtrudeTool::clearPreview()

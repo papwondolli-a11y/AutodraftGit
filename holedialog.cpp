@@ -203,6 +203,20 @@ void HoleDialog::setupUI() {
     connect(m_chkRenderRight, &QCheckBox::toggled, this, &HoleDialog::onRenderModeToggled);
     connect(m_chkRenderLeft, &QCheckBox::toggled, this, &HoleDialog::onRenderModeToggled);
 
+    // 구멍 형태 — 평면: 기존처럼 구멍(원)을 배치 / 단면: 입력한 규격으로 구멍 단면 도구를 실행.
+    // 라디오 버튼은 같은 부모끼리 한 묶음이 되므로, "관통 여부" 라디오와 섞이지 않도록
+    // 별도 컨테이너 위젯을 부모로 둔다.
+    auto *formWidget = new QWidget(baseGroup);
+    auto *formRow = new QHBoxLayout(formWidget);
+    formRow->setContentsMargins(0, 0, 0, 0);
+    m_radioFormPlan = new QRadioButton(tr("평면"), formWidget);
+    m_radioFormSection = new QRadioButton(tr("단면"), formWidget);
+    m_radioFormPlan->setChecked(true); // 창을 열 때마다 평면이 기본
+    formRow->addWidget(m_radioFormPlan);
+    formRow->addWidget(m_radioFormSection);
+    baseForm->addRow(tr("구멍 형태"), formWidget);
+    connect(m_radioFormSection, &QRadioButton::toggled, this, &HoleDialog::onFormSectionToggled);
+
     mainLayout->addWidget(baseGroup);
 
     // ── 탭(나사) ──────────────────────────────
@@ -356,6 +370,18 @@ void HoleDialog::onRenderModeToggled(bool checked) {
         changed->setChecked(true);
         changed->blockSignals(false);
     }
+}
+
+// 위치(거리)·배열·중심선·표시 범위는 평면 배치에서만 쓰는 값이라 단면일 때는 잠근다.
+// (단면의 중심선은 구멍 단면 도구가 항상 그린다.) 입력값은 지우지 않으므로 평면으로 되돌리면 그대로 쓴다.
+void HoleDialog::onFormSectionToggled(bool sectionChecked) {
+    const QList<QWidget *> planOnly = {
+        m_spnOffsetX, m_spnOffsetY,
+        m_spnArrayCountX, m_spnArraySpacingX, m_spnArrayCountY, m_spnArraySpacingY,
+        m_chkCenterLine,
+        m_chkRenderFull, m_chkRenderRight, m_chkRenderLeft};
+    for (int i = 0; i < planOnly.size(); ++i)
+        planOnly.at(i)->setEnabled(!sectionChecked);
 }
 
 // 탭은 끝에 챔퍼(불완전 나사산 구간)가 있어서 드릴 바닥까지 나사산이 파이지 않는다.

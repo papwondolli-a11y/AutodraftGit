@@ -192,7 +192,7 @@ public:
     //   미리보기에 안 나오던 문제). 이때 ctx·viewId 는 없어도 된다.
     static void drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, const QString &plateUuid,
                                   const QString &viewId, int kind, double param, const QString &partLayer = QString(),
-                                  QPainterPath *preview = nullptr);
+                                  QPainterPath *preview = nullptr, bool noChamfer = false);
     // 배치가 놓인 자리의 바깥 외형 (도면 X, Y — 속 구멍은 메움).
     //   판 부품 배치 = 놓은 판 외형, 회전체 배치(축·단면 회전체, 2026-12-03) = 정면 윤곽(축선 위·아래 대칭)
     static QPainterPath placedShape(MyGraphicsScene *scene, const QString &placementUuid);

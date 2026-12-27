@@ -1,5 +1,7 @@
 #include "holesymlink.h"
 #include "movetool.h"
+#include "outlinekeep.h"
+#include "halfview.h"
 #include "extrudefeature.h"
 #include "partplacement.h"
 #include "sectionviewtool.h"
@@ -405,6 +407,9 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
 
   if (ctx && ctx->undoStack()) {
     ctx->undoStack()->beginMacro(m_isCopyMode ? "Copy Items" : "Move Items");
+    // 반쪽 보기 측면도의 구멍을 옮긴 것을 실행 취소하면 반쪽 표시도 원래대로 (매크로 맨 앞)
+    if (!m_isCopyMode && HalfView::hasRoundHalf(m_scene))
+      ProjectionView::pushApplyConcealedOnUndo(ctx->undoStack(), m_scene);
   }
 
   // 복사 시 다중선 그룹 ID 재매핑 — 원본과 동일 ID 공유 시 코너 툴 오작동 방지
@@ -430,6 +435,11 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
     // 판 따라가기 판정은 복사본을 넣기 전에 (복사본이 옮기는 판의 경계로 잡히면 판이 안 따라감)
     movedSketches = ExtrudeFeature::sketchesMovedBy(m_scene, movedSet);
     ExtrudeFeature::outlinesMovedBy(m_scene, movedSet, movedSketches, hiddenSketch);
+    // 회전체 측면도 반쪽 보기: 숨어서 못 고른 구멍·선도 함께 (부품이 옮겨지기 전에 골라야 숨는 쪽 판정이 맞음)
+    QStringList viewIds;
+    for (int i = 0; i < wholeViews.size(); ++i)
+      viewIds << wholeViews.at(i).viewId;
+    hiddenSketch.unite(HalfView::hiddenOf(m_scene, viewIds).subtract(movedSet));
     // 두 판이 같이 쓰는 경계 선: 한 판만 옮기면 남는 판의 경계가 끊기므로 제자리에 복사본을 남김
     const QSet<QGraphicsItem *> shared = ExtrudeFeature::sharedSketchLines(m_scene, movedSet);
     for (QSet<QGraphicsItem *>::const_iterator it = shared.constBegin(); it != shared.constEnd(); ++it) {
@@ -508,7 +518,13 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
   viewCache.reset();                    // 이후 돌출 따라가기·다시 그리기는 새로 계산
   if (!m_isCopyMode)
     SectionView::followMove(ctx, m_scene, movedAll, delta.toPointF(), movedSketches.keys());
+  // 윤곽 안쪽만 남기기(파내기)의 숨긴 스케치는 측면도가 실제로 옮겨진 만큼 따라감
+  if (!m_isCopyMode)
+    OutlineKeep::syncSketch(ctx, m_scene);
   ExtrudeFeature::followMove(ctx, m_scene, movedSketches, delta.toPointF(), m_isCopyMode ? nullptr : &movedAll);
+  // 공간 방식 회전체는 위에서 축이 옮겨진 뒤에야 측면도 중심이 바뀜 → 남기기 스케치를 한 번 더 맞춤
+  if (!m_isCopyMode)
+    OutlineKeep::syncSketch(ctx, m_scene);
   // 부품 배치 선을 통째로 옮겼으면 배치 기록(놓은 자리)도 따라감 → 3D 위치도 따라감
   // 하우징 구멍(조립 2단계)도 새 자리로: 배치를 옮겼으면 단면 외형·투상도를 다시 그림
   if (!m_isCopyMode &&
@@ -518,6 +534,13 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
   // 대칭 짝 구멍: 함께 옮기지 않은 짝은 거울 방향으로 따라감 (2026-12-05)
   if (!m_isCopyMode)
     HoleSymLink::followMove(ctx, m_scene, movedAll, delta.toPointF());
+  // 회전체 측면도 반쪽 보기에서 구멍만 옮겼으면 대칭선에 걸치는지 다시 맞춤
+  if (!m_isCopyMode) {
+    QStringList wholeIds;
+    for (int i = 0; i < wholeViews.size(); ++i)
+      wholeIds << wholeViews.at(i).viewId;
+    HalfView::refreshMovedHoles(ctx, m_scene, movedAll, wholeIds, delta.toPointF());
+  }
 
   if (ctx && ctx->undoStack()) {
     ctx->undoStack()->endMacro();

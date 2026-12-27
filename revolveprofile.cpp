@@ -572,17 +572,15 @@ QPainterPath hatchWithHoles(MyGraphicsScene *scene, const QPainterPath &hatchPat
 }
 } // namespace
 
-QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath)
+namespace {
+// 해칭 조각마다 안쪽 점 하나 (변에서 가장 먼 격자점 — 경계 찾기가 안정). minSize 보다 가는 조각은 건너뜀
+QList<QPointF> insidePicks(const QPainterPath &path, double minSize)
 {
-    if (!scene || hatchPath.isEmpty())
-        return hatchPath;
-    const QRectF hb = hatchPath.boundingRect();
-    const QList<QPolygonF> polys = hatchPath.toFillPolygons();
-    // 해칭 조각마다 안쪽 점 하나 (변에서 가장 먼 격자점 — 경계 찾기가 안정)
+    const QList<QPolygonF> polys = path.toFillPolygons();
     QList<QPointF> picks;
     for (int i = 0; i < polys.size(); ++i) {
         const QRectF pb = polys.at(i).boundingRect();
-        if (pb.width() < 1e-6 || pb.height() < 1e-6)
+        if (pb.width() < minSize || pb.height() < minSize)
             continue;
         const int N = 24;
         QPointF bestPt;
@@ -590,7 +588,7 @@ QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPain
         for (int a = 1; a < N; ++a) {
             for (int b = 1; b < N; ++b) {
                 const QPointF q(pb.left() + pb.width() * a / N, pb.top() + pb.height() * b / N);
-                if (!polys.at(i).containsPoint(q, Qt::OddEvenFill) || !hatchPath.contains(q))
+                if (!polys.at(i).containsPoint(q, Qt::OddEvenFill) || !path.contains(q))
                     continue;                                   // 해칭 안쪽만 (구멍·섬 제외)
                 const double d = distToEdges(q, polys);
                 if (d > bestD) {
@@ -602,9 +600,31 @@ QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPain
         if (bestD > 0.0)
             picks << bestPt;
     }
+    return picks;
+}
+} // namespace
+
+QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath)
+{
+    if (!scene || hatchPath.isEmpty())
+        return hatchPath;
+    const QRectF hb = hatchPath.boundingRect();
+    const QList<QPointF> picks = insidePicks(hatchPath, 1e-6);
     if (picks.isEmpty())
         return hatchWithHoles(scene, hatchPath);
-    QPainterPath region = areaRegion(scene, hb, picks, false, true);
+    // 단면을 가로지르는 중심선은 경계가 아님 — 단면이 둘로 쪼개져 선 영역을 못 쓰고, 구멍을 지운 뒤에도
+    //   해칭의 구멍 자리가 메워지지 않았음 (2026-12-27, 사용자 보고)
+    QPainterPath region = areaRegion(scene, hb, picks, false, true, false, QStringList(), true);
+    // 다른 선이 단면을 쪼갰으면(중심선 레이어 설정이 없거나 다른 레이어의 선) 아직 안 덮인 해칭 조각도 찾아 합침
+    for (int round = 0; round < 6 && !region.isEmpty(); ++round) {
+        const QList<QPointF> more = insidePicks(hatchPath.subtracted(region), 0.2);
+        if (more.isEmpty())
+            break;
+        const QPainterPath add = areaRegion(scene, hb, more, false, true, false, QStringList(), true);
+        if (add.isEmpty() || insidePicks(add.subtracted(region), 0.2).isEmpty())
+            break;                                      // 더 찾아지는 공간이 없음
+        region = region.united(add);
+    }
     if (region.isEmpty())
         return hatchWithHoles(scene, hatchPath);
     // 선 영역이 해칭과 같은 자리인지 (경계 사각이 거의 같아야 함 — 구멍을 빼도 바깥 경계는 그대로)
@@ -762,6 +782,8 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
         const QString vid = ci->data(MECH_VIEW_ID).toString();
         if (!vid.isEmpty() && (!includeViewLines || excludeViewIds.contains(vid)))
             continue;
+        if (ci->data(MECH_HALF_COPY).toBool())
+            continue;                                   // 반쪽 보기의 잘린 사본 — 숨긴 원래 선이 경계
         // 부품 배치 선("place:<UUID>")은 하우징 안에 그려지므로 언제나 빼야 하우징 공간이 쪼개지지 않음 (PartPlacement)
         if (vid.startsWith(QLatin1String("place:")))
             continue;
@@ -868,6 +890,149 @@ void PartPathsCache::store(MyGraphicsScene *scene, const QString &uuid, bool ok,
 QString RevolveProfile::extraRegionJson(const QPainterPath &pathFromRef)
 {
     return regionJson(pathFromRef);
+}
+
+namespace {
+// 단면 경계의 작은 토막(1mm 이하)이 e 위에 겹쳐 놓여 있나 — 양 끝이 e 에 닿고 방향도 같아야 함
+//   (가로질러 지나는 선은 한 점에서만 만나므로 아님)
+bool liesOnBoundary(const MyEntity *e, const QPainterPath &region)
+{
+    const double tol = 0.05;
+    const QList<QPolygonF> polys = region.toSubpathPolygons();
+    for (int i = 0; i < polys.size(); ++i) {
+        const QPolygonF &pg = polys.at(i);
+        for (int k = 0; k < pg.size(); ++k) {
+            const QPointF s = pg.at(k), t = pg.at((k + 1) % pg.size());
+            const double len = QLineF(s, t).length();
+            if (len < 1e-3)
+                continue;
+            const int n = std::min(2000, std::max(1, static_cast<int>(std::ceil(len))));
+            QPointF prev = s;
+            QPointF prevOn = e->getNearestPoint(MyVector(s)).toPointF();
+            for (int j = 1; j <= n; ++j) {
+                const QPointF cur = s + (t - s) * (static_cast<double>(j) / n);
+                const QPointF curOn = e->getNearestPoint(MyVector(cur)).toPointF();
+                if (QLineF(prev, prevOn).length() < tol && QLineF(cur, curOn).length() < tol &&
+                    QLineF(prevOn, curOn).length() > 0.9 * QLineF(prev, cur).length())
+                    return true;
+                prev = cur;
+                prevOn = curOn;
+            }
+        }
+    }
+    return false;
+}
+} // namespace
+
+QStringList RevolveProfile::partsOutlinedBy(MyGraphicsScene *scene, CadItem *item)
+{
+    QStringList out;
+    const MyEntity *e = item ? item->getEntityData() : nullptr;
+    if (!scene || !e)
+        return out;
+    const QRectF ib = item->sceneBoundingRect().adjusted(-0.5, -0.5, 0.5, 0.5);
+    const QMap<QString, SymbolInfo> all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechRevolve") ||
+            it.value().props.value(QStringLiteral("Source")).toString() == QLatin1String("area"))
+            continue;
+        QList<QPainterPath> paths;
+        QPointF ref;
+        // 단면 다시 찾기는 느리므로 해칭이 선에서 멀면 먼저 건너뜀 (기어 잇부분은 해칭이 없어 그대로 계산)
+        if (it.value().props.value(QStringLiteral("ExtraRegion")).toString().isEmpty()) {
+            bool near = false;
+            if (taggedHatches(scene, it.key(), paths, ref))
+                for (int i = 0; i < paths.size() && !near; ++i)
+                    near = paths.at(i).boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0).intersects(ib);
+            if (!near)
+                continue;
+        }
+        if (!partPaths(scene, it.key(), paths, ref))
+            continue;
+        for (int i = 0; i < paths.size(); ++i) {
+            // 가로·세로선은 두께가 0 인 사각이라 위에서 넓힌 사각으로 겹침을 봄
+            if (!paths.at(i).boundingRect().adjusted(-0.5, -0.5, 0.5, 0.5).intersects(ib) ||
+                !liesOnBoundary(e, paths.at(i)))
+                continue;
+            out << it.key();
+            break;
+        }
+    }
+    return out;
+}
+
+CadItem *RevolveProfile::originalOfMirror(MyGraphicsScene *scene, CadItem *item, const QPointF &pos,
+                                          QPointF &originalPos)
+{
+    const MyEntity *e = item ? item->getEntityData() : nullptr;
+    const QString viewId = item ? item->data(MECH_VIEW_ID).toString() : QString();
+    if (!scene || !e || viewId.isEmpty())
+        return nullptr;
+    // 이 선을 그린 정면 투상도(kind 3)의 부품
+    QString uuid;
+    SymbolInfo info;
+    const QMap<QString, SymbolInfo> all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && uuid.isEmpty(); ++it) {
+        if (it.value().type != QLatin1String("MechRevolve") || !it.value().props.value(QStringLiteral("Mirror")).toBool() ||
+            it.value().props.value(QStringLiteral("Source")).toString() == QLatin1String("area"))
+            continue;
+        const QJsonArray views =
+            QJsonDocument::fromJson(it.value().props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+        for (int i = 0; i < views.size(); ++i) {
+            const QJsonObject v = views.at(i).toObject();
+            if (v.value(QStringLiteral("id")).toString() == viewId && v.value(QStringLiteral("kind")).toInt() == 3) {
+                uuid = it.key();
+                info = it.value();
+                break;
+            }
+        }
+    }
+    QList<QPainterPath> paths;
+    QPointF ref;
+    if (uuid.isEmpty() || !partPaths(scene, uuid, paths, ref))
+        return nullptr;
+    // 회전축에 대한 거울 (부품을 옮긴 만큼 축도 옮김)
+    const QPointF a0(info.props.value(QStringLiteral("ox")).toDouble() + ref.x() - info.props.value(QStringLiteral("refX")).toDouble(),
+                     info.props.value(QStringLiteral("oy")).toDouble() + ref.y() - info.props.value(QStringLiteral("refY")).toDouble());
+    const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
+    const QPointF u(std::cos(ang), std::sin(ang)), n(-std::sin(ang), std::cos(ang));
+    bool hasUp = false, hasLo = false, same = true;
+    sideInfo(paths, a0, a0 + u * 100.0, hasUp, hasLo, same);
+    if (hasUp == hasLo)
+        return nullptr;                                 // 양쪽 다 원본
+    QTransform mirror;
+    {
+        const double k = 2.0 * QPointF::dotProduct(a0, n);
+        mirror = QTransform(1.0 - 2.0 * n.x() * n.x(), -2.0 * n.x() * n.y(), -2.0 * n.x() * n.y(),
+                            1.0 - 2.0 * n.y() * n.y(), k * n.x(), k * n.y());
+    }
+    // 거울 쪽 외형선인지 (위·아래 꼭짓점을 잇는 세로선 등은 아님)
+    bool onMirror = false;
+    for (int i = 0; i < paths.size() && !onMirror; ++i)
+        onMirror = liesOnBoundary(e, mirror.map(paths.at(i)));
+    if (!onMirror)
+        return nullptr;
+    // 고른 점을 선 위로 내리고(끝점이면 옆 선과 헷갈리지 않게 가운데로 조금 당김) 뒤집어 그 자리의 원본 외형선을 찾음
+    const QPointF on = e->getNearestPoint(MyVector(pos)).toPointF();
+    const QPointF mid = e->getNearestPoint(MyVector(item->sceneBoundingRect().center())).toPointF();
+    const QPointF q = mirror.map(on + (mid - on) * 0.02);
+    CadItem *best = nullptr;
+    double bestD = 0.1;
+    const QList<QGraphicsItem *> near = scene->items(QRectF(q.x() - 0.5, q.y() - 0.5, 1.0, 1.0), Qt::IntersectsItemBoundingRect);
+    for (int i = 0; i < near.size(); ++i) {
+        CadItem *c = dynamic_cast<CadItem *>(near.at(i));
+        if (!c || !c->isVisible() || !c->getEntityData() || dynamic_cast<HatchItem *>(c) ||
+            !c->data(MECH_VIEW_ID).toString().isEmpty())
+            continue;
+        const double d = QLineF(q, c->getEntityData()->getNearestPoint(MyVector(q)).toPointF()).length();
+        if (d < bestD && partsOutlinedBy(scene, c).contains(uuid)) {
+            bestD = d;
+            best = c;
+        }
+    }
+    if (best)
+        originalPos = mirror.map(pos);
+    return best;
 }
 
 bool RevolveProfile::partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref)
@@ -1018,7 +1183,7 @@ QString RevolveProfile::registerRevolveArea(MyGraphicsScene *scene, QUndoStack *
         return QString();
     }
     const double angleDeg = std::atan2(a1.y() - a0.y(), a1.x() - a0.x()) * 180.0 / M_PI;
-    const QPointF ref = region.boundingRect().topLeft();   // 영역 방식은 이동을 따라가지 않으므로 고정값
+    const QPointF ref = region.boundingRect().topLeft();   // 이동(MOVE)하면 ExtrudeFeature::followMove 가 축·공간과 함께 옮김
 
     QMap<QString, QVariant> props;
     props[QStringLiteral("Name")] = namePrefix;

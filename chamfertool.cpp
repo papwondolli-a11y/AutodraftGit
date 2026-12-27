@@ -5,6 +5,7 @@
 #include "commanddock.h"
 #include "edgefillet.h"
 #include "fillettool.h"
+#include "revolveprofile.h"
 #include "revolvesymmetry.h"
 #include "borechamfer.h"
 #include "holeitem.h"
@@ -378,10 +379,22 @@ void ChamferTool::tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
             return;
         }
     }
+    // 자동으로 그린 거울 쪽(한쪽만 그린 단면의 반대쪽) 모서리 → 원본 쪽 같은 모서리를 다듬음 (2026-12-27).
+    //   거울 쪽 선은 다시 그릴 때 원본에서 새로 만들어져 직접 다듬으면 사라지고 호만 남았음
+    {
+        QPointF o1, o2;
+        CadItem *m1 = RevolveProfile::originalOfMirror(m_scene, item1, p1, o1);
+        CadItem *m2 = m1 ? RevolveProfile::originalOfMirror(m_scene, item2, p2, o2) : nullptr;
+        if (m1 && m2 && m1 != m2) {
+            tryChamfer(m1, m2, o1, o2, trimLines);
+            return;
+        }
+    }
     // 회전체 단면 모서리 C: 선을 자른 뒤 그 부품의 해칭·투상도도 새 외형을 따르게 (실행 취소 한 단계)
     //   대칭 편집(오른쪽 클릭 > 대칭 편집)이 켜져 있으면 거울 자리 모서리에도 같은 C
-    QRectF area = item1->sceneBoundingRect().united(item2->sceneBoundingRect());
-    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsNear(m_scene, area);
+    //   두 선이 실제로 단면 외형선인 회전체만 (사이에 낀 상관없는 회전체는 건드리지 않음, 2026-12-27)
+    const QMap<QString, QPointF> parts = FilletTool::touchedRevolves(m_scene, item1, item2, p1, p2);
+    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsOf(m_scene, parts.keys());
     IAppContext *ctx = getContext();
     QUndoStack *stack = ctx ? ctx->undoStack() : nullptr;
     if (stack) stack->beginMacro(tr("Chamfer"));
@@ -399,11 +412,13 @@ void ChamferTool::tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
         CadItem *m2 = dynamic_cast<CadItem *>(itemAtPos(q2));
         if (!m1 || !m2 || m1 == m2)
             continue;
-        area = area.united(m1->sceneBoundingRect()).united(m2->sceneBoundingRect());
+        // 거울 자리가 자동으로 그린 투상도 선이면 건너뜀 — 원본을 다듬으면 다시 그릴 때 저절로 따라옴
+        if (!m1->data(MECH_VIEW_ID).toString().isEmpty() || !m2->data(MECH_VIEW_ID).toString().isEmpty())
+            continue;
         executeChamfer(m1, m2, q1, q2, trimLines);
         done << q1 << q2;
     }
-    FilletTool::refreshRevolveHatches(ctx, m_scene, area);
+    FilletTool::refreshRevolveHatches(ctx, m_scene, parts);
     if (stack) stack->endMacro();
 }
 

@@ -3,6 +3,7 @@
 
 #include "abstracttool.h"
 #include "myvector.h"
+#include <QMap>
 #include <QPointF>
 #include <QRectF>
 
@@ -52,7 +53,12 @@ public:
 
     // 모서리를 다듬은(FILLET·CHAMFER) 자리의 회전체 단면(해칭 방식 MechRevolve, 평행축기어 포함) 해칭을
     //   새 외형대로 다시 만들고 투상도를 다시 그림 — 부른 쪽의 실행 취소 묶음 안에서 부른다
-    static void refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area);
+    //   parts = 두 선이 외형선인 회전체 → 그 선을 고른 점 (touchedRevolves). 다듬기 "전"에 구해 둔다
+    static void refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QMap<QString, QPointF> &parts);
+    // 두 선(고른 점 p1, p2) 중 하나라도 단면 외형선인 해칭 방식 회전체들 (2026-12-27).
+    //   예전엔 두 선을 합친 사각에 걸친 회전체를 모두 골라, 사이에 낀 상관없는 회전체가 망가졌음
+    static QMap<QString, QPointF> touchedRevolves(MyGraphicsScene *scene, CadItem *item1, CadItem *item2,
+                                                  const QPointF &p1, const QPointF &p2);
 
 private:
     void updatePrompt();

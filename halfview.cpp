@@ -7,7 +7,9 @@
 #include "commanddock.h"
 #include "entityfactory.h"
 #include "holeitem.h"
+#include "holedata.h"
 #include "holesymlink.h"
+#include "drawingsettingscommand.h"
 #include "iappcontext.h"
 #include "layermanager.h"
 #include "lineitem.h"
@@ -16,6 +18,8 @@
 #include "mycircle.h"
 #include "mygraphicsscene.h"
 #include "myline.h"
+#include "outlinekeep.h"
+#include "extrudefeature.h"
 #include "partplacement.h"
 #include "partsymmetry.h"
 #include "projectionview.h"
@@ -111,8 +115,140 @@ bool viewRecord(MyGraphicsScene *scene, const QString &plate, const QString &vie
     return false;
 }
 
+// 회전체 측면도 → 판 뷰와 같은 틀 (center = 축 중심, u = 가로, n = 세로). 없으면 false (2026-12-27)
+bool roundViewOf(MyGraphicsScene *scene, const QString &part, const QString &viewId, PlateView::FaceView &fv,
+                 double *rMax = nullptr)
+{
+    const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, part);
+    for (int i = 0; i < svs.size(); ++i) {
+        const ProjectionView::SideViewInfo &sv = svs.at(i);
+        if (sv.viewId != viewId)
+            continue;
+        fv = PlateView::FaceView();
+        fv.viewId = sv.viewId;
+        fv.kind = sv.kind;
+        fv.center = sv.center;
+        fv.u = sv.u;
+        fv.n = sv.n;
+        const QPointF a = sv.u * sv.rMax, b = sv.n * sv.rMax;
+        fv.poly << sv.center - a - b << sv.center + a - b << sv.center + a + b << sv.center - a + b;
+        if (rMax)
+            *rMax = sv.rMax;
+        return true;
+    }
+    return false;
+}
+
+// 회전체 측면도의 대칭선: 축 중심을 지나는 세로선(앞뒤 대칭 "z")·가로선(상하 대칭 "y")
+QList<HalfView::Option> roundOptions(const PlateView::FaceView &fv)
+{
+    QList<HalfView::Option> out;
+    for (int k = 0; k < 2; ++k) {
+        HalfView::Option o;
+        o.axis = k == 0 ? QStringLiteral("z") : QStringLiteral("y");
+        o.p = fv.center;
+        o.nrm = k == 0 ? fv.u : fv.n;
+        o.dir = QPointF(-o.nrm.y(), o.nrm.x());
+        o.vertical = std::fabs(o.nrm.x()) > std::fabs(o.nrm.y());
+        const double c = 2.0 * dot2(o.p, o.nrm), nx = o.nrm.x(), ny = o.nrm.y();
+        o.mirror = QTransform(1.0 - 2.0 * nx * nx, -2.0 * nx * ny, -2.0 * nx * ny, 1.0 - 2.0 * ny * ny, c * nx, c * ny);
+        out << o;
+    }
+    return out;
+}
+
+// 반쪽 보기 중인 회전체 측면도 하나
+struct RoundHalf {
+    QString part, viewId;
+    HalfView::Cut cut;
+    QPointF center;
+    double rMax = 0.0;
+};
+
+QList<RoundHalf> roundHalves(MyGraphicsScene *scene)
+{
+    QList<RoundHalf> out;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QString text = it.value().props.value(QStringLiteral("Views")).toString();
+        if (!text.contains(QLatin1String("\"half\"")) || !HalfView::isRound(scene, it.key()))
+            continue;
+        const QJsonArray views = QJsonDocument::fromJson(text.toUtf8()).array();
+        for (int i = 0; i < views.size(); ++i) {
+            const QJsonObject v = views.at(i).toObject();
+            if (!v.contains(QStringLiteral("half")) || v.value(QStringLiteral("concealed")).toBool())
+                continue;
+            RoundHalf r;
+            r.part = it.key();
+            r.viewId = v.value(QStringLiteral("id")).toString();
+            PlateView::FaceView fv;
+            if (!roundViewOf(scene, r.part, r.viewId, fv, &r.rMax) || !HalfView::cutOf(scene, r.part, r.viewId, r.cut))
+                continue;
+            r.center = fv.center;
+            out << r;
+        }
+    }
+    return out;
+}
+
+// 측면도에 얹힌 사용자 선·원·호인가 (투상도 선·부품 원본 선·구멍·해칭·단면선 제외, 뷰 둘레 안에 통째로 든 것)
+bool isRoundUserItem(const RoundHalf &r, const QGraphicsItem *gi)
+{
+    const CadItem *ci = dynamic_cast<const CadItem *>(gi);
+    const MyEntity *en = ci ? ci->getEntityData() : nullptr;
+    if (!en || (en->type() != EntityType::Line && en->type() != EntityType::Circle && en->type() != EntityType::Arc))
+        return false;
+    if (!gi->data(MECH_VIEW_ID).toString().isEmpty() || !gi->data(MECH_DATA_PART_ID).toString().isEmpty() ||
+        !gi->data(HOLE_SECTION_GROUP_ID).toString().isEmpty())
+        return false;
+    if (!gi->isVisible() && !gi->data(MECH_CONCEALED_HOLE).toBool())
+        return false;                                   // 사용자가 끈 레이어 등
+    const double lim = r.rMax * 1.15 + 8.0;             // 중심선은 외형 밖으로 조금 나옴
+    const QRectF b = gi->sceneTransform().map(ci->geometryPath()).boundingRect();
+    return QRectF(r.center.x() - lim, r.center.y() - lim, 2.0 * lim, 2.0 * lim)
+        .contains(b.adjusted(-1e-6, -1e-6, 1e-6, 1e-6));
+}
+
+// 선·원·호의 대칭선 거리 범위 (남는 쪽 +)
+void sideRange(const HalfView::Cut &cut, const QGraphicsItem *gi, double &lo, double &hi)
+{
+    const CadItem *ci = dynamic_cast<const CadItem *>(gi);
+    const QPainterPath p = gi->sceneTransform().map(ci->geometryPath());
+    lo = 1e300;
+    hi = -1e300;
+    const QList<QPolygonF> polys = p.toSubpathPolygons();
+    for (int i = 0; i < polys.size(); ++i)
+        for (int k = 0; k < polys.at(i).size(); ++k) {
+            const double f = cut.f(polys.at(i).at(k));
+            lo = std::min(lo, f);
+            hi = std::max(hi, f);
+        }
+}
+
+// 측면도에서 대신 숨길 사용자 선들. 중심선 레이어는 대칭선 너머 kCenterOver 까지는 그대로 둠
+QList<QGraphicsItem *> roundCutItems(MyGraphicsScene *scene, const RoundHalf &r, const QString &centerLayer)
+{
+    QList<QGraphicsItem *> out;
+    QSet<QGraphicsItem *> sketch, section;
+    OutlineKeep::hiddenItems(scene, sketch, section);   // 윤곽 남기기의 스케치는 이미 숨긴 것 — 사본도 필요 없음
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        QGraphicsItem *gi = items.at(i);
+        if (!isRoundUserItem(r, gi) || sketch.contains(gi) || section.contains(gi))
+            continue;
+        double lo = 0.0, hi = 0.0;
+        sideRange(r.cut, gi, lo, hi);
+        const bool center = static_cast<CadItem *>(dynamic_cast<CadItem *>(gi))->layerName() == centerLayer;
+        if (lo < -(center ? kCenterOver : 0.0) - 1e-3)
+            out << gi;
+    }
+    return out;
+}
+
 bool faceViewOf(MyGraphicsScene *scene, const QString &plate, const QString &viewId, PlateView::FaceView &fv)
 {
+    if (HalfView::isRound(scene, plate))
+        return roundViewOf(scene, plate, viewId, fv);
     const QList<PlateView::FaceView> fvs = PlateView::views(scene, plate);
     for (int i = 0; i < fvs.size(); ++i)
         // 단면 평면(planCut, "sect:" 태그)도 평면도처럼 반쪽 보기 (2026-12-06)
@@ -233,6 +369,8 @@ QList<HalfView::Option> HalfView::options(MyGraphicsScene *scene, const QString 
     QList<Option> out;
     if (!scene || (fv.planCut && !fv.viewId.startsWith(QLatin1String("sect:"))))
         return out;
+    if (isRound(scene, plate))
+        return roundOptions(fv);                        // 회전체는 언제나 대칭 — 켜고 끌 대칭면이 없음
     PartPlacement::CacheScope cache(scene);
     const PartSymmetry::Planes pl = use ? *use : PartSymmetry::planesOf(scene, plate);
     if (!pl.any())
@@ -346,6 +484,33 @@ void HalfView::applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QS
         return;
     const QPointF kn = cut.keepN;
     const double thN = std::atan2(kn.y(), kn.x());
+    // 회전체 측면도: 사용자가 얹은 선(피치원·구멍 중심선 등)은 사본을 만들어 아래에서 함께 자름 (원래 선은 숨김)
+    if (isRound(scene, plate)) {
+        RoundHalf r;
+        PlateView::FaceView fv;
+        r.cut = cut;
+        if (roundViewOf(scene, plate, viewId, fv, &r.rMax)) {
+            r.center = fv.center;
+            const QList<QGraphicsItem *> src = roundCutItems(scene, r, DrawingSettingsCommand::s_centerLineLayer);   // 숨길 선 고르기와 같은 조건
+            for (int i = 0; i < src.size(); ++i) {
+                CadItem *ci = dynamic_cast<CadItem *>(src.at(i));
+                double lo = 0.0, hi = 0.0;
+                sideRange(cut, src.at(i), lo, hi);
+                if (hi <= kEps)
+                    continue;                           // 통째로 숨는 쪽
+                CadItem *copy = ci->clone();
+                if (!copy)
+                    continue;
+                copy->setPen(ci->pen());
+                copy->setData(HOLE_DATA_GROUP_ID, QVariant());
+                copy->setData(MECH_CONCEALED_HOLE, QVariant());
+                copy->setData(MECH_HALF_SKETCH, QVariant());
+                copy->setData(MECH_HALF_COPY, true);
+                copy->setVisible(true);
+                addViewItem(ctx, scene, copy, ci->layerName(), viewId);
+            }
+        }
+    }
     const QList<QGraphicsItem *> items = scene->items();
     QList<QGraphicsItem *> kept;                        // 외형 범위 재기 (중심선 제외)
     for (int i = 0; i < items.size(); ++i) {
@@ -486,6 +651,8 @@ void HalfView::applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QS
                     continue;
                 if (!gi->data(MECH_EXTRUDE_ID).toString().isEmpty())
                     arc->setData(MECH_EXTRUDE_ID, gi->data(MECH_EXTRUDE_ID));   // 모서리 R 호 표시 유지
+                if (gi->data(MECH_HALF_COPY).toBool())
+                    arc->setData(MECH_HALF_COPY, true);
                 addViewItem(ctx, scene, arc, ci->layerName(), viewId);
                 if (!isCenter)
                     kept << arc;
@@ -576,6 +743,229 @@ QSet<const QGraphicsItem *> HalfView::concealedHoles(MyGraphicsScene *scene, con
     return out;
 }
 
+namespace {
+// 점에서 고리들의 변까지 가장 가까운 거리
+double ringDistance(const QList<QPolygonF> &rings, const QPointF &q)
+{
+    double best = 1e300;
+    for (int r = 0; r < rings.size(); ++r)
+        for (int k = 0; k < rings.at(r).size(); ++k) {
+            const QPointF a = rings.at(r).at(k), d = rings.at(r).at((k + 1) % rings.at(r).size()) - a;
+            const double l2 = dot2(d, d);
+            const double t = l2 > 1e-12 ? std::max(0.0, std::min(1.0, dot2(q - a, d) / l2)) : 0.0;
+            const QPointF e = q - (a + d * t);
+            best = std::min(best, std::hypot(e.x(), e.y()));
+        }
+    return best;
+}
+
+// 회전체 측면도의 숨는 쪽 짝 없는 형상: 거울 자리에 같은 규격이 없는 구멍, 거울 모양이 없는 돌출·파내기(count)
+void unpairedRound(MyGraphicsScene *scene, const QString &part, const QString &viewId, const HalfView::Cut &cut,
+                   QList<HoleItem *> &holes, int &count)
+{
+    PlateView::FaceView fv;
+    double rMax = 0.0;
+    if (!roundViewOf(scene, part, viewId, fv, &rMax))
+        return;
+    QList<HoleItem *> all;
+    QList<QPointF> at;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        HoleItem *hi = dynamic_cast<HoleItem *>(items.at(i));
+        if (!hi || (!hi->isVisible() && !hi->data(MECH_CONCEALED_HOLE).toBool()))
+            continue;
+        const QPointF p = hi->sceneTransform().map(hi->holeData().position.toPointF());
+        if (QLineF(p, fv.center).length() > rMax + 1e-6)
+            continue;
+        all << hi;
+        at << p;
+    }
+    for (int i = 0; i < all.size(); ++i) {
+        if (cut.f(at.at(i)) >= -kEps)
+            continue;
+        const QPointF m = cut.opt.mirror.map(at.at(i));
+        bool found = false;
+        for (int k = 0; k < all.size() && !found; ++k)
+            found = k != i && QLineF(at.at(k), m).length() < 0.05 &&
+                    std::fabs(all.at(k)->holeData().diameter - all.at(i)->holeData().diameter) < 1e-3 &&
+                    std::fabs(all.at(k)->holeData().outerRadius() - all.at(i)->holeData().outerRadius()) < 1e-3;
+        if (!found)
+            holes << all.at(i);
+    }
+    // 돌출·파내기: 숨는 쪽 꼭짓점의 거울 자리가 같은 종류·같은 축 구간의 윤곽 위에 있어야 짝 있음
+    QList<ExtrudeInfo> exts;
+    const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+        ExtrudeInfo e;
+        if (it.value().type == QLatin1String("MechExtrude") &&
+            it.value().props.value(QStringLiteral("Host")).toString() == part && ExtrudeFeature::resolve(scene, it.key(), e))
+            exts << e;
+    }
+    const double sz = fv.kind == ProjectionView::Left ? 1.0 : -1.0;
+    for (int i = 0; i < exts.size(); ++i) {
+        bool lonely = false;
+        for (int r = 0; r < exts.at(i).rings.size() && !lonely; ++r)
+            for (int k = 0; k < exts.at(i).rings.at(r).size() && !lonely; ++k) {
+                const QPointF yz = exts.at(i).rings.at(r).at(k);
+                const QPointF p = fv.center + fv.u * (sz * yz.y()) + fv.n * yz.x();
+                if (cut.f(p) >= -0.05)
+                    continue;
+                const QPointF d = cut.opt.mirror.map(p) - fv.center;
+                const QPointF q(dot2(d, fv.n), sz * dot2(d, fv.u));
+                bool found = false;
+                for (int g = 0; g < exts.size() && !found; ++g)
+                    found = exts.at(g).cut == exts.at(i).cut && exts.at(g).keepInside == exts.at(i).keepInside &&
+                            std::fabs(exts.at(g).x0 - exts.at(i).x0) < 1e-3 &&
+                            std::fabs(exts.at(g).x1 - exts.at(i).x1) < 1e-3 && ringDistance(exts.at(g).rings, q) < 0.1;
+                lonely = !found;
+            }
+        if (lonely)
+            ++count;
+    }
+}
+} // namespace
+
+bool HalfView::isRound(MyGraphicsScene *scene, const QString &part)
+{
+    if (!scene || !scene->symbolRegistry()->hasSymbol(part))
+        return false;
+    const QString type = scene->symbolRegistry()->symbolInfo(part).type;
+    return type == QLatin1String("MechRevolve") || type == QLatin1String("MechShaft");
+}
+
+void HalfView::roundHoles(MyGraphicsScene *scene, QSet<const QGraphicsItem *> &hidden,
+                          QHash<const QGraphicsItem *, Cut> &clip)
+{
+    if (!scene)
+        return;
+    const QList<RoundHalf> hs = roundHalves(scene);
+    if (hs.isEmpty())
+        return;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const HoleItem *hi = dynamic_cast<const HoleItem *>(items.at(i));
+        if (!hi)
+            continue;
+        const QPointF p = hi->sceneTransform().map(hi->holeData().position.toPointF());
+        for (int k = 0; k < hs.size(); ++k) {
+            if (QLineF(p, hs.at(k).center).length() > hs.at(k).rMax + 1e-6)
+                continue;
+            const double f = hs.at(k).cut.f(p), r = hi->holeData().outerRadius();
+            if (f <= -r + kEps)
+                hidden.insert(hi);
+            else if (f < r - kEps)
+                clip.insert(hi, hs.at(k).cut);
+            break;
+        }
+    }
+}
+
+QSet<QGraphicsItem *> HalfView::roundUserItems(MyGraphicsScene *scene)
+{
+    QSet<QGraphicsItem *> out;
+    if (!scene)
+        return out;
+    const QList<RoundHalf> hs = roundHalves(scene);
+    for (int k = 0; k < hs.size(); ++k) {
+        const QList<QGraphicsItem *> cut = roundCutItems(scene, hs.at(k), DrawingSettingsCommand::s_centerLineLayer);
+        for (int i = 0; i < cut.size(); ++i)
+            out.insert(cut.at(i));
+    }
+    return out;
+}
+
+QSet<QGraphicsItem *> HalfView::userItemsOn(MyGraphicsScene *scene, const QString &part)
+{
+    QSet<QGraphicsItem *> out;
+    if (!scene)
+        return out;
+    const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, part);
+    if (svs.isEmpty())
+        return out;
+    QSet<QGraphicsItem *> sketch, section;
+    OutlineKeep::hiddenItems(scene, sketch, section);
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int k = 0; k < svs.size(); ++k) {
+        RoundHalf r;
+        r.center = svs.at(k).center;
+        r.rMax = svs.at(k).rMax;
+        for (int i = 0; i < items.size(); ++i) {
+            QGraphicsItem *gi = items.at(i);
+            // 가운데가 측면도 원 안에 있는 것만 — 옆에 있는 다른 도형은 건드리지 않음
+            if (isRoundUserItem(r, gi) && gi->data(HOLE_DATA_GROUP_ID).toString().isEmpty() && !sketch.contains(gi) &&
+                !section.contains(gi) && QLineF(gi->sceneBoundingRect().center(), r.center).length() <= r.rMax)
+                out.insert(gi);
+        }
+    }
+    return out;
+}
+
+bool HalfView::hasRoundHalf(MyGraphicsScene *scene, const QString &part)
+{
+    if (!scene)
+        return false;
+    const QList<RoundHalf> hs = roundHalves(scene);
+    for (int i = 0; i < hs.size(); ++i)
+        if (part.isEmpty() || hs.at(i).part == part)
+            return true;
+    return false;
+}
+
+void HalfView::refreshMovedHoles(IAppContext *ctx, MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved,
+                                 const QStringList &wholeViewIds, const QPointF &delta)
+{
+    if (!ctx || !scene)
+        return;
+    const QList<RoundHalf> hs = roundHalves(scene);
+    QStringList parts;
+    for (int k = 0; k < hs.size(); ++k) {
+        if (wholeViewIds.contains(hs.at(k).viewId) || parts.contains(hs.at(k).part))
+            continue;                                   // 뷰째 옮겼으면 구멍과 대칭선의 관계는 그대로
+        for (QSet<QGraphicsItem *>::const_iterator it = moved.constBegin(); it != moved.constEnd(); ++it) {
+            const HoleItem *hi = dynamic_cast<const HoleItem *>(*it);
+            if (!hi)
+                continue;
+            const QPointF p = hi->sceneTransform().map(hi->holeData().position.toPointF());
+            if (QLineF(p, hs.at(k).center).length() <= hs.at(k).rMax ||
+                QLineF(p - delta, hs.at(k).center).length() <= hs.at(k).rMax) {
+                parts << hs.at(k).part;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < parts.size(); ++i)
+        ProjectionView::regeneratePart(ctx, scene, parts.at(i));
+}
+
+QSet<QGraphicsItem *> HalfView::hiddenOf(MyGraphicsScene *scene, const QStringList &viewIds)
+{
+    QSet<QGraphicsItem *> go;
+    if (!scene || viewIds.isEmpty())
+        return go;
+    const QList<RoundHalf> hs = roundHalves(scene);
+    if (hs.isEmpty())
+        return go;
+    QSet<const QGraphicsItem *> hidden;
+    QHash<const QGraphicsItem *, Cut> clip;
+    roundHoles(scene, hidden, clip);
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int k = 0; k < hs.size(); ++k) {
+        if (!viewIds.contains(hs.at(k).viewId))
+            continue;
+        const QList<QGraphicsItem *> lines = roundCutItems(scene, hs.at(k), DrawingSettingsCommand::s_centerLineLayer);
+        for (int i = 0; i < lines.size(); ++i)
+            go.insert(lines.at(i));
+        for (int i = 0; i < items.size(); ++i) {
+            const HoleItem *hi = dynamic_cast<const HoleItem *>(items.at(i));
+            if (hi && hidden.contains(hi) &&
+                QLineF(hi->sceneTransform().map(hi->holeData().position.toPointF()), hs.at(k).center).length() <=
+                    hs.at(k).rMax + 1e-6)
+                go.insert(items.at(i));
+        }
+    }
+    return go;
+}
+
 void HalfView::unpairedHidden(MyGraphicsScene *scene, const QString &plate, const QString &viewId, const Cut &cut,
                               QList<HoleItem *> &holes, int &rCount)
 {
@@ -587,6 +977,10 @@ void HalfView::unpairedHidden(MyGraphicsScene *scene, const QString &plate, cons
     PlateView::FaceView fv;
     ExtrudeInfo ei;
     QPointF a0, ref;
+    if (isRound(scene, plate)) {
+        unpairedRound(scene, plate, viewId, cut, holes, rCount);
+        return;
+    }
     if (!faceViewOf(scene, plate, viewId, fv) || !PlateView::frame(scene, plate, ei, a0, ref))
         return;
     // 구멍: 이 뷰에 비친 구멍 축(입구 ~ 끝)이 통째로 숨는 쪽이고, 거울 자리에 같은 지름의 구멍 축이 없으면 짝 없음
@@ -822,6 +1216,21 @@ bool HalfView::viewAtPos(MyGraphicsScene *scene, const QPointF &pos, QString &pl
             return true;
         }
     }
+    // ①-2 회전체·축의 측면도 원 안 (2026-12-27). 반쪽 보기면 남긴 쪽만
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (!isRound(scene, it.key()))
+            continue;
+        const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, it.key());
+        for (int i = 0; i < svs.size(); ++i) {
+            if (svs.at(i).concealed || QLineF(pos, svs.at(i).center).length() > svs.at(i).rMax + tol)
+                continue;
+            Cut cut;
+            if (cutOf(scene, it.key(), svs.at(i).viewId, cut) && cut.f(pos) < -tol)
+                continue;
+            plate = it.key();
+            return roundViewOf(scene, plate, svs.at(i).viewId, fv);
+        }
+    }
     // ② 뷰 사각 경계 위 등: 근처의 판 투상도 선 (숨긴 반쪽의 선은 지워져 있으므로 그대로 믿음)
     const QList<QGraphicsItem *> items =
         scene->items(QRectF(pos.x() - tol, pos.y() - tol, 2.0 * tol, 2.0 * tol), Qt::IntersectsItemShape);
@@ -925,7 +1334,8 @@ bool fillViewMenu(MyGraphicsScene *scene, const QPointF &pos, QMenu &menu, ViewM
     if (!sect && viewRecord(scene, m.plate, m.fv.viewId, rec) && rec.value(QStringLiteral("concealed")).toBool())
         return false;                                   // 숨긴 투상도 자리
     // 대칭이 꺼진 판: 뷰 자리가 정면도와 겹치면 예전처럼 정면(합친 판) 메뉴
-    if (!PartSymmetry::planesOf(scene, m.plate).any() && !PlateView::plateAt(scene, pos, true).isEmpty())
+    const bool round = HalfView::isRound(scene, m.plate);
+    if ((round || !PartSymmetry::planesOf(scene, m.plate).any()) && !PlateView::plateAt(scene, pos, true).isEmpty())
         return false;
     QStringList off;
     const QList<HalfView::Option> opts = HalfView::menuOptions(scene, m.plate, m.fv, off);
@@ -1067,14 +1477,14 @@ bool HalfView::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, const Q
             if (!lonelyHoles.isEmpty())
                 parts << tr("구멍 %1개").arg(lonelyHoles.size());
             if (rCount > 0)
-                parts << tr("모서리 R %1개").arg(rCount);
+                parts << (isRound(scene, plate) ? tr("돌출·파내기 %1개") : tr("모서리 R %1개")).arg(rCount);
             QMessageBox box(QApplication::activeWindow());
             box.setWindowTitle(tr("반쪽 보기"));
             box.setIcon(QMessageBox::Warning);
             box.setText(tr("숨는 쪽에 짝 없는 형상이 있어 반쪽으로 그리면 보이지 않습니다: %1.").arg(parts.join(QStringLiteral(", "))) +
-                        (rCount > 0 ? tr("\n모서리 R 짝은 남는 쪽에서 R 을 다시 넣어 만드세요.") : QString()));
+                        (rCount > 0 && !isRound(scene, plate) ? tr("\n모서리 R 짝은 남는 쪽에서 R 을 다시 넣어 만드세요.") : QString()));
             QPushButton *bPair = nullptr;
-            if (!lonelyHoles.isEmpty())
+            if (!lonelyHoles.isEmpty() && !isRound(scene, plate))   // 짝 만들기는 판의 대칭 편집 기능
                 bPair = box.addButton(tr("구멍 짝 만들고 반쪽"), QMessageBox::AcceptRole);
             QPushButton *bOther = round == 0 ? box.addButton(keepLabel(opposite(keep)), QMessageBox::ActionRole) : nullptr;
             QPushButton *bAnyway = box.addButton(tr("그대로 반쪽"), QMessageBox::ActionRole);

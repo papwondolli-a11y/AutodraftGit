@@ -1045,6 +1045,10 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
     {
         const QString viewId = item->data(MECH_VIEW_ID).toString();
         if (!viewId.isEmpty()) propObj.insert("mechViewId", viewId);
+        // 돌출·모서리 R·윤곽 남기기 기록이 그린 선의 기록 UUID — 다시 연 뒤에도 그 선을 지우면 기록이 지워지게 (2026-12-27)
+        const QString extrudeId = item->data(MECH_EXTRUDE_ID).toString();
+        if (!extrudeId.isEmpty()) propObj.insert("mechExtrudeId", extrudeId);
+        if (item->data(MECH_HALF_COPY).toBool()) propObj.insert("mechHalfCopy", true);
     }
     // [상세도] role/label 태그를 모든 타입에서 보존 → 재로드 후에도 소속 구분 유지
     {
@@ -1846,6 +1850,9 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
         {   // [3D 기계용] 투상도 뷰 UUID
             const QString viewId = propObj["mechViewId"].toString();
             if (!viewId.isEmpty()) newItem->setData(MECH_VIEW_ID, viewId);
+            const QString extrudeId = propObj["mechExtrudeId"].toString();
+            if (!extrudeId.isEmpty()) newItem->setData(MECH_EXTRUDE_ID, extrudeId);
+            if (propObj["mechHalfCopy"].toBool()) newItem->setData(MECH_HALF_COPY, true);
         }
         if (propObj.contains("detailRegionRole")) {
             int r = propObj["detailRegionRole"].toInt();

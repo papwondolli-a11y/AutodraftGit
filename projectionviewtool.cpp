@@ -32,6 +32,8 @@ void ProjectionViewTool::activate(MyGraphicsScene *scene)
     m_part.clear();
     // 숨은선: 기본 켬, 마지막으로 고른 설정을 도면마다 기억 (사용자 요청 2026-11-29: 평면도에 빈 공간 숨은선이 안 나옴)
     m_hidden = ToolDefaults("ProjectionView", scene).getBool(QStringLiteral("Hidden"), true);
+    // 모따기선: 처음엔 안 보임(사용자 결정), 마지막 설정을 도면마다 기억 (2026-12-27)
+    m_noChamfer = ToolDefaults("ProjectionView", scene).getBool(QStringLiteral("NoChamfer"), true);
     m_plate = false;
     m_revFace = false;
     m_previewKey.clear();            // 부품 모양이 바뀌었을 수 있으니 미리보기 캐시 비움
@@ -63,19 +65,26 @@ void ProjectionViewTool::showPrompt()
             tr(" 투상도를 만들 부품을 선택하세요 (회전체 해칭·축·베어링) : "), {});
     else if (m_state == PickKind && (m_plate || m_revFace))
         ctx->commandDock()->showInteractivePrompt(
-            tr(" '%1' 투상 방향 [좌측면(L)/우측면(R)/평면(T)/면 선택(F)/숨은선(H)] <L> (숨은선 %2) : ")
-                .arg(m_name, m_hidden ? tr("켬") : tr("끔")),
+            tr(" '%1' 투상 방향 [좌측면(L)/우측면(R)/평면(T)/면 선택(F)/숨은선(H)/모따기선(C)] <L> (숨은선 %2, 모따기선 %3) : ")
+                .arg(m_name, m_hidden ? tr("켬") : tr("끔"), m_noChamfer ? tr("끔") : tr("켬")),
             {tr("좌측면(L)"), tr("우측면(R)"), tr("평면(T)"), tr("면 선택(F)"),
-             m_hidden ? tr("숨은선 끄기(H)") : tr("숨은선 켜기(H)")});
+             m_hidden ? tr("숨은선 끄기(H)") : tr("숨은선 켜기(H)"),
+             m_noChamfer ? tr("모따기선 켜기(C)") : tr("모따기선 끄기(C)")});
     else if (m_state == PickKind)
         ctx->commandDock()->showInteractivePrompt(
-            tr(" '%1' 투상 방향 [좌측면(L)/우측면(R)/평면(T)/숨은선(H)] <L> (숨은선 %2) : ")
-                .arg(m_name, m_hidden ? tr("켬") : tr("끔")),
-            {tr("좌측면(L)"), tr("우측면(R)"), tr("평면(T)"), m_hidden ? tr("숨은선 끄기(H)") : tr("숨은선 켜기(H)")});
+            tr(" '%1' 투상 방향 [좌측면(L)/우측면(R)/평면(T)/숨은선(H)/모따기선(C)] <L> (숨은선 %2, 모따기선 %3) : ")
+                .arg(m_name, m_hidden ? tr("켬") : tr("끔"), m_noChamfer ? tr("끔") : tr("켬")),
+            {tr("좌측면(L)"), tr("우측면(R)"), tr("평면(T)"), m_hidden ? tr("숨은선 끄기(H)") : tr("숨은선 켜기(H)"),
+             m_noChamfer ? tr("모따기선 켜기(C)") : tr("모따기선 끄기(C)")});
     else if (m_state == PickFace && !m_plate)
         ctx->commandDock()->showInteractivePrompt(tr(" 측면도에서 정면으로 볼 받침대(돌출)의 면(변)을 클릭하세요 : "), {});
     else if (m_state == PickFace)
         ctx->commandDock()->showInteractivePrompt(tr(" 정면으로 볼 판의 면(변)을 클릭하세요 : "), {});
+    else if (m_kind == ProjectionView::Left || m_kind == ProjectionView::Right)   // 모따기선은 측면도에서만 뜻이 있음
+        ctx->commandDock()->showInteractivePrompt(
+            tr(" %1 을(를) 놓을 위치를 지정하세요 (정면과 자동 정렬, 숨은선 %2, 모따기선 %3) [숨은선(H)/모따기선(C)] : ")
+                .arg(ProjectionView::kindName(m_kind), m_hidden ? tr("켬") : tr("끔"), m_noChamfer ? tr("끔") : tr("켬")),
+            {m_hidden ? tr("숨은선 끄기(H)") : tr("숨은선 켜기(H)"), m_noChamfer ? tr("모따기선 켜기(C)") : tr("모따기선 끄기(C)")});
     else
         ctx->commandDock()->showInteractivePrompt(
             tr(" %1 을(를) 놓을 위치를 지정하세요 (정면과 자동 정렬, 숨은선 %2) [숨은선(H)] : ")
@@ -105,6 +114,12 @@ bool ProjectionViewTool::processCommand(const QString &command)
     if ((m_state == PickKind || m_state == Place) && (c == QLatin1String("H") || c.contains(QLatin1String("(H)")))) {
         m_hidden = !m_hidden;
         ToolDefaults("ProjectionView", m_scene).put("Hidden", m_hidden);
+        showPrompt();
+        return true;
+    }
+    if ((m_state == PickKind || m_state == Place) && (c == QLatin1String("C") || c.contains(QLatin1String("(C)")))) {
+        m_noChamfer = !m_noChamfer;                     // 모따기선 끄기 ↔ 켜기
+        ToolDefaults("ProjectionView", m_scene).put("NoChamfer", m_noChamfer);
         showPrompt();
         return true;
     }
@@ -163,15 +178,16 @@ void ProjectionViewTool::mouseMove(QPointF pos)
 
 QPainterPath ProjectionViewTool::previewAt(double param)
 {
-    // 부품·투상 종류·숨은선 설정이 같으면 처음 계산한 모양을 위치만 옮겨 쓴다
+    // 부품·투상 종류·숨은선·모따기선 설정이 같으면 처음 계산한 모양을 위치만 옮겨 쓴다
     const QString key = m_part + QLatin1Char('|') + QString::number(m_kind) + QLatin1Char('|') +
-                        (m_hidden ? QLatin1Char('1') : QLatin1Char('0'));
+                        (m_hidden ? QLatin1Char('1') : QLatin1Char('0')) +
+                        (m_noChamfer ? QLatin1Char('1') : QLatin1Char('0'));
     if (key != m_previewKey || m_previewPath.isEmpty()) {
-        m_previewPath = ProjectionView::buildPart(m_scene, m_part, m_kind, param, m_hidden).path();
+        m_previewPath = ProjectionView::buildPart(m_scene, m_part, m_kind, param, m_hidden, m_noChamfer).path();
         // 판(하우징)이면 지나가는·합친 회전체 배치의 선·원도 미리보기에 (실제 그리기 drawView 와 같은 선, 2026-12-04)
         if (m_plate)
             PartPlacement::drawInHousingView(getContext(), m_scene, m_part, QString(), m_kind, param, QString(),
-                                             &m_previewPath);
+                                             &m_previewPath, m_noChamfer);
         m_previewParam = param;
         m_previewKey = key;
         return m_previewPath;
@@ -275,9 +291,9 @@ void ProjectionViewTool::mousePress(QPointF pos, Qt::MouseButton button)
     if (undo)
         undo->beginMacro(tr("투상도"));
     QString err;
-    const bool ok = ProjectionView::drawView(ctx, m_scene, m_part, viewId, m_kind, param, m_hidden, &err);
+    const bool ok = ProjectionView::drawView(ctx, m_scene, m_part, viewId, m_kind, param, m_hidden, &err, m_noChamfer);
     if (ok)
-        ProjectionView::addViewRecord(ctx, m_scene, m_part, viewId, m_kind, param, m_hidden);
+        ProjectionView::addViewRecord(ctx, m_scene, m_part, viewId, m_kind, param, m_hidden, m_noChamfer);
     if (undo)
         undo->endMacro();
     m_scene->clearOverlay();

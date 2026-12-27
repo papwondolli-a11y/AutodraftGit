@@ -5266,6 +5266,21 @@ Add CONFIG += use_libdxfrw to AutoDraft.pro and rebuild.</translation>
         <translation>Display range</translation>
     </message>
     <message>
+        <location line="+0" />
+        <source>구멍 형태</source>
+        <translation>Hole view</translation>
+    </message>
+    <message>
+        <location line="+0" />
+        <source>평면</source>
+        <translation>Plan</translation>
+    </message>
+    <message>
+        <location line="+0" />
+        <source>단면</source>
+        <translation>Section</translation>
+    </message>
+    <message>
         <location line="+8" />
         <source>탭(나사) 가공</source>
         <translation>Tap (thread) machining</translation>

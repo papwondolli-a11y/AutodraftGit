@@ -355,10 +355,22 @@ void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
             return;
         }
     }
+    // 자동으로 그린 거울 쪽(한쪽만 그린 단면의 반대쪽) 모서리 → 원본 쪽 같은 모서리를 다듬음 (2026-12-27).
+    //   거울 쪽 선은 다시 그릴 때 원본에서 새로 만들어져 직접 다듬으면 사라지고 호만 남았음
+    {
+        QPointF o1, o2;
+        CadItem *m1 = RevolveProfile::originalOfMirror(m_scene, item1, p1, o1);
+        CadItem *m2 = m1 ? RevolveProfile::originalOfMirror(m_scene, item2, p2, o2) : nullptr;
+        if (m1 && m2 && m1 != m2) {
+            tryFillet(m1, m2, o1, o2, trimLines);
+            return;
+        }
+    }
     // 회전체 단면 모서리 R: 선을 다듬은 뒤 그 부품의 해칭·투상도도 새 외형을 따르게 (실행 취소 한 단계)
     //   대칭 편집(오른쪽 클릭 > 대칭 편집)이 켜져 있으면 거울 자리 모서리에도 같은 R
-    QRectF area = item1->sceneBoundingRect().united(item2->sceneBoundingRect());
-    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsNear(m_scene, area);
+    //   두 선이 실제로 단면 외형선인 회전체만 (사이에 낀 상관없는 회전체는 건드리지 않음, 2026-12-27)
+    const QMap<QString, QPointF> parts = touchedRevolves(m_scene, item1, item2, p1, p2);
+    const QList<QTransform> mirrors = RevolveSymmetry::mirrorsOf(m_scene, parts.keys());
     QUndoStack *stack = m_appContext ? m_appContext->undoStack() : nullptr;
     if (stack) stack->beginMacro(tr("Fillet"));
     executeFillet(item1, item2, p1, p2, trimLines);
@@ -375,44 +387,56 @@ void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
         CadItem *m2 = dynamic_cast<CadItem *>(itemAtPos(q2));
         if (!m1 || !m2 || m1 == m2)
             continue;
-        area = area.united(m1->sceneBoundingRect()).united(m2->sceneBoundingRect());
+        // 거울 자리가 자동으로 그린 투상도 선이면 건너뜀 — 원본을 다듬으면 다시 그릴 때 저절로 따라옴
+        if (!m1->data(MECH_VIEW_ID).toString().isEmpty() || !m2->data(MECH_VIEW_ID).toString().isEmpty())
+            continue;
         executeFillet(m1, m2, q1, q2, trimLines);
         done << q1 << q2;
     }
-    refreshRevolveHatches(getContext(), m_scene, area);
+    refreshRevolveHatches(getContext(), m_scene, parts);
     if (stack) stack->endMacro();
 }
 
-// 해칭 방식 회전체(MechRevolve, 평행축기어 포함) 해칭이 area 에 걸치면
-//   해칭을 선 영역대로 다시 만들고(ProjectionView::updatePartHatch) 투상도를 다시 그린다 → 3D·측면도도 R 을 따름
-void FilletTool::refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QRectF &area)
+QMap<QString, QPointF> FilletTool::touchedRevolves(MyGraphicsScene *scene, CadItem *item1, CadItem *item2,
+                                                   const QPointF &p1, const QPointF &p2)
 {
-    if (!ctx || !scene || area.isEmpty())
+    const QStringList u1 = RevolveProfile::partsOutlinedBy(scene, item1);
+    const QStringList u2 = RevolveProfile::partsOutlinedBy(scene, item2);
+    QMap<QString, QPointF> out;
+    for (int i = 0; i < u1.size(); ++i)
+        out.insert(u1.at(i), u2.contains(u1.at(i)) ? (p1 + p2) * 0.5 : p1);
+    for (int i = 0; i < u2.size(); ++i)
+        if (!out.contains(u2.at(i)))
+            out.insert(u2.at(i), p2);
+    return out;
+}
+
+// 외형선을 다듬은 해칭 방식 회전체(MechRevolve, 평행축기어 포함):
+//   해칭을 선 영역대로 다시 만들고(ProjectionView::updatePartHatch) 투상도를 다시 그린다 → 3D·측면도도 R 을 따름
+void FilletTool::refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene, const QMap<QString, QPointF> &parts)
+{
+    if (!ctx || !scene)
         return;
     SceneSymbolRegistry *reg = scene->symbolRegistry();
-    QStringList uuids;
-    const QList<QGraphicsItem *> items = scene->items(area, Qt::IntersectsItemBoundingRect);
-    for (int i = 0; i < items.size(); ++i) {
-        if (!dynamic_cast<HatchItem *>(items.at(i)))
-            continue;
-        const QString uuid = items.at(i)->data(MECH_DATA_PART_ID).toString();
-        if (uuid.isEmpty() || uuids.contains(uuid) || !reg->hasSymbol(uuid))
-            continue;
-        const SymbolInfo info = reg->symbolInfo(uuid);
-        if (info.type == QLatin1String("MechRevolve") &&
-            info.props.value(QStringLiteral("Source")).toString() != QLatin1String("area"))
-            uuids << uuid;
-    }
+    const QStringList uuids = parts.keys();
     for (int i = 0; i < uuids.size(); ++i) {
+        if (!reg->hasSymbol(uuids.at(i)))
+            continue;
         // 회전체는 단면 위·아래 반쪽 중 하나만 돌린다 (지정 없으면 넓은 쪽) → 모서리를 깎으면(C, 볼록 R)
         //   다듬은 반쪽이 좁아져 손대지 않은 반쪽이 쓰임. 다듬은 반쪽을 쓰도록 "Side" 를 그쪽으로 (실행 취소 묶음 안)
         const SymbolInfo info = reg->symbolInfo(uuids.at(i));
         const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
         const QPointF a0(info.props.value(QStringLiteral("ox")).toDouble(), info.props.value(QStringLiteral("oy")).toDouble());
-        const QPointF d = area.center() - a0;
+        const QPointF d = parts.value(uuids.at(i)) - a0;
         const double sAx = -std::sin(ang) * d.x() + std::cos(ang) * d.y();   // 축 왼쪽(+) = 위쪽 반
         //   상하 대칭이 켜져 있으면 두 반쪽을 같이 다듬으므로 그대로 둠
-        if (std::fabs(sAx) > 1e-6 && !RevolveSymmetry::isOn(scene, uuids.at(i), RevolveSymmetry::AxisY)) {
+        //   고른 쪽에 단면이 정말 있을 때만 (한쪽만 그린 단면을 빈 쪽으로 바꾸면 회전체가 사라짐)
+        QList<QPainterPath> paths;
+        QPointF ref;
+        bool hasUp = false, hasLo = false, same = true;
+        if (RevolveProfile::partPaths(scene, uuids.at(i), paths, ref))
+            RevolveProfile::sideInfo(paths, a0, a0 + QPointF(std::cos(ang), std::sin(ang)) * 100.0, hasUp, hasLo, same);
+        if (std::fabs(sAx) > 1e-6 && (sAx > 0.0 ? hasUp : hasLo) && !RevolveSymmetry::isOn(scene, uuids.at(i), RevolveSymmetry::AxisY)) {
             const int side = sAx > 0.0 ? RevolveProfile::SideUpper : RevolveProfile::SideLower;
             if (info.props.value(QStringLiteral("Side")).toInt() != side) {
                 SymbolInfo ni = info;

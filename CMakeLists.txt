@@ -278,6 +278,7 @@ set(SOURCES
     sectionmirrorlinks.cpp
     borechamfer.cpp
     extrudetarget.cpp
+    outlinekeep.cpp
     extrudealigndialog.cpp
     sectionviewtool.cpp
     depthmovetool.cpp
@@ -661,6 +662,7 @@ set(HEADERS
     sectionmirrorlinks.h
     borechamfer.h
     extrudetarget.h
+    outlinekeep.h
     extrudealigndialog.h
     sectionviewtool.h
     depthmovetool.h

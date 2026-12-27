@@ -42,6 +42,7 @@ AppContext::AppContext(QMdiArea *mdiArea, CustomStatusBar *statusBar,
   m_selectionManager = std::make_unique<SelectionManager>(nullptr);
   m_entityFactory = std::make_unique<EntityFactory>(nullptr);
   m_inputParser = std::make_unique<InputParser>();
+  m_inputParser->setSnapManager(m_snapManager.get());   // 각도 입력은 직교보다 우선
 
   // 2. 기본 선택 툴 생성 (역시 부모 없이 unique_ptr가 소유)
   m_selectTool = std::make_unique<SelectTool>(nullptr);

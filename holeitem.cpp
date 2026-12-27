@@ -7,6 +7,9 @@
 #include <QPainterPathStroker>
 #include <QPen>
 #include <QStyleOptionGraphicsItem>
+#include <QtMath>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 // ISO 6410 관례: 나사산(호칭지름) 표시원은 완전한 원이 아니라 3/4(270도) 오픈호로 그림.
@@ -18,20 +21,6 @@ namespace {
 constexpr double kThreadArcStartDeg = 165.0; // (7시 목표각 240도의 수직미러 120도) + 45도
 constexpr double kThreadArcSpanDeg = 270.0;
 
-// 판재 모서리/대칭선에 걸친 구멍을 절반만 표시할 때 쓰는 반원 시작각.
-// Qt 각도 관례(3시=0도, 반시계=+)로 -90~90(오른쪽), 90~270(왼쪽) 180도 구간.
-// 좌/우 판별이라 Y축 반전(위 나사산 주석 참고)의 영향을 받지 않는다.
-void addCircleOrHalf(QPainterPath &path, const QPointF &c, double r, HoleRenderMode mode) {
-    if (r <= 0.0) return;
-    if (mode == HoleRenderMode::Full) {
-        path.addEllipse(c, r, r);
-        return;
-    }
-    QRectF rect(c.x() - r, c.y() - r, r * 2, r * 2);
-    double startAngle = (mode == HoleRenderMode::Right) ? -90.0 : 90.0;
-    path.arcMoveTo(rect, startAngle);
-    path.arcTo(rect, startAngle, 180.0);
-}
 }
 
 HoleItem::HoleItem(const MyHole &data, QGraphicsItem *parent)
@@ -69,6 +58,48 @@ QPen HoleItem::resolvePen(const QPen &basePen, const QString &layerOverride) con
     return p;
 }
 
+// 판재 모서리/대칭선에 걸친 구멍을 절반만 표시할 때 그릴 호.
+// Qt 각도 관례(3시=0도, 반시계=+)로 -90~90(오른쪽), 90~270(왼쪽) 180도 구간 — 좌/우 판별이라 Y축 반전의 영향이 없다.
+// 반쪽 보기(m_halfClip)는 위/아래도 있으므로 도면 각도(Y 위쪽 +)를 Qt 각도(부호 반대)로 바꾼다.
+int HoleItem::visibleArc(double r, double &startDeg, double &spanDeg) const {
+    if (r <= 0.0) return 0;
+    if (m_halfClip && m_halfF < r - 1e-6) {
+        if (m_halfF <= -r + 1e-6) return 0;
+        const double al = std::acos(std::max(-1.0, std::min(1.0, -m_halfF / r)));
+        const double th = std::atan2(m_halfN.y(), m_halfN.x());
+        startDeg = qRadiansToDegrees(-(th + al));
+        spanDeg = qRadiansToDegrees(2.0 * al);
+        return 1;
+    }
+    if (m_data.renderMode == HoleRenderMode::Full) return 2;
+    startDeg = (m_data.renderMode == HoleRenderMode::Right) ? -90.0 : 90.0;
+    spanDeg = 180.0;
+    return 1;
+}
+
+void HoleItem::addCircleOrHalf(QPainterPath &path, const QPointF &c, double r) const {
+    double start = 0.0, span = 0.0;
+    const int how = visibleArc(r, start, span);
+    const QRectF rect(c.x() - r, c.y() - r, r * 2, r * 2);
+    if (how == 2) {
+        path.addEllipse(c, r, r);
+    } else if (how == 1) {
+        path.arcMoveTo(rect, start);
+        path.arcTo(rect, start, span);
+    }
+}
+
+void HoleItem::setHalfClip(bool on, double f, const QPointF &n) {
+    if (on == m_halfClip && (!on || (std::fabs(f - m_halfF) < 1e-9 && n == m_halfN)))
+        return;
+    prepareGeometryChange();
+    m_halfClip = on;
+    m_halfF = f;
+    m_halfN = n;
+    m_isShapeValid = false;
+    update();
+}
+
 double HoleItem::maxRadius() const {
     return m_data.outerRadius();
 }
@@ -77,32 +108,33 @@ QPainterPath HoleItem::buildPath(const MyVector &center) const {
     QPainterPath path;
     QPointF c = center.toPointF();
     double r = m_data.diameter / 2.0;
+    double aStart = 0.0, aSpan = 0.0;
 
     // 1. 기본 구멍 원 (탭드릴 지름) — renderMode가 Right/Left면 그 반원만
-    addCircleOrHalf(path, c, r, m_data.renderMode);
+    addCircleOrHalf(path, c, r);
 
     // 2. 탭(나사) 호칭지름(major diameter) 원 — 기본구멍 원 바깥쪽.
     // Full일 때만 ISO 6410 3/4 오픈호를 쓰고, 반원 모드에서는 다른 원들과 같은
     // 단순 반원으로 통일한다(3/4 오픈호와 반원 클리핑을 동시에 표현하면 과도하게 복잡함).
     if (m_data.isThreaded) {
         double majorR = m_data.threadMajorRadius();
-        if (m_data.renderMode == HoleRenderMode::Full) {
+        if (visibleArc(majorR, aStart, aSpan) == 2) {
             QRectF rect(c.x() - majorR, c.y() - majorR, majorR * 2, majorR * 2);
             path.arcMoveTo(rect, kThreadArcStartDeg);
             path.arcTo(rect, kThreadArcStartDeg, kThreadArcSpanDeg);
         } else {
-            addCircleOrHalf(path, c, majorR, m_data.renderMode);
+            addCircleOrHalf(path, c, majorR);
         }
     }
 
     // 3. 카운터보어
     if (m_data.hasCounterbore && m_data.cbDiameter > 0) {
-        addCircleOrHalf(path, c, m_data.cbDiameter / 2.0, m_data.renderMode);
+        addCircleOrHalf(path, c, m_data.cbDiameter / 2.0);
     }
 
     // 4. 카운터싱크
     if (m_data.hasCountersink && m_data.csDiameter > 0) {
-        addCircleOrHalf(path, c, m_data.csDiameter / 2.0, m_data.renderMode);
+        addCircleOrHalf(path, c, m_data.csDiameter / 2.0);
     }
 
     return path;
@@ -168,7 +200,8 @@ void HoleItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     if (m_data.isThreaded) {
         painter->setPen(resolvePen(currentPen, m_data.threadLayer));
         double majorR = m_data.threadMajorRadius();
-        if (m_data.renderMode == HoleRenderMode::Full) {
+        double aStart = 0.0, aSpan = 0.0;
+        if (visibleArc(majorR, aStart, aSpan) == 2) {
             QRectF rect(c.x() - majorR, c.y() - majorR, majorR * 2, majorR * 2);
             painter->drawArc(rect, qRound(kThreadArcStartDeg * 16), qRound(kThreadArcSpanDeg * 16));
         } else {
@@ -192,14 +225,13 @@ void HoleItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
 }
 
 void HoleItem::drawCircleOrHalf(QPainter *painter, const QPointF &c, double r) const {
-    if (r <= 0.0) return;
-    if (m_data.renderMode == HoleRenderMode::Full) {
+    double start = 0.0, span = 0.0;
+    const int how = visibleArc(r, start, span);
+    const QRectF rect(c.x() - r, c.y() - r, r * 2, r * 2);
+    if (how == 2)
         painter->drawEllipse(c, r, r);
-        return;
-    }
-    QRectF rect(c.x() - r, c.y() - r, r * 2, r * 2);
-    double startAngle = (m_data.renderMode == HoleRenderMode::Right) ? -90.0 : 90.0;
-    painter->drawArc(rect, qRound(startAngle * 16), qRound(180.0 * 16));
+    else if (how == 1)
+        painter->drawArc(rect, qRound(start * 16), qRound(span * 16));
 }
 
 QPainterPath HoleItem::geometryPath() const {

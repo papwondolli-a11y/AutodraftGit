@@ -4,6 +4,8 @@
 #include <QString>
 #include <QPointF>
 
+class SnapManager;
+
 class InputParser
 {
 public:
@@ -28,7 +30,11 @@ public:
     void setUnitScale(double s) { m_unitScale = (s > 0.0) ? s : 1.0; }
     double unitScale() const { return m_unitScale; }
 
+    // 각도·좌표로 입력한 점을 알려 줄 스냅 관리자 (직교·스냅이 그 점을 바꾸지 않게)
+    void setSnapManager(SnapManager *snap) { m_snap = snap; }
+
 private:
+    SnapManager *m_snap = nullptr;
     double m_unitScale = 1.0;
 };
 

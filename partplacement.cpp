@@ -4067,7 +4067,7 @@ void emitViewCircle(IAppContext *ctx, MyGraphicsScene *scene, QPainterPath *prev
 
 void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, const QString &plateUuid,
                                       const QString &viewId, int kind, double param, const QString &partLayer,
-                                      QPainterPath *preview)
+                                      QPainterPath *preview, bool noChamfer)
 {
     if (!scene)
         return;
@@ -4254,6 +4254,16 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
             const double xl = (towardPlus != pp.flip) ? pp.sp.L : 0.0;   // 부품 좌표의 보는 쪽 끝
             const double band = 10.0 * tol;                                   // 끝면 바로 안쪽 구간의 반지름
             const double rEnd = maxRadiusIn(pp.sp.loops, std::max(0.0, xl - band), std::min(pp.sp.L, xl + band));
+            // 모따기선 끄기 (2026-12-27): 보는 쪽 끝이 모따기면 끝면 원 대신 모따기 너머 원통 원 (가장 큰 원과 같으면 하나만)
+            double rEndDraw = rEnd;
+            for (int l = 0; noChamfer && l < pp.sp.loops.size(); ++l) {
+                const QPolygonF &g = pp.sp.loops.at(l).pts;
+                double rk = 0.0;
+                for (int v = 0; v < g.size(); ++v)
+                    if (std::fabs(g.at(v).x() - xl) <= tol && std::fabs(g.at(v).y() - rEnd) <= 2.0 * band &&
+                        ProjectionView::isChamferFaceVertex(g, v, rMax, &rk) && rk > g.at(v).y())
+                        rEndDraw = rk;
+            }
             // 합친 회전체는 모따기·R 원을 빼고 그림 (2026-12-04, 사용자 요청)
             const bool merged = mine && op == ExtrudeFeature::BoolUnion;
             QList<double> dropR, keepR;
@@ -4261,8 +4271,8 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
                 chamferCircleRadii(pp.sp.loops, dropR, keepR);
             // 끝면 반지름 원: 합친 회전체는 쓰지 않음 — 아래 측면도 원(모따기·R 거름)에 끝면 원이 이미 있고,
             //   rEnd 는 끝면 근처 구간의 최대 반지름이라 R 호 위의 아무 점(꼭짓점 아님, 예 r = 30.35)이 되어 거를 수 없었음
-            if (!merged && rEnd > tol && rEnd < rMax - tol)
-                radii << rEnd;
+            if (!merged && rEndDraw > tol && rEndDraw < rMax - tol)
+                radii << rEndDraw;
             if (merged) {
                 // 이 판에 합친 회전체 (사용자 보고 2026-12-04): 하우징 속에 묻힌 축이 아니라 부품의 일부이므로
                 //   원본 회전체 측면도와 같은 원(속 구멍·모따기·턱 원까지)을 모두 그린다. 바깥 원 2개만 나오던 문제.

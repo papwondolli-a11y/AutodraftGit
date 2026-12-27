@@ -46,6 +46,9 @@ public:
     int arrayCountY() const { return m_spnArrayCountY->value(); }
     double arraySpacingY() const { return m_spnArraySpacingY->value(); }
 
+    // 구멍 형태: true = 단면(구멍 단면 도구로 이어서 그림), false = 평면(기존 구멍 배치, 기본값)
+    bool isSectionForm() const { return m_radioFormSection->isChecked(); }
+
 private slots:
     void onThreadToggled(bool checked);
     void onCounterboreToggled(bool checked);
@@ -57,6 +60,8 @@ private slots:
     // [신규] 전체/오른쪽/왼쪽 표시 범위 체크박스 3개를 라디오처럼 상호배타적으로 동작시킴
     // (항상 하나는 켜져 있어야 함 — 셋 다 꺼진 상태를 막는다)
     void onRenderModeToggled(bool checked);
+    // 구멍 형태(평면/단면) 전환 — 단면에서는 쓰지 않는 평면 전용 입력칸을 잠근다
+    void onFormSectionToggled(bool sectionChecked);
 
 private:
     void setupUI();
@@ -77,6 +82,8 @@ private:
     QCheckBox      *m_chkRenderFull;
     QCheckBox      *m_chkRenderRight;
     QCheckBox      *m_chkRenderLeft;
+    QRadioButton   *m_radioFormPlan;    // 구멍 형태: 평면 (기본)
+    QRadioButton   *m_radioFormSection; // 구멍 형태: 단면
     QDoubleSpinBox *m_spnOffsetX;
     QDoubleSpinBox *m_spnOffsetY;
     QSpinBox       *m_spnArrayCountX;

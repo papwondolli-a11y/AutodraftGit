@@ -4,7 +4,9 @@
 #include "partsymmetry.h"
 #include "plateview.h"
 
+#include <QHash>
 #include <QList>
+#include <QStringList>
 #include <QPointF>
 #include <QSet>
 #include <QString>
@@ -24,6 +26,9 @@ class QGraphicsItem;
 //     대칭선 = 중심선 + 양 끝 대칭 기호(짧은 평행선 두 줄, 치수선 레이어)
 //   · 숨는 쪽 구멍R·구멍P(이 뷰에 놓은 것)와 그 중심선은 화면에서만 숨김 (MECH_CONCEALED_HOLE) — 3D·Blender·단면 그대로
 //   · 켜기 전에 숨는 쪽에 짝 없는 구멍·R 이 있으면 알림 (짝 만들기 / 반대쪽 남기기 / 그대로 / 취소)
+//   · 회전체·축의 좌·우측면도도 됨 (2026-12-27, 사용자 요청): 회전체라 대칭면을 켤 필요 없이 앞뒤("z")·상하("y") 둘 다 고를 수 있음.
+//     대칭선에 걸친 구멍은 구멍 설정의 "표시 범위"처럼 남는 쪽 반만 그리고(HoleItem::setHalfClip), 걸친 사용자 선(피치원·구멍
+//     중심선 등)은 원래 선을 숨기고 잘린 사본(MECH_HALF_COPY)을 그림
 //   · 두 면이 다 켜져도 1/4 보기는 하지 않음 (반쪽 하나만)
 // ─────────────────────────────────────────────────────────────────────────────
 class HalfView {
@@ -83,6 +88,24 @@ public:
     // 점이 든 판 뷰 (뷰 사각 안, 아니면 근처 투상도 선). 단면 평면·정면은 제외
     static bool viewAtPos(MyGraphicsScene *scene, const QPointF &pos, QString &plate, PlateView::FaceView &fv);
     static QString axisLabel(const QString &axis);
+
+    // ── 회전체 측면도 (2026-12-27) ──
+    // 판이 아니라 측면도를 가진 회전 부품(단면 회전체·축)인가
+    static bool isRound(MyGraphicsScene *scene, const QString &part);
+    // 반쪽 보기 회전체 측면도의 구멍: hidden = 숨는 쪽에 통째로 든 것, clip = 대칭선에 걸친 것과 그 자름
+    static void roundHoles(MyGraphicsScene *scene, QSet<const QGraphicsItem *> &hidden,
+                           QHash<const QGraphicsItem *, Cut> &clip);
+    // 반쪽 보기 회전체 측면도에서 숨길 사용자 선 (숨는 쪽에 있거나 대칭선에 걸친 선·원·호)
+    static QSet<QGraphicsItem *> roundUserItems(MyGraphicsScene *scene);
+    // 이 측면도들을 통째로 옮길 때 함께 옮길, 화면에 안 보여 고르지 못한 구멍·선 (아무것도 옮기기 전에 부를 것)
+    static QSet<QGraphicsItem *> hiddenOf(MyGraphicsScene *scene, const QStringList &viewIds);
+    // 회전체 측면도 위에 얹은 사용자 선·원·호 (구멍과 함께 옮겨지는 구멍 중심선, 윤곽 남기기로 숨긴 스케치는 제외)
+    static QSet<QGraphicsItem *> userItemsOn(MyGraphicsScene *scene, const QString &part);
+    // 반쪽 보기 중인 측면도가 있는 회전체인가 (part 가 비면 도면에 하나라도 있는가)
+    static bool hasRoundHalf(MyGraphicsScene *scene, const QString &part = QString());
+    // 반쪽 보기 측면도 안에서(또는 안팎으로) 구멍만 옮겼으면 그 부품을 다시 그려 반쪽 표시를 맞춤. delta = 옮긴 양
+    static void refreshMovedHoles(IAppContext *ctx, MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved,
+                                  const QStringList &wholeViewIds, const QPointF &delta);
     static QString keepLabel(const QString &keep);
 };
 

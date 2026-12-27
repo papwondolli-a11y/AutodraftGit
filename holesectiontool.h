@@ -30,7 +30,17 @@ public:
     // 성공하면 WaitPlacePoint 상태가 되어 이어서 기준점/방향점을 mousePress 로 받는다.
     bool selectHoleHeadless(HoleItem *hole, double value, const QString &hiddenLayer);
 
+    // 구멍 설정창에서 "구멍 형태 = 단면"으로 넘어온 경우: 도면의 구멍을 고르는 단계 없이
+    // 이 규격으로 바로 단면을 그린다. 도구를 시작(startTool)하기 전에 호출한다.
+    void setPresetHole(const MyHole &hole);
+
+private slots:
+    // 규격이 미리 정해진 경우의 시작: 구멍 정보 창을 띄우고 기준점 지정 단계로 간다
+    void startPresetHole();
+
 private:
+    // 구멍 정보 창(재료 두께/탭 깊이·2점 지정·숨은선)을 띄워 m_selectedHole 에 반영. 취소면 false
+    bool askSectionInfo();
     void cancelTool();
     void showSelectPrompt();
     void showPlacePrompt();
@@ -50,6 +60,7 @@ private:
     MyHole m_selectedHole;
     QString m_selectedHoleGroupId; // 선택된 구멍의 HOLE_DATA_GROUP_ID (단면 태깅용, 없으면 새로 발급)
     double m_materialThickness;
+    bool m_hasPresetHole = false; // true면 설정창에서 받은 규격(m_selectedHole)으로 바로 그린다
     bool m_twoPointMode; // true면 수동 입력값 대신 기준점-방향점 거리를 사용
     // 구멍 정보 다이얼로그의 "숨은선" 체크박스 — 켜져 있으면 생성되는 단면 선 전부(기본/탭/
     // 카운터보어/카운터싱크/중심선 구분 없이)를 m_hiddenLineLayer 레이어로 그린다.

@@ -28,6 +28,7 @@
 #include <QLabel>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QTimer>
 #include <QUndoStack>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -57,7 +58,37 @@ void HoleSectionTool::activate(MyGraphicsScene *scene) {
         ctx->commandDock()->setToolActive(true);
         ctx->commandDock()->logMessage(tr("HOLESECTION (구멍 단면)"), CommandDock::Command);
     }
+
+    // 구멍 설정창에서 규격을 받아 온 경우: 구멍 선택을 건너뛴다.
+    // 창을 여기서 바로 띄우면 toolFinished 시그널이 아직 연결되지 않은 시점이라 취소가 유실되므로
+    // (HoleTool::activate 와 같은 이유) 이벤트 루프가 한 바퀴 돈 뒤에 띄운다.
+    if (m_hasPresetHole) {
+        QTimer::singleShot(0, this, &HoleSectionTool::startPresetHole);
+        return;
+    }
     showSelectPrompt();
+}
+
+void HoleSectionTool::setPresetHole(const MyHole &hole) {
+    m_selectedHole = hole;
+    m_hasPresetHole = true;
+}
+
+void HoleSectionTool::startPresetHole() {
+    // 대기하는 사이 다른 도구로 바뀌었거나 이미 진행 중이면 무시
+    if (!m_scene || !m_hasPresetHole || m_state != WaitSelectHole) return;
+
+    m_materialThickness = 0.0;
+    m_twoPointMode = false;
+    // 짝이 되는 평면 구멍(HoleItem)은 없지만, 단면 선임을 알 수 있도록 고유 ID 로 태깅한다
+    m_selectedHoleGroupId = QUuid::createUuid().toString();
+
+    if (!askSectionInfo()) {
+        cancelTool();
+        return;
+    }
+    m_state = WaitPlacePoint;
+    showPlacePrompt();
 }
 
 bool HoleSectionTool::selectHoleHeadless(HoleItem *hole, double value, const QString &hiddenLayer) {
@@ -223,6 +254,95 @@ QPen HoleSectionTool::sectionPenForLayer(const QString &layerName) const {
     return pen;
 }
 
+// 구멍 정보 창: 관통 구멍의 재료 두께(막힌 구멍이면 탭 깊이), 2점 지정, 숨은선 레이어를 받는다.
+// 도면에서 구멍을 골랐을 때와 구멍 설정창에서 단면으로 넘어왔을 때가 함께 쓴다.
+bool HoleSectionTool::askSectionInfo() {
+    QDialog infoDlg(nullptr);
+    infoDlg.setWindowTitle(QObject::tr("구멍 정보"));
+    QVBoxLayout *layout = new QVBoxLayout(&infoDlg);
+
+    QLabel *infoLabel = new QLabel(HoleCalloutFormatter::formatSingle(m_selectedHole), &infoDlg);
+    layout->addWidget(infoLabel);
+
+    QDoubleSpinBox *valueSpin = new QDoubleSpinBox(&infoDlg);
+    valueSpin->setRange(0.0, 10000.0);
+    valueSpin->setDecimals(2);
+    if (m_selectedHole.throughHole) {
+        layout->addWidget(new QLabel(QObject::tr("관통 구멍 표시용 재료 두께 :"), &infoDlg));
+        valueSpin->setValue(m_selectedHole.diameter);
+    } else {
+        layout->addWidget(new QLabel(QObject::tr("탭 깊이 :"), &infoDlg));
+        valueSpin->setValue(m_selectedHole.threadDepth);
+    }
+
+    QCheckBox *twoPointCheck = new QCheckBox(QObject::tr("2점 지정"), &infoDlg);
+    twoPointCheck->setChecked(false);
+    QObject::connect(twoPointCheck, &QCheckBox::toggled, valueSpin, &QDoubleSpinBox::setDisabled);
+
+    QHBoxLayout *valueRow = new QHBoxLayout();
+    valueRow->addWidget(valueSpin);
+    valueRow->addWidget(twoPointCheck);
+    layout->addLayout(valueRow);
+
+    // [추가] 숨은선 표시 — 켜면 이 단면의 모든 선(기본/탭/카운터보어/카운터싱크/중심선)을
+    // 역할별 기본 레이어 대신 선택한 레이어 하나로 통일해서 그린다. 초기값은 비활성화.
+    IAppContext *ctx = getContext();
+    QCheckBox *hiddenLineCheck = new QCheckBox(QObject::tr("숨은선"), &infoDlg);
+    hiddenLineCheck->setChecked(false);
+
+    QComboBox *hiddenLineCombo = new QComboBox(&infoDlg);
+    if (ctx && ctx->layerManager()) {
+        for (const Layer &layer : ctx->layerManager()->getAllLayers()) {
+            QPixmap px(16, 16);
+            px.fill(layer.color());
+            hiddenLineCombo->addItem(QIcon(px), layer.name(), layer.name());
+        }
+    }
+    // 콤보를 첫 항목("0" 등 실선 레이어)로 두면 사용자가 매번 숨은선 레이어를 다시
+    // 골라야 한다. 지난번 선택(s_hiddenLineLayer), 없으면 현재 레이어로 미리 맞춰준다.
+    {
+        int idx = -1;
+        if (!s_hiddenLineLayer.isEmpty())
+            idx = hiddenLineCombo->findData(s_hiddenLineLayer);
+        if (idx < 0)
+            idx = hiddenLineCombo->findData(currentLayerName());
+        if (idx >= 0)
+            hiddenLineCombo->setCurrentIndex(idx);
+    }
+    hiddenLineCombo->setEnabled(false);
+    QObject::connect(hiddenLineCheck, &QCheckBox::toggled, hiddenLineCombo, &QComboBox::setEnabled);
+
+    QHBoxLayout *hiddenLineRow = new QHBoxLayout();
+    hiddenLineRow->addWidget(hiddenLineCheck);
+    hiddenLineRow->addWidget(new QLabel(QObject::tr("레이어 :"), &infoDlg));
+    hiddenLineRow->addWidget(hiddenLineCombo);
+    layout->addLayout(hiddenLineRow);
+
+    QDialogButtonBox *buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &infoDlg);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &infoDlg, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &infoDlg, &QDialog::reject);
+
+    if (infoDlg.exec() != QDialog::Accepted) return false; // 취소
+
+    m_twoPointMode = twoPointCheck->isChecked();
+    if (m_selectedHole.throughHole) {
+        m_materialThickness = valueSpin->value();
+    } else {
+        m_selectedHole.threadDepth = valueSpin->value();
+    }
+
+    m_hiddenLineMode = hiddenLineCheck->isChecked();
+    m_hiddenLineLayer = hiddenLineCombo->currentData().toString();
+    if (m_hiddenLineMode && !m_hiddenLineLayer.isEmpty()) {
+        s_hiddenLineLayer = m_hiddenLineLayer; // 다음 실행을 위해 기억
+        ToolDefaults("HoleSectionTool", m_scene)
+            .put("HiddenLineLayer", s_hiddenLineLayer);
+    }
+    return true;
+}
+
 void HoleSectionTool::mousePress(QPointF pos, Qt::MouseButton button) {
     if (!m_scene) return;
 
@@ -255,89 +375,7 @@ void HoleSectionTool::mousePress(QPointF pos, Qt::MouseButton button) {
             hole->setData(HOLE_DATA_GROUP_ID, m_selectedHoleGroupId);
         }
 
-        QDialog infoDlg(nullptr);
-        infoDlg.setWindowTitle(QObject::tr("구멍 정보"));
-        QVBoxLayout *layout = new QVBoxLayout(&infoDlg);
-
-        QLabel *infoLabel = new QLabel(HoleCalloutFormatter::formatSingle(m_selectedHole), &infoDlg);
-        layout->addWidget(infoLabel);
-
-        QDoubleSpinBox *valueSpin = new QDoubleSpinBox(&infoDlg);
-        valueSpin->setRange(0.0, 10000.0);
-        valueSpin->setDecimals(2);
-        if (m_selectedHole.throughHole) {
-            layout->addWidget(new QLabel(QObject::tr("관통 구멍 표시용 재료 두께 :"), &infoDlg));
-            valueSpin->setValue(m_selectedHole.diameter);
-        } else {
-            layout->addWidget(new QLabel(QObject::tr("탭 깊이 :"), &infoDlg));
-            valueSpin->setValue(m_selectedHole.threadDepth);
-        }
-
-        QCheckBox *twoPointCheck = new QCheckBox(QObject::tr("2점 지정"), &infoDlg);
-        twoPointCheck->setChecked(false);
-        QObject::connect(twoPointCheck, &QCheckBox::toggled, valueSpin, &QDoubleSpinBox::setDisabled);
-
-        QHBoxLayout *valueRow = new QHBoxLayout();
-        valueRow->addWidget(valueSpin);
-        valueRow->addWidget(twoPointCheck);
-        layout->addLayout(valueRow);
-
-        // [추가] 숨은선 표시 — 켜면 이 단면의 모든 선(기본/탭/카운터보어/카운터싱크/중심선)을
-        // 역할별 기본 레이어 대신 선택한 레이어 하나로 통일해서 그린다. 초기값은 비활성화.
-        IAppContext *ctx = getContext();
-        QCheckBox *hiddenLineCheck = new QCheckBox(QObject::tr("숨은선"), &infoDlg);
-        hiddenLineCheck->setChecked(false);
-
-        QComboBox *hiddenLineCombo = new QComboBox(&infoDlg);
-        if (ctx && ctx->layerManager()) {
-            for (const Layer &layer : ctx->layerManager()->getAllLayers()) {
-                QPixmap px(16, 16);
-                px.fill(layer.color());
-                hiddenLineCombo->addItem(QIcon(px), layer.name(), layer.name());
-            }
-        }
-        // 콤보를 첫 항목("0" 등 실선 레이어)로 두면 사용자가 매번 숨은선 레이어를 다시
-        // 골라야 한다. 지난번 선택(s_hiddenLineLayer), 없으면 현재 레이어로 미리 맞춰준다.
-        {
-            int idx = -1;
-            if (!s_hiddenLineLayer.isEmpty())
-                idx = hiddenLineCombo->findData(s_hiddenLineLayer);
-            if (idx < 0)
-                idx = hiddenLineCombo->findData(currentLayerName());
-            if (idx >= 0)
-                hiddenLineCombo->setCurrentIndex(idx);
-        }
-        hiddenLineCombo->setEnabled(false);
-        QObject::connect(hiddenLineCheck, &QCheckBox::toggled, hiddenLineCombo, &QComboBox::setEnabled);
-
-        QHBoxLayout *hiddenLineRow = new QHBoxLayout();
-        hiddenLineRow->addWidget(hiddenLineCheck);
-        hiddenLineRow->addWidget(new QLabel(QObject::tr("레이어 :"), &infoDlg));
-        hiddenLineRow->addWidget(hiddenLineCombo);
-        layout->addLayout(hiddenLineRow);
-
-        QDialogButtonBox *buttons =
-            new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &infoDlg);
-        layout->addWidget(buttons);
-        QObject::connect(buttons, &QDialogButtonBox::accepted, &infoDlg, &QDialog::accept);
-        QObject::connect(buttons, &QDialogButtonBox::rejected, &infoDlg, &QDialog::reject);
-
-        if (infoDlg.exec() != QDialog::Accepted) return; // 취소 시 선택 취소, 계속 WaitSelectHole 유지
-
-        m_twoPointMode = twoPointCheck->isChecked();
-        if (m_selectedHole.throughHole) {
-            m_materialThickness = valueSpin->value();
-        } else {
-            m_selectedHole.threadDepth = valueSpin->value();
-        }
-
-        m_hiddenLineMode = hiddenLineCheck->isChecked();
-        m_hiddenLineLayer = hiddenLineCombo->currentData().toString();
-        if (m_hiddenLineMode && !m_hiddenLineLayer.isEmpty()) {
-            s_hiddenLineLayer = m_hiddenLineLayer; // 다음 실행을 위해 기억
-            ToolDefaults("HoleSectionTool", m_scene)
-                .put("HiddenLineLayer", s_hiddenLineLayer);
-        }
+        if (!askSectionInfo()) return; // 취소 시 선택 취소, 계속 WaitSelectHole 유지
 
         m_state = WaitPlacePoint;
         showPlacePrompt();
@@ -460,6 +498,13 @@ void HoleSectionTool::placeSection(const QPointF &direction) {
     }
 
     if (m_scene) m_scene->clearOverlay();
+    // 설정창에서 받은 규격이면 평면 구멍처럼 같은 규격으로 다음 위치를 계속 지정 (ESC/우클릭으로 종료)
+    if (m_hasPresetHole) {
+        m_selectedHoleGroupId = QUuid::createUuid().toString(); // 단면마다 별개의 ID
+        m_state = WaitPlacePoint;
+        showPlacePrompt();
+        return;
+    }
     m_state = WaitSelectHole;
     showSelectPrompt();
 }

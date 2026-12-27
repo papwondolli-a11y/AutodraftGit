@@ -43,6 +43,12 @@ public:
   // AI(MCP) 호출처럼 정확한 좌표가 필요할 때 객체/그리드/직교 보정을 모두 건너뛴다
   void setSuspended(bool on) { m_suspended = on; }
   bool isSuspended() const { return m_suspended; }
+  // "거리<각도"·"거리d각도"·"x,y"·"@x,y" 로 입력한 점 (2026-12-27, 사용자 요청).
+  //   도구는 입력한 점을 mousePress 로 넘기므로 snapPoint 가 다시 불린다 → 그 점이면 직교(F8)·객체·그리드
+  //   스냅으로 바꾸지 않고 입력한 그대로 돌려준다. InputParser 가 넣고, 명령 처리가 끝나면 지운다
+  void setTypedPoint(const QPointF &p) { m_typedPoint = p; m_hasTypedPoint = true; }
+  void clearTypedPoint() { m_hasTypedPoint = false; }
+  bool isTypedPoint(const QPointF &p) const { return m_hasTypedPoint && p == m_typedPoint; }
   bool isOrtho() const { return m_orthoOn; }
   bool isOrthoActive() const; // [신규] Shift 키 등을 고려한 현재 실제 직교상태 반환
   bool isGridSnap() const { return m_gridSnapOn; }
@@ -103,6 +109,8 @@ private:
   // ----------------------------------------
   // 1. 메인 스위치
   bool m_suspended = false;
+  bool m_hasTypedPoint = false; // 각도·좌표로 입력한 점이 있음
+  QPointF m_typedPoint;
   bool m_osnapOn = true;     // [수정] 기본값 On
   bool m_orthoOn = false;    // F8 (직교 모드)
   bool m_gridSnapOn = false; // 그리드 스냅

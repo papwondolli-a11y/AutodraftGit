@@ -33,7 +33,9 @@ class QLabel;
 class ExtrudeDialog : public QDialog {
     Q_OBJECT
 public:
-    ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> &targets, bool cut, QWidget *parent = nullptr);
+    // canKeep = 고른 선으로 윤곽을 만들 수 있음, keepOnly = 내부 점을 고르지 않음 (윤곽 안쪽만 남기기만 가능)
+    ExtrudeDialog(MyGraphicsScene *scene, const QList<ExtrudeTarget> &targets, bool cut, QWidget *parent = nullptr,
+                  bool canKeep = false, bool keepOnly = false);
     ExtrudeTarget target() const;
     ExtrudeValues values() const;   // 시작·깊이·대칭·관통
     QString partName() const;
@@ -46,6 +48,7 @@ private slots:
     void onTargetChanged(int index);
     void onValueChanged();
     void onInsideToggled(bool on);      // 안쪽에서 시작(판 돌기): 시작 거리 칸 보이기
+    void onKeepToggled(bool on);        // 고른 윤곽 안쪽만 남기기: 관통 칸 보이기 (처음 켜면 관통도 켬)
     void onSymmetricToggled(bool on);   // 가운데 기준(대칭): 시작 높이 칸 이름·값 바꿈
 
 private:
@@ -54,6 +57,9 @@ private:
     MyGraphicsScene *m_scene = nullptr;
     QList<ExtrudeTarget> m_targets;
     bool m_cut = false;
+    bool m_canKeep = false;          // 고른 선으로 윤곽을 만들 수 있음
+    bool m_keepOnly = false;         // 내부 점이 없어 윤곽 안쪽만 남기기만 됨
+    bool m_keepAsked = false;        // 윤곽 남기기를 한 번이라도 켰음 (관통 기본값은 처음 한 번만)
     int m_lastType = -1;             // 바로 앞 대상 종류 (종류가 바뀔 때만 시작값을 기본값으로)
     QString m_autoName;              // 자동으로 넣은 이름 (사용자가 고쳤으면 그대로 둠)
     QComboBox *m_target = nullptr;
@@ -68,6 +74,7 @@ private:
     QCheckBox *m_merge = nullptr;
     QCheckBox *m_inside = nullptr;      // 안쪽에서 시작 (판 돌기 — 리브)
     QCheckBox *m_through = nullptr;
+    QCheckBox *m_keep = nullptr;     // 고른 윤곽 안쪽만 남기기 (회전체 측면도 파내기)
     // 새 판(대상 없음)만: 가운데 기준(대칭) — 켜면 시작 높이 = 두께의 가운데 Z (조립: 하우징 깊이 가운데 = Z 0 = 축선)
     QCheckBox *m_symmetric = nullptr;
 };
@@ -94,6 +101,8 @@ private:
     enum State { SelectObjects, AreaPick, AlignPick };
 
     void showPrompt();
+    // 고른 윤곽 안쪽만 남기기 (파내기, 2026-12-27): 내부 점 없이 엔터 → 고른 선들의 바깥 테두리로 설정창
+    void finishOutline();
     // ① 경계 객체 선택 끝 (엔터·오른쪽 클릭): 닫힌 객체 하나면 바로 돌출, 아니면 내부 공간 고르기로
     void finishSelection();
     // 고른 객체 하나를 선택 목록에 넣거나 뺌 (다시 클릭하면 빠짐)
@@ -116,11 +125,13 @@ private:
 
     State m_state = SelectObjects;
     QList<CadItem *> m_selected;              // 고른 경계 객체
+    QSet<CadItem *> m_clicked;                // 그중 하나씩 클릭해 고른 것 (투상 원도 남길 윤곽으로 씀)
     bool m_boxDragging = false;               // 빈 곳 클릭 → 윈도우(→)/크로싱(←) 사각 두번째 점 기다리는 중
     QPointF m_box1;                           // 그 사각의 첫 점
     QRectF m_box;                             // 기록용 경계 사각 = 고른 객체들을 감싸는 사각
     QList<QPointF> m_picks;
     QPainterPath m_region;
+    QPainterPath m_outline;                   // 고른 선들을 합친 바깥 테두리 (파내기: 윤곽 안쪽만 남기기)
     ExtrudeDialog *m_dialog = nullptr;        // 설정창이 열려 있는 동안만
     // 설정창을 닫은 뒤 등록 전까지 (깊이 맞춤 기준 판 고르는 동안) 들고 있는 값
     ExtrudeTarget m_pendTarget;

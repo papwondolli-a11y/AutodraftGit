@@ -111,7 +111,14 @@ public:
     static bool partFrame(MyGraphicsScene *scene, const QString &uuid, QPointF &a0, double &angleDeg, QString &name,
                           QPointF *ref = nullptr);
     // 부품 종류에 맞는 투상도 선 (미리보기·결과 보고용)
-    static ProjDrawing buildPart(MyGraphicsScene *scene, const QString &uuid, int kind, double param, bool showHidden);
+    static ProjDrawing buildPart(MyGraphicsScene *scene, const QString &uuid, int kind, double param, bool showHidden,
+                                 bool noChamfer = false);
+
+    // 모따기선 끄기 (2026-12-27): 측면도에서 모따기 하나는 원 두 개(원통 면 끝 + 끝면 끝)로 보인다. 그중 "끝면 쪽" 원이 모따기선.
+    //   꼭짓점 k 가 그 끝면 쪽 모서리인가 — 한 변은 축과 직각인 면, 다른 변은 작은 경사이고, 경사 너머가 원통(또는 긴 경사) 면.
+    //   모따기로 보는 크기: 45° 는 최대 반지름의 30% 까지, 다른 각도는 10% 까지 (그보다 크면 원뿔 면 = 모양의 일부라 남김)
+    //   rMax = 부품의 최대 반지름, keepR = 모따기 너머 원통 면 쪽 반지름 (남길 원)
+    static bool isChamferFaceVertex(const QPolygonF &p, int k, double rMax, double *keepR = nullptr);
 
     // 축 방향 단위벡터 u, 축 시작점 a0. 놓을 점 p → 투상 정렬된 뷰 기준
     //   측면: 중심 = 축선 위 (p 를 축선에 투영),  외형: 축 시작점을 축과 수직으로 p 까지 옮긴 점
@@ -124,10 +131,11 @@ public:
     static ProjDrawing build(const QList<RevolveLoop> &loops, int kind, const QPointF &a0, double angleDeg,
                              double param, bool showHidden = false,
                              const QList<HoleFeature> &holes = QList<HoleFeature>(),
-                             const QList<SectionHole> &secHoles = QList<SectionHole>());
+                             const QList<SectionHole> &secHoles = QList<SectionHole>(), bool noChamfer = false);
     static ProjDrawing buildAll(const QList<RevolveLoop> &loops, int kind, const QPointF &a0, double angleDeg,
                                 double param, const QList<HoleFeature> &holes,
-                                const QList<SectionHole> &secHoles = QList<SectionHole>());   // 숨은선 포함
+                                const QList<SectionHole> &secHoles = QList<SectionHole>(),
+                                bool noChamfer = false);   // 숨은선 포함
 
     // 부품의 구멍: 좌·우측면도 안에 그린 HoleItem (그리기 탭 구멍R·구멍P) — 저장하지 않고 매번 찾음
     static QList<HoleFeature> holesOf(MyGraphicsScene *scene, const QString &partUuid);
@@ -152,6 +160,9 @@ public:
     static void drawFrontMirror(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
                                 const QString &viewId, const QPointF &a0, double angleDeg,
                                 const QPainterPath &holeArea = QPainterPath());
+    // 윤곽 안쪽만 남기기(OutlineKeep)로 깎인 정면 단면 (숨긴 원래 단면 대신, 2026-12-27)
+    static void drawKeptSection(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
+                                const QString &viewId, const QPainterPath &holeArea);
 
     // 정면 단면에 그릴 구멍 (절단면 z = 0 에 걸리고 그려진 쪽에 있는 구멍): 입구 중심·안쪽 방향·재료 두께
     struct FrontHole {
@@ -195,13 +206,14 @@ public:
 
     // 부품 UUID 의 뷰 하나를 도면에 그린다 (undo 매크로 안에서 부를 것). viewId 태그.
     static bool drawView(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid, const QString &viewId,
-                         int kind, double param, bool showHidden, QString *error);
+                         int kind, double param, bool showHidden, QString *error,
+                         bool noChamfer = false);   // noChamfer = 좌·우측면도에 모따기선을 그리지 않음
 
     // 새 뷰 기록 추가 (UpdateRegistryCommand)
     //   기록 = 뷰 기준점(도면 절대좌표) + 그때의 부품 기준점 → 다시 그릴 때 부품이 옮겨진 만큼만 따라감
     //   (회전축을 다시 지정해 축 시작점이 바뀌어도 뷰는 제자리)
     static void addViewRecord(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
-                              const QString &viewId, int kind, double param, bool showHidden);
+                              const QString &viewId, int kind, double param, bool showHidden, bool noChamfer = false);
 
     // 점을 클릭한 부품 (태그된 도형, 또는 영역 방식 회전체의 공간 안)
     static QString partAt(MyGraphicsScene *scene, const QPointF &pos);

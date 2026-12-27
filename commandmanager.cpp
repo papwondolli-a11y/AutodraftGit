@@ -6,6 +6,7 @@
 #include "customtabwidget.h"
 #include "drawsubwindow.h" // [필수] Active Window 접근
 #include "mainwindow.h"
+#include "snapmanager.h"
 
 #include <QAction>
 #include <QDebug>
@@ -103,7 +104,10 @@ void CommandManager::executeStringCommand(const QString &fullCommand) {
   if (m_ctx) {
     DrawSubWindow *dw = m_ctx->activeDrawWindow();
     if (dw && dw->tool()) {
-      if (dw->tool()->processCommand(rawInput)) {
+      const bool handled = dw->tool()->processCommand(rawInput);
+      if (m_ctx->snapManager())
+        m_ctx->snapManager()->clearTypedPoint();   // 각도·좌표로 입력한 점은 이번 입력에만
+      if (handled) {
         return; // 툴이 엔터나 특정 입력을 처리함
       }
 
@@ -147,7 +151,10 @@ void CommandManager::executeStringCommand(const QString &fullCommand) {
   if (m_ctx) {
     DrawSubWindow *dw = m_ctx->activeDrawWindow();
     if (dw && dw->tool()) {
-      if (dw->tool()->processCommand(cmdToExecute)) {
+      const bool handled = dw->tool()->processCommand(cmdToExecute);
+      if (m_ctx->snapManager())
+        m_ctx->snapManager()->clearTypedPoint();
+      if (handled) {
         return;
       }
     }

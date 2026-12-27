@@ -16,6 +16,7 @@
 #include "cylinderpart.h"
 #include "model3dmesh.h"
 #include "mygraphicsscene.h"
+#include "outlinekeep.h"
 #include "polylineitem.h"
 #include "scenesymbolregistry.h"
 #include "shaftbuilder.h"
@@ -1862,8 +1863,10 @@ void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, co
         if (gearTeeth)
             paths.removeLast();
     }
-    const QList<RevolveLoop> loops =
+    QList<RevolveLoop> loops =
         RevolveProfile::sectionLoops(paths, a0, a1, pr.value(QStringLiteral("Side")).toInt());
+    if (loops.isEmpty())
+        loops = RevolveProfile::sectionLoops(paths, a0, a1);   // 지정한 쪽이 비어 있으면 있는 쪽으로 (2026-12-27)
 
     // 기어 키홈: 구멍(반지름 r0) 꼭짓점을 키홈 바닥 rk 로 넓힌 단면으로 돌린다 (끼워맞춤 표시는 원래 단면 기준)
     const double r0 = pr.value(QStringLiteral("GearBore")).toDouble() / 2.0;
@@ -3916,6 +3919,183 @@ void appendFan(QVector<QVector3D> &out, const QVector<QVector3D> &poly)
         out << poly.at(0) << poly.at(k) << poly.at(k + 1);
 }
 
+// ── 3D 보기 창: 윤곽 안쪽만 남기기 (2026-12-27) ──
+//   회전체 면에서 x0~x1 구간의 윤곽 바깥 부분을 잘라 내고, 윤곽을 따라 벽을, 구간 끝에 단면을 붙인다.
+//   윤곽 바깥을 볼록 조각으로 나누는 대신, 면을 윤곽 삼각형(안쪽)들과의 겹침으로 남긴다.
+void clipRevolveByOutlines(Model3D &model, int first, MyGraphicsScene *scene, const QString &host)
+{
+    const QList<ExtrudeInfo> keeps = OutlineKeep::of(scene, host);
+    QList<RevolveLoop> loops;
+    QPointF a0;
+    double ang = 0.0;
+    QString name;
+    if (keeps.isEmpty() || first >= model.meshes.size() ||
+        !MechModel3D::revolveSection(scene, host, loops, a0, ang, name))
+        return;
+    const Frame f = makeFrame(a0, ang);
+    const QVector3D ex = f.map(1.0, 0.0, 0.0) - f.map(0.0, 0.0, 0.0), ey = f.map(0.0, 1.0, 0.0) - f.map(0.0, 0.0, 0.0);
+    const QVector3D ez(0.0f, 0.0f, 1.0f), o = f.map(0.0, 0.0, 0.0);
+    for (int i = 0; i < keeps.size(); ++i) {
+        const ExtrudeInfo &k = keeps.at(i);
+        CutPlane lo, hi;                                // x ≥ x0, x ≤ x1
+        lo.n = -ex;
+        // 구간 끝(부품 끝면 등)에 놓인 면도 깎이게 아주 조금 넓힘
+        lo.d = QVector3D::dotProduct(-ex, o) - float(k.x0 - 1e-3);
+        hi.n = ex;
+        hi.d = QVector3D::dotProduct(ex, o) + float(k.x1 + 1e-3);
+        // 윤곽을 삼각형으로 (보기용이라 0.02 mm 까지 줄임)
+        QVector<QPointF> tri;
+        QList<QPolygonF> thin;
+        for (int r = 0; r < k.rings.size(); ++r) {
+            QPolygonF ring = OutlineKeep::simplified(k.rings.at(r), 0.02);
+            // 0.02 바깥으로 넓힘: 원통면(정다각기둥)과 겹치는 윤곽이 그 면을 실금처럼 깎지 않게
+            const QPolygonF src = ring;
+            const int m = src.size();
+            for (int v = 0; v < m; ++v) {
+                const QPointF d1 = src.at(v) - src.at((v + m - 1) % m), d2 = src.at((v + 1) % m) - src.at(v);
+                const double l1 = std::hypot(d1.x(), d1.y()), l2 = std::hypot(d2.x(), d2.y());
+                if (l1 < 1e-9 || l2 < 1e-9)
+                    continue;
+                const QPointF n1(d1.y() / l1, -d1.x() / l1), n2(d2.y() / l2, -d2.x() / l2);
+                const double c = 1.0 + n1.x() * n2.x() + n1.y() * n2.y();
+                ring[v] = src.at(v) + (n1 + n2) * (0.02 / std::max(0.3, c));
+            }
+            thin << ring;
+            tri += earClip(thin.last());
+        }
+        QList<QList<CutPlane>> prisms;
+        QList<QRectF> boxes;
+        for (int t = 0; t + 2 < tri.size(); t += 3) {
+            const QPointF p[3] = {tri.at(t), tri.at(t + 1), tri.at(t + 2)};
+            QList<CutPlane> pl;
+            for (int e = 0; e < 3; ++e) {
+                const QPointF d = p[(e + 1) % 3] - p[e];
+                const double l = std::hypot(d.x(), d.y());
+                if (l < 1e-9)
+                    continue;
+                CutPlane c;                             // 반시계 삼각형 → 변의 오른쪽이 바깥
+                c.n = ey * float(d.y() / l) + ez * float(-d.x() / l);
+                c.d = QVector3D::dotProduct(c.n, o + ey * float(p[e].x()) + ez * float(p[e].y()));
+                pl << c;
+            }
+            if (pl.size() == 3) {
+                prisms << pl;
+                boxes << QPolygonF(QList<QPointF>{p[0], p[1], p[2]}).boundingRect();
+            }
+        }
+        for (int m = first; m < model.meshes.size(); ++m) {
+            if (!model.meshes.at(m).cutterFor.isEmpty())
+                continue;
+            for (int g = 0; g < model.meshes.at(m).groups.size(); ++g) {
+                QVector<QVector3D> &tris = model.meshes[m].groups[g].tris;
+                QVector<QVector3D> out, in, rest, mid, tmp;
+                for (int t = 0; t + 2 < tris.size(); t += 3) {
+                    splitPolyByPlane(QVector<QVector3D>{tris.at(t), tris.at(t + 1), tris.at(t + 2)}, lo, in, rest);
+                    appendFan(out, rest);               // x0 앞쪽은 그대로
+                    if (in.size() < 3)
+                        continue;
+                    splitPolyByPlane(in, hi, mid, rest);
+                    appendFan(out, rest);
+                    if (mid.size() < 3)
+                        continue;
+                    double y0 = 1e300, y1 = -1e300, z0 = 1e300, z1 = -1e300;
+                    for (int v = 0; v < mid.size(); ++v) {
+                        const double y = QVector3D::dotProduct(ey, mid.at(v) - o), z = mid.at(v).z();
+                        y0 = std::min(y0, y);
+                        y1 = std::max(y1, y);
+                        z0 = std::min(z0, z);
+                        z1 = std::max(z1, z);
+                    }
+                    const QRectF mb(QPointF(y0 - 1e-6, z0 - 1e-6), QPointF(y1 + 1e-6, z1 + 1e-6));
+                    for (int p = 0; p < prisms.size(); ++p) {
+                        if (!mb.intersects(boxes.at(p)))
+                            continue;
+                        QVector<QVector3D> cur = mid;
+                        for (int e = 0; e < 3 && cur.size() >= 3; ++e) {
+                            splitPolyByPlane(cur, prisms.at(p).at(e), tmp, rest);
+                            cur = tmp;
+                        }
+                        if (cur.size() >= 3)
+                            appendFan(out, cur);
+                    }
+                }
+                tris = out;
+            }
+        }
+        // 윤곽 벽: 변마다 재료 x 구간 (양 끝 구간이 짝이 맞으면 사다리꼴로)
+        QVector<QVector3D> wall;
+        for (int r = 0; r < thin.size(); ++r)
+            for (int e = 0; e < thin.at(r).size(); ++e) {
+                const QPointF a = thin.at(r).at(e), b = thin.at(r).at((e + 1) % thin.at(r).size());
+                const double l = QLineF(a, b).length();
+                if (l < 1e-9)
+                    continue;
+                const int cuts = std::max(1, int(std::ceil(l / 0.5)));
+                // 벽은 윤곽 바로 바깥에 깎여 나간 재료가 있던 곳에만 (원통면과 겹치는 구간은 원래 면이 그대로 남음)
+                const QPointF nout = QPointF(b.y() - a.y(), a.x() - b.x()) * (0.02 / l);
+                for (int c = 0; c < cuts; ++c) {
+                    const QPointF p = a + (b - a) * (double(c) / cuts), q = a + (b - a) * (double(c + 1) / cuts);
+                    QList<QPair<double, double>> ip = OutlineKeep::materialAt(loops, std::hypot(p.x() + nout.x(), p.y() + nout.y()));
+                    QList<QPair<double, double>> iq = OutlineKeep::materialAt(loops, std::hypot(q.x() + nout.x(), q.y() + nout.y()));
+                    if (ip.size() != iq.size()) {
+                        const QPointF h = (p + q) * 0.5 + nout;
+                        ip = iq = OutlineKeep::materialAt(loops, std::hypot(h.x(), h.y()));
+                    }
+                    for (int s = 0; s < ip.size(); ++s) {
+                        const double pa = std::max(ip.at(s).first, k.x0), pb = std::min(ip.at(s).second, k.x1);
+                        const double qa = std::max(iq.at(s).first, k.x0), qb = std::min(iq.at(s).second, k.x1);
+                        if (pb - pa < 1e-6 && qb - qa < 1e-6)
+                            continue;
+                        const QVector3D A0 = f.map(pa, p.x(), p.y()), A1 = f.map(std::max(pa, pb), p.x(), p.y());
+                        const QVector3D B0 = f.map(qa, q.x(), q.y()), B1 = f.map(std::max(qa, qb), q.x(), q.y());
+                        addTri(wall, A0, B0, B1);
+                        addTri(wall, A0, B1, A1);
+                    }
+                }
+            }
+        // 구간 끝이 부품 속이면 드러난 단면 (재료 고리 − 윤곽)
+        for (int s = 0; s < 2; ++s) {
+            const double x = s ? k.x1 : k.x0;
+            const QList<QPair<double, double>> rs = OutlineKeep::radiiAt(loops, x + (s ? 1e-3 : -1e-3));
+            for (int i2 = 0; i2 < rs.size(); ++i2) {
+                QPainterPath ring, inner;
+                ring.setFillRule(Qt::OddEvenFill);
+                QPolygonF c0, c1;
+                for (int v = 0; v < MechModel3D::radialSteps(); ++v) {
+                    const double t = 2.0 * M_PI * v / MechModel3D::radialSteps();
+                    c1 << QPointF(std::cos(t), std::sin(t)) * rs.at(i2).second;
+                    c0 << QPointF(std::cos(t), std::sin(t)) * rs.at(i2).first;
+                }
+                c1 << c1.first();
+                ring.addPolygon(c1);
+                if (rs.at(i2).first > kEps) {
+                    c0 << c0.first();
+                    ring.addPolygon(c0);
+                }
+                for (int r = 0; r < thin.size(); ++r) {
+                    QPolygonF p = thin.at(r);
+                    p << p.first();
+                    inner.addPolygon(p);
+                }
+                const QVector<QPointF> ft = Model3DMesh::triangulate(orientedRings(ring.subtracted(inner)));
+                for (int v = 0; v + 2 < ft.size(); v += 3) {
+                    const QVector3D A = f.map(x, ft.at(v).x(), ft.at(v).y()), B = f.map(x, ft.at(v + 1).x(), ft.at(v + 1).y()),
+                                    C = f.map(x, ft.at(v + 2).x(), ft.at(v + 2).y());
+                    if (s)
+                        addTri(wall, A, C, B);          // x1 뒤에 남은 재료의 면 → 앞(−x)을 봄
+                    else
+                        addTri(wall, A, B, C);
+                }
+            }
+        }
+        for (int m = first; m < model.meshes.size() && !wall.isEmpty(); ++m)
+            if (model.meshes.at(m).cutterFor.isEmpty() && !model.meshes.at(m).groups.isEmpty()) {
+                model.meshes[m].groups[0].tris += wall;
+                break;
+            }
+    }
+}
+
 // 삼각형들에서 볼록 입체(planes, 상자 lo~hi) 속에 든 부분을 잘라 냄
 void removeInsideConvex(QVector<QVector3D> &tris, const QList<CutPlane> &planes, const QVector3D &lo, const QVector3D &hi)
 {
@@ -4241,6 +4421,8 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
                 continue;
             const int firstMesh = model.meshes.size();
             appendRevolve(model, scene, it.key(), it.value(), nameCount);
+            if (forView)                                // 보기 창은 커터를 빼지 않으므로 여기서 깎음 (윤곽 안쪽만 남기기)
+                clipRevolveByOutlines(model, firstMesh, scene, it.key());
             for (int m = firstMesh; m < model.meshes.size(); ++m)
                 model.meshes[m].partId = it.key();
             // 단면(해칭) 원기둥은 사각판 [정면 단면으로 보기] 처럼 축선(Z 0) 앞쪽 반을 잘라 낸다 (2026-12-05)
@@ -4409,6 +4591,39 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
                 continue;
             const QString hostName = reg->symbolInfo(ei.host).name;
             const bool plate = ei.plateBoss || ei.plateFront;
+            // 윤곽 안쪽만 남기기 (2026-12-27): 부품보다 큰 원판에서 윤곽을 뺀 커터 — 겉면에 껍질이 남지 않음
+            if (ei.keepInside) {
+                if (forView && reg->symbolInfo(ei.host).type == QLatin1String("MechRevolve"))
+                    continue;                           // 보기 창 메시는 이미 깎았음 (clipRevolveByOutlines)
+                QList<RevolveLoop> hl;
+                QPointF ho;
+                double ha = 0.0;
+                QString hn;
+                if (!revolveSection(scene, ei.host, hl, ho, ha, hn))
+                    continue;
+                double xmin = 1e300, xmax = -1e300;
+                for (int l = 0; l < hl.size(); ++l)
+                    for (int k = 0; k < hl.at(l).pts.size(); ++k) {
+                        xmin = std::min(xmin, hl.at(l).pts.at(k).x());
+                        xmax = std::max(xmax, hl.at(l).pts.at(k).x());
+                    }
+                ExtrudeInfo k = ei;
+                k.rings = OutlineKeep::cutterRings(ei, hl);
+                if (ei.x0 < xmin + 1e-6)
+                    k.x0 -= kCutterOver;                // 부품 끝에 닿는 쪽만 더 내밂
+                if (ei.x1 > xmax - 1e-6)
+                    k.x1 += kCutterOver;
+                if (k.rings.isEmpty())
+                    continue;
+                Model3DMeshPart kp = extrudePart(k, hostName + QStringLiteral("_파내기") + QString::number(++cutCount[hostName]));
+                kp.type = QStringLiteral("Cutter");
+                kp.cutterFor = hostName;
+                kp.partId = ei.host;
+                for (int g = 0; g < kp.groups.size(); ++g)
+                    kp.groups[g].material = QStringLiteral("Cutter");
+                cutParts << kp;
+                continue;
+            }
             // 커터는 열린 쪽(관통이면 양쪽)으로 조금 더 내밀어 불리언이 면에 걸리지 않게
             ExtrudeInfo c = ei;
             bool openLo = false, openHi = false;
@@ -5420,6 +5635,9 @@ bool MechModel3D::revolveSection(MyGraphicsScene *scene, const QString &uuid, QL
         const double ang = qDegreesToRadians(angleDeg);
         loops = RevolveProfile::sectionLoops(paths, origin, origin + QPointF(std::cos(ang), std::sin(ang)) * 100.0,
                                              pr.value(QStringLiteral("Side")).toInt());
+        // 지정한 쪽에 단면이 없으면 있는 쪽으로 (예전 FILLET 이 빈 쪽을 지정해 둔 도면 복구, 2026-12-27)
+        if (loops.isEmpty())
+            loops = RevolveProfile::sectionLoops(paths, origin, origin + QPointF(std::cos(ang), std::sin(ang)) * 100.0);
         // 원기둥(cyl3d) 은 선에서 찾지 않고 값(Ø·L·C)에서 바로 단면 고리를 만든다 (2026-12-05)
         //   — 단면 원기둥 하우징에 축을 배치했으면 그 구멍(틈새·H7)을 뺀 고리가 된다 (판 하우징과 같은 결과)
         if (CylinderPart::isCylinder(scene, uuid)) {

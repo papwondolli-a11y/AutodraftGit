@@ -71,6 +71,7 @@ struct ExtrudeInfo {
     bool sketchConcealed = false; // 투상도 파내기가 바깥면으로 관통 → 스케치 선을 숨기고 그 뷰에 열린 변을 뺀 윤곽을 그림
     bool cut = false;        // 파내기 (메뉴 "파내기", cut3d) — 3D 는 커터로 빼고, 투상도는 파낸 모서리
     bool through = false;    // 파내기: 관통 (판 반대쪽 면까지)
+    bool keepInside = false; // 회전체 측면도 파내기: 고른 윤곽(rings) 바깥을 깎고 안쪽만 남김 (OutlineKeep, 2026-12-27)
     bool symmetric = false;  // 단독: 시작 Z 를 가운데로 대칭
     // 판 돌기 "안쪽에서 시작" (2026-12-24, 사용자 요청: 측면도에 그린 리브를 보스 가운데에):
     //   판 표면이 아니라 부품의 보는 쪽 끝면에서 offset 만큼 들어간 곳부터 안쪽으로 depth (props FromEnd, Offset)
@@ -200,7 +201,9 @@ public:
     static QString registerExtrude(MyGraphicsScene *scene, QUndoStack *undo, const QString &host,
                                    const QString &viewId, int viewKind, const QRectF &box,
                                    const QList<QPointF> &picks, const QPainterPath &region, const QString &name,
-                                   double offset, double depth, bool merge, QString *error, bool cut = false);
+                                   double offset, double depth, bool merge, QString *error, bool cut = false,
+                                   bool through = false, bool keepInside = false,
+                                   const QString &keepSketch = QString());
     // 돌기 위 돌기 (2026-12-03): 같은 뷰에서 새 스케치 공간을 품고 있는 기존 돌기들 (파내기 제외) = 받침.
     //   registerPlateBoss 가 props OnBosses 로 기록하고, resolve 때 받침 바깥 면에서 시작 + 받침 공간에 이 스케치 자리를 다시 합침
     static QStringList bossBases(MyGraphicsScene *scene, const QString &plate, const QString &viewId,

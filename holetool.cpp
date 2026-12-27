@@ -2,6 +2,7 @@
 #include "holedata.h"
 #include "holedialog.h"
 #include "holeitem.h"
+#include "holesectiontool.h"
 #include "holesymlink.h"
 #include "projectionview.h"
 #include "cadcommands.h"
@@ -99,6 +100,16 @@ void HoleTool::activate(MyGraphicsScene *scene) {
 
         m_pendingData = dlg.resultData();
         saveHoleLayerSettings(m_pendingData, scene);
+
+        // 구멍 형태 = 단면: 입력한 규격을 넘겨 구멍 단면 도구로 전환한다.
+        // startTool()이 이 HoleTool 을 정리(deleteLater)하므로 바로 빠져나온다.
+        if (dlg.isSectionForm() && ctx) {
+            HoleSectionTool *sectionTool = new HoleSectionTool();
+            sectionTool->setPresetHole(m_pendingData);
+            ctx->startTool(sectionTool);
+            return;
+        }
+
         m_offsetX = dlg.offsetX();
         m_offsetY = dlg.offsetY();
         m_arrayCountX = dlg.arrayCountX();

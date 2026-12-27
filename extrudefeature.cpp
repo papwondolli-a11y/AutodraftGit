@@ -10,6 +10,7 @@
 #include "mechparttag.h"
 #include "mechpartdata.h"
 #include "mygraphicsscene.h"
+#include "outlinekeep.h"
 #include "partplacement.h"
 #include "partsymmetry.h"
 #include "plateview.h"
@@ -519,6 +520,12 @@ QPainterPath hostExtrudeRegion(MyGraphicsScene *scene, const QMap<QString, QVari
     for (int i = 0; i < pj.size(); ++i)
         picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble()) + shift;
     const QPainterPath stored = regionFromJson(pr.value(QStringLiteral("Region")).toString()).translated(shift);
+    // 윤곽 안쪽만 남기기: 스케치를 숨겨 두고 등록한 바깥 테두리를 그대로 씀 (측면도를 따라 옮겨짐)
+    if (pr.value(QStringLiteral("KeepInside")).toBool()) {
+        if (stale)
+            *stale = false;
+        return stored;
+    }
     // 숨긴 측면도: 투상 원·스케치 선이 없으므로 기록 모양을 그대로 (숨길 때 freezeRegions 로 맞춰 둠)
     if (viewConcealed(scene, pr.value(QStringLiteral("Host")).toString(), viewId)) {
         if (stale)
@@ -933,6 +940,13 @@ void shiftRecord(SymbolInfo &info, const QPointF &d)
         regionJson(regionFromJson(info.props.value(QStringLiteral("Region")).toString()).translated(d));
 }
 
+// 공간(영역) 방식으로 만든 단면 회전체인가
+bool isAreaRevolve(const SymbolInfo &info)
+{
+    return info.type == QLatin1String("MechRevolve") &&
+           info.props.value(QStringLiteral("Source")).toString() == QLatin1String("area");
+}
+
 // 가장 큰 고리만 (바깥 윤곽)
 QPainterPath outerLoop(const QPainterPath &region)
 {
@@ -996,6 +1010,8 @@ QMap<QString, QPointF> ExtrudeFeature::sketchesMovedBy(MyGraphicsScene *scene, c
             continue;                                   // 숨긴 스케치는 선택되지 않음
         if (p.value(QStringLiteral("SketchConcealed")).toBool())
             continue;                                   // 숨긴 스케치 (outlinesMovedBy 가 처리)
+        if (p.value(QStringLiteral("KeepInside")).toBool())
+            continue;                                   // 윤곽 안쪽만 남기기는 측면도만 따라감 (OutlineKeep::syncSketch)
         // 빠른 거르기: 기록의 고른 사각 근처에 옮긴 객체가 하나도 없으면 스케치가 옮겨졌을 리 없음
         {
             const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
@@ -1070,6 +1086,32 @@ void ExtrudeFeature::outlinesMovedBy(MyGraphicsScene *scene, const QSet<QGraphic
 {
     if (!scene || moved.isEmpty())
         return;
+    // 윤곽으로 깎인 정면 단면을 통째로 옮기면 숨긴 원래 단면 선·해칭도 함께 (2026-12-27)
+    extra.unite(OutlineKeep::sectionMovedWith(scene, moved));
+    // 공간 방식 단면 회전체: 단면 테두리 선을 모두 옮기면(숨긴 단면 포함) 기록(축·고른 공간·기준점)도 따라감 (2026-12-27)
+    //   예전엔 선만 옮겨지고 축은 옛 자리에 남아, 측면도 중심과 3D 구멍 위치가 어긋났음. 해칭 방식은 해칭이 기준점이라 저절로 따라감
+    {
+        const QList<QGraphicsItem *> gis = scene->items();
+        const QMap<QString, SymbolInfo> &syms = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = syms.constBegin(); it != syms.constEnd(); ++it) {
+            if (!isAreaRevolve(it.value()))
+                continue;
+            QList<QPainterPath> paths;
+            QPointF ref;
+            if (!RevolveProfile::partPaths(scene, it.key(), paths, ref) || paths.isEmpty())
+                continue;
+            QSet<QGraphicsItem *> sk;
+            collectSketch(gis, paths.first(), sk);
+            bool all = !sk.isEmpty();
+            for (QSet<QGraphicsItem *>::const_iterator s = sk.constBegin(); s != sk.constEnd() && all; ++s)
+                all = moved.contains(*s) || extra.contains(*s);
+            if (!all)
+                continue;
+            records.insert(it.key(), QPointF());
+            // 측면도도 같은 만큼 따라가므로, 거기 얹은 사용자 선(돌출·파내기 스케치, 피치원) 중 고르지 않은 것도 함께
+            extra.unite(HalfView::userItemsOn(scene, it.key()).subtract(moved));
+        }
+    }
     const QList<QGraphicsItem *> items = scene->items();
     const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
@@ -1201,8 +1243,26 @@ void ExtrudeFeature::followMove(IAppContext *ctx, MyGraphicsScene *scene, const 
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     QUndoStack *undo = ctx->undoStack();
     QSet<QString> parts;
+    // 공간 방식 회전체를 먼저 — 아래 돌출·파내기가 옮겨진 측면도 중심을 보고 따라가므로
     for (QMap<QString, QPointF>::const_iterator it = records.constBegin(); it != records.constEnd(); ++it) {
-        if (!reg->hasSymbol(it.key()))
+        if (!reg->hasSymbol(it.key()) || !isAreaRevolve(reg->symbolInfo(it.key())))
+            continue;
+        const SymbolInfo oldInfo = reg->symbolInfo(it.key());
+        SymbolInfo info = oldInfo;
+        shiftRecord(info, delta);
+        // 축 시작점과 기준점을 같이 옮김 → 측면도·평면도 자리(기준점에서 잰 값)도 함께
+        info.props[QStringLiteral("ox")] = oldInfo.props.value(QStringLiteral("ox")).toDouble() + delta.x();
+        info.props[QStringLiteral("oy")] = oldInfo.props.value(QStringLiteral("oy")).toDouble() + delta.y();
+        info.props[QStringLiteral("refX")] = oldInfo.props.value(QStringLiteral("refX")).toDouble() + delta.x();
+        info.props[QStringLiteral("refY")] = oldInfo.props.value(QStringLiteral("refY")).toDouble() + delta.y();
+        if (undo)
+            undo->push(new UpdateRegistryCommand(reg, it.key(), oldInfo, info));
+        else
+            reg->registerSymbol(it.key(), info);
+        parts.insert(it.key());
+    }
+    for (QMap<QString, QPointF>::const_iterator it = records.constBegin(); it != records.constEnd(); ++it) {
+        if (!reg->hasSymbol(it.key()) || isAreaRevolve(reg->symbolInfo(it.key())))
             continue;
         const SymbolInfo oldInfo = reg->symbolInfo(it.key());
         const QString host = oldInfo.props.value(QStringLiteral("Host")).toString();
@@ -1718,6 +1778,14 @@ QSet<QGraphicsItem *> ExtrudeFeature::concealedSketchItems(MyGraphicsScene *scen
             if (!hide.contains(*s) && onHiddenSide(cut, *s))
                 byHalf.insert(*s);
     }
+    // 윤곽 안쪽만 남기기의 스케치 + 깎여서 다시 그린 정면 단면의 원래 선·해칭 (단면 경계로는 계속 쓰므로 half 표시)
+    {
+        QSet<QGraphicsItem *> section;
+        OutlineKeep::hiddenItems(scene, hide, section);
+        byHalf.unite(section);
+    }
+    // 회전체 측면도 반쪽 보기: 숨는 쪽에 있거나 대칭선에 걸친 사용자 선 (걸친 선은 잘린 사본이 대신 그려짐, 2026-12-27)
+    byHalf.unite(HalfView::roundUserItems(scene).subtract(hide));
     hide.unite(byHalf);
     if (hide.isEmpty())
         return hide;
@@ -2143,6 +2211,7 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
     info.sketchConcealed = pr.value(QStringLiteral("SketchConcealed")).toBool();
     info.cut = pr.value(QStringLiteral("Cut")).toBool();
     info.through = pr.value(QStringLiteral("Through")).toBool();
+    info.keepInside = pr.value(QStringLiteral("KeepInside")).toBool();
     info.fromEnd = info.plateBoss && !info.cut && pr.value(QStringLiteral("FromEnd")).toBool();   // 돌기: 안쪽에서 시작
 
     if (info.plateFront) {
@@ -2378,6 +2447,12 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
     } else {
         info.x1 = xmax - info.offset;
         info.x0 = info.x1 - info.depth;
+    }
+    if (info.keepInside) {                              // 윤곽 안쪽만 남기기: 관통 = 시작 거리부터 반대쪽 끝까지
+        if (info.through)
+            (left ? info.x1 : info.x0) = left ? xmax : xmin;
+        info.x0 = std::max(info.x0, xmin);
+        info.x1 = std::min(info.x1, xmax);
     }
 
     // 그린 측면도의 현재 중심
@@ -2783,7 +2858,8 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
                                         const QString &viewId, int viewKind, const QRectF &box,
                                         const QList<QPointF> &picks, const QPainterPath &region,
                                         const QString &name, double offset, double depth, bool merge,
-                                        QString *error, bool cut)
+                                        QString *error, bool cut, bool through, bool keepInside,
+                                        const QString &keepSketch)
 {
     if (!scene || region.isEmpty() || host.isEmpty()) {
         if (error)
@@ -2803,7 +2879,8 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
             if (it.value().type != QLatin1String("MechExtrude") || p.value(QStringLiteral("Standalone")).toBool() ||
                 p.value(QStringLiteral("PlateBoss")).toBool() || p.value(QStringLiteral("PlateFront")).toBool() ||
                 p.value(QStringLiteral("Host")).toString() != host ||
-                p.value(QStringLiteral("ViewKind")).toInt() != viewKind || p.value(QStringLiteral("Cut")).toBool() != cut)
+                p.value(QStringLiteral("ViewKind")).toInt() != viewKind || p.value(QStringLiteral("Cut")).toBool() != cut ||
+                p.value(QStringLiteral("KeepInside")).toBool() != keepInside)
                 continue;
             // 옛 기록의 지금 공간 — 같은 방향(좌/우)이면 다른(숨긴·지운 뒤 다시 만든) 측면도 기록도 비교:
             //   옛 기록은 자기 측면도 중심 기준 위치를 새 측면도 중심 기준으로 옮겨 비교 (측면도가 옮겨졌으면 따라감, 못 찾으면 stale)
@@ -2845,11 +2922,16 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
             }
             if (!same)
                 continue;                               // 다른 공간
-            if (undo)
+            if (keepInside)                             // 옛 자리에 숨겨 둔 스케치도 함께 (안 그러면 다시 나타남)
+                OutlineKeep::dropRecords(scene, undo, QStringList{it.key()}, keepSketch);
+            else if (undo)
                 undo->push(new UnregisterSymbolCommand(reg, it.key(), it.value()));
             else
                 reg->unregisterSymbol(it.key());
         }
+        // 예전에 측면도를 지워 남은 윤곽 기록과 숨은 스케치 정리 (2026-12-27 전에 만든 도면)
+        if (keepInside)
+            OutlineKeep::dropRecords(scene, undo, OutlineKeep::orphans(scene, host), keepSketch);
     }
     QMap<QString, QVariant> props;
     props[QStringLiteral("Name")] = name;
@@ -2874,10 +2956,22 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
             props[QStringLiteral("ViewCx")] = c.x();
             props[QStringLiteral("ViewCy")] = c.y();
         }
+        if (keepInside) {                               // 윤곽 안쪽만 남기기 (2026-12-27, OutlineKeep)
+            props[QStringLiteral("KeepInside")] = true;
+            props[QStringLiteral("Through")] = through;
+            props[QStringLiteral("KeepSketch")] = keepSketch;   // 숨길 스케치 선들
+            props[QStringLiteral("KeepSx")] = c.x();            // 그 선들이 있는 측면도 중심
+            props[QStringLiteral("KeepSy")] = c.y();
+        }
     }
     const QPointF ref = region.boundingRect().topLeft();
+    // 스케치 숨김은 실행 취소와 함께 다시 계산되도록 등록 앞뒤로 숨김 적용
+    if (keepInside)
+        ProjectionView::pushApplyConcealed(undo, scene);
     const QString uuid = MechPartTag::registerPart(scene, undo, nullptr, QStringLiteral("MechExtrude"), name, props,
                                                    ref, 0.0, &ref);
+    if (keepInside)
+        ProjectionView::pushApplyConcealed(undo, scene);
     if (uuid.isEmpty() && error)
         *error = QStringLiteral("부품 등록에 실패했습니다.");
     return uuid;

@@ -57,7 +57,7 @@ SnapManager::SnapResult SnapManager::snapPoint(const QPointF &mousePos,
     result.type = SnapType::None;
     result.isValid = false;
 
-    if (m_suspended)
+    if (m_suspended || isTypedPoint(mousePos))          // 각도·좌표로 입력한 점은 입력한 그대로
         return result;
 
     // 1. 객체 스냅 (basePoint 전달)

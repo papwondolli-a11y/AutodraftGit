@@ -42,6 +42,7 @@ struct ExtrudeValues {
     bool symmetric = false;
     bool through = false;
     bool cut = false;
+    bool keepInside = false;  // 회전체 측면도 파내기: 고른 윤곽 안쪽만 남기기 (OutlineKeep, 2026-12-27)
     bool fromEnd = false;     // 판 돌기: 안쪽에서 시작 (부품 끝면에서 offset)
 };
 

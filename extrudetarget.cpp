@@ -393,11 +393,25 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
         forward = (t.viewKind == ProjectionView::Left);
         x0 = forward ? xmin + v.offset : xmax - v.offset - v.depth;
         x1 = x0 + v.depth;
+        if (v.keepInside && v.through)                  // 관통 = 시작 거리부터 반대쪽 끝까지
+            (forward ? x1 : x0) = forward ? xmax : xmin;
+        if (x1 - x0 < 1e-6)
+            return out;
         const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, t.host);
         const QList<QPolygonF> polys = region.toSubpathPolygons();
         for (int i = 0; i < svs.size(); ++i) {
             if (svs.at(i).viewId != t.viewId)
                 continue;
+            if (v.keepInside) {
+                // 깎여 없어질 자리 = 부품 원판 − 윤곽 (빨강), 남는 윤곽 (파랑)
+                QPainterPath gone;
+                gone.addEllipse(svs.at(i).center, svs.at(i).rMax, svs.at(i).rMax);
+                addPathItem(scene, out, gone.subtracted(region), QColor(220, 40, 40), 1.0, Qt::SolidLine, true);
+                addPathItem(scene, out, region, colorZ(), 3.0, Qt::SolidLine, false);
+                y0 = -svs.at(i).rMax;
+                y1 = svs.at(i).rMax;
+                continue;
+            }
             for (int p = 0; p < polys.size(); ++p)
                 for (int k = 0; k < polys.at(p).size(); ++k) {
                     const QPointF d = polys.at(p).at(k) - svs.at(i).center;
@@ -528,6 +542,10 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
         }
     }
     gone << uuid;
+    // 윤곽 안쪽만 남기기를 지우면 숨긴 스케치·원래 단면이 다시 보여야 함 (실행 취소하면 다시 숨김)
+    const bool kept = si.props.value(QStringLiteral("KeepInside")).toBool();
+    if (kept)
+        ProjectionView::pushApplyConcealed(undo, scene);
     for (int i = 0; i < gone.size(); ++i) {
         const SymbolInfo gi = reg->symbolInfo(gone.at(i));
         if (undo)
@@ -535,6 +553,8 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
         else
             reg->unregisterSymbol(gone.at(i));
     }
+    if (kept)
+        ProjectionView::pushApplyConcealed(undo, scene);
     // 지운 판을 가리키던 합치기 연결(B 판·회전체 배치의 BoolInto, A 의 Bool 항목)도 풂 — 남으면 다시 합칠 수 없음
     ExtrudeFeature::purgeDanglingBool(scene, undo);
     // 붙어 있던 부품의 투상도 갱신 (돌출 선 사라짐)

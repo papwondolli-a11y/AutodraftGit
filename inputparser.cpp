@@ -1,4 +1,5 @@
 #include "inputparser.h"
+#include "snapmanager.h"
 #include <QtMath>
 #include <QStringList>
 #include <QLineF>
@@ -19,6 +20,8 @@ bool InputParser::parseCoordinate(const QString& input,
 {
     QString cmd = input.trimmed();
     bool ok = false;
+    if (m_snap)
+        m_snap->clearTypedPoint();                      // 앞서 입력한 점은 잊음
 
     // 1. 상대 좌표 처리 (@)
     // 예: "@20,20" -> 현재 위치에서 x+20, y+20
@@ -52,6 +55,9 @@ bool InputParser::parseCoordinate(const QString& input,
 
             // 극좌표는 기본적으로 기준점(basePoint)에서의 상대적 위치임
             resultPoint = basePoint + QPointF(dx, dy);
+            // 각도를 직접 입력했으므로 직교(F8)가 켜져 있어도 이 점 그대로 쓰게 함 (SnapManager::snapPoint)
+            if (m_snap)
+                m_snap->setTypedPoint(resultPoint);
             return true;
         }
     }
@@ -76,6 +82,9 @@ bool InputParser::parseCoordinate(const QString& input,
             } else {
                 resultPoint = QPointF(x, y);
             }
+            // 좌표를 직접 입력한 점도 직교·스냅으로 바꾸지 않음 (각도 입력과 같음)
+            if (m_snap)
+                m_snap->setTypedPoint(resultPoint);
             return true;
         }
     }

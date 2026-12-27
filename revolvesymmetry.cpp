@@ -189,22 +189,16 @@ bool RevolveSymmetry::set(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
     return true;
 }
 
-QList<QTransform> RevolveSymmetry::mirrorsNear(MyGraphicsScene *scene, const QRectF &area)
+QList<QTransform> RevolveSymmetry::mirrorsOf(MyGraphicsScene *scene, const QStringList &uuids)
 {
     QList<QTransform> out;
-    if (!scene || area.isNull())
+    if (!scene)
         return out;
     SceneSymbolRegistry *reg = scene->symbolRegistry();
-    QStringList seen;
-    const QList<QGraphicsItem *> items = scene->items(area, Qt::IntersectsItemBoundingRect);
-    for (int i = 0; i < items.size(); ++i) {
-        if (!dynamic_cast<HatchItem *>(items.at(i)))
+    for (int i = 0; i < uuids.size(); ++i) {
+        if (!reg->hasSymbol(uuids.at(i)))
             continue;
-        const QString uuid = items.at(i)->data(MECH_DATA_PART_ID).toString();
-        if (uuid.isEmpty() || seen.contains(uuid) || !reg->hasSymbol(uuid))
-            continue;
-        seen << uuid;
-        const SymbolInfo info = reg->symbolInfo(uuid);
+        const SymbolInfo info = reg->symbolInfo(uuids.at(i));
         if (!isHatchRevolve(info))
             continue;
         const bool sx = info.props.value(QLatin1String(kSymX)).toBool();

@@ -18,6 +18,8 @@
 #include "shaftpick.h"
 #include "bearinginserttool.h"
 #include "projectionview.h"
+#include "outlinekeep.h"
+#include "drawingsettingscommand.h"
 #include "extrudefeature.h"
 #include "extrudetarget.h"
 #include "depthmovetool.h"
@@ -7290,14 +7292,15 @@ QJsonObject AiBridgeServer::toolCreateProjection(const QJsonObject &args) {
     undo->beginMacro(QStringLiteral("투상도"));
   QString error;
   const bool showHidden = args.value(QStringLiteral("hidden")).toBool(false);
-  const bool ok = ProjectionView::drawView(m_ctx, scene, uuid, viewId, kind, param, showHidden, &error);
+  const bool noChamfer = args.value(QStringLiteral("noChamfer")).toBool(true);   // 모따기선 끄기 (측면도)
+  const bool ok = ProjectionView::drawView(m_ctx, scene, uuid, viewId, kind, param, showHidden, &error, noChamfer);
   if (ok)
-    ProjectionView::addViewRecord(m_ctx, scene, uuid, viewId, kind, param, showHidden);
+    ProjectionView::addViewRecord(m_ctx, scene, uuid, viewId, kind, param, showHidden, noChamfer);
   if (undo)
     undo->endMacro();
   if (!ok)
     return fail(error);
-  const ProjDrawing d = ProjectionView::buildPart(scene, uuid, kind, param, showHidden);
+  const ProjDrawing d = ProjectionView::buildPart(scene, uuid, kind, param, showHidden, noChamfer);
   QJsonObject result;
   result.insert(QStringLiteral("ok"), true);
   result.insert(QStringLiteral("view"), ProjectionView::kindName(kind));
@@ -7334,9 +7337,23 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
   }
   // 돌출·파내기는 복합모양(picks 생략)을 쓰지 않는다 — box 안 아무 닫힌 선이나 판이 되어
   //   선을 지운 뒤 같은 범위에 새로 그린 선을 옛 판 기록이 다시 잡는다 (화면 도구의 B 옵션도 없앰)
-  if (picks.isEmpty())
+  // 파내기 keep = true: 고른 윤곽 안쪽만 남기기 (OutlineKeep) — box 안에 통째로 든 사용자 선들의 바깥 테두리. picks 없음
+  const bool keepInside = args.value(QStringLiteral("cut")).toBool(false) && args.value(QStringLiteral("keep")).toBool(false);
+  QList<CadItem *> keepItems;
+  if (keepInside) {
+    const QList<QGraphicsItem *> all = scene->items(box, Qt::ContainsItemBoundingRect);
+    for (int i = 0; i < all.size(); ++i) {
+      CadItem *ci = dynamic_cast<CadItem *>(all.at(i));
+      if (ci && ci->getEntityData() && ci->isVisible() && !dynamic_cast<HatchItem *>(ci) &&
+          ci->data(MECH_VIEW_ID).toString().isEmpty() && ci->data(MECH_DATA_PART_ID).toString().isEmpty() &&
+          (DrawingSettingsCommand::s_centerLineLayer.isEmpty() || ci->layerName() != DrawingSettingsCommand::s_centerLineLayer))
+        keepItems << ci;
+    }
+  }
+  if (picks.isEmpty() && !keepInside)
     return fail(QStringLiteral("area.picks 가 필요합니다: 돌출할 공간 안쪽 점 [[x,y],…] (여러 곳이면 여러 점)."));
-  const QPainterPath region = RevolveProfile::areaRegion(scene, box, picks, true, false, false, QStringList(), true);   // 중심선 레이어 제외
+  const QPainterPath region = keepInside ? OutlineKeep::outline(keepItems)
+                                         : RevolveProfile::areaRegion(scene, box, picks, true, false, false, QStringList(), true);   // 중심선 레이어 제외
   if (region.isEmpty())
     return fail(QStringLiteral("닫힌 공간을 찾지 못했습니다 (picks 점을 둘러싼 닫힌 선이 box 근처에 있는지 확인)."));
   QString host, viewId;
@@ -7356,11 +7373,11 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
     if (cundo)
       cundo->beginMacro(QStringLiteral("파내기"));
     QString cerr, cuuid;
-    if (PlateView::viewAt(scene, cc, chost, cfv)) {
+    if (!keepInside && PlateView::viewAt(scene, cc, chost, cfv)) {
       where = ProjectionView::kindName(cfv.kind);
       cuuid = ExtrudeFeature::registerPlateBoss(scene, cundo, chost, cfv.viewId, cfv.kind, box, picks, region, cname,
                                                 cdepth, false, &cerr, true, through);
-    } else if (!(chost = PlateView::plateAt(scene, cc, true)).isEmpty()) {
+    } else if (!keepInside && !(chost = PlateView::plateAt(scene, cc, true)).isEmpty()) {
       where = QStringLiteral("정면");
       cuuid = ExtrudeFeature::registerPlateFrontCut(scene, cundo, chost, box, picks, region, cname, cdepth, through,
                                                     &cerr);
@@ -7368,7 +7385,8 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
       where = ProjectionView::kindName(ckind);
       cuuid = ExtrudeFeature::registerExtrude(scene, cundo, chost, cview, ckind, box, picks, region, cname,
                                               args.value(QStringLiteral("offset")).toDouble(0.0), cdepth, false, &cerr,
-                                              true);
+                                              true, through, keepInside,
+                                              keepInside ? OutlineKeep::sketchJson(keepItems) : QString());
       if (!cuuid.isEmpty())
         ProjectionView::ensureFrontView(m_ctx, scene, chost);
     } else {
@@ -7807,7 +7825,7 @@ QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
   QString plate;
   PlateView::FaceView fv;
   if (!HalfView::viewAtPos(scene, at, plate, fv))
-    return fail(QStringLiteral("at 에서 판 측면도·평면도를 찾지 못했습니다."));
+    return fail(QStringLiteral("at 에서 판 측면도·평면도나 회전체 측면도를 찾지 못했습니다."));
   QJsonObject res;
   res.insert(QStringLiteral("plate"), plate);
   res.insert(QStringLiteral("viewId"), fv.viewId);
@@ -7860,7 +7878,7 @@ QJsonObject AiBridgeServer::toolHalfView(const QJsonObject &args) {
       HalfView::unpairedHidden(scene, plate, fv.viewId, cut, lonely, rCount);
       res.insert(QStringLiteral("unpairedHoles"), int(lonely.size()));
       res.insert(QStringLiteral("unpairedFillets"), rCount);
-      const bool pair = args.value(QStringLiteral("pairHoles")).toBool(false);
+      const bool pair = args.value(QStringLiteral("pairHoles")).toBool(false) && !HalfView::isRound(scene, plate);
       if ((!lonely.isEmpty() || rCount > 0) && !pair && !args.value(QStringLiteral("force")).toBool(false)) {
         res.insert(QStringLiteral("ok"), false);
         res.insert(QStringLiteral("message"),

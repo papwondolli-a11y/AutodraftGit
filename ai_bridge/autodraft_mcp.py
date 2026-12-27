@@ -825,7 +825,8 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "part": {"type": "string"}, "kind": {"type": "string", "enum": ["left", "right", "top", "face"]}, "at": POINT,
             "face": {**POINT, "description": "kind=face(보조 투상도): 판이면 정면으로 볼 판의 변 근처 점(뷰는 그 면 법선 방향으로 기울여 정렬). 회전체면 측면도에 그린 받침대(붙은 돌출) 변 근처 점(뷰는 평면도처럼 축과 나란히, 그 면을 정면으로 봄)"},
-            "hidden": {"type": "boolean", "description": "숨은선(점선)도 그리기 (기본 false)"}},
+            "hidden": {"type": "boolean", "description": "숨은선(점선)도 그리기 (기본 false)"},
+            "noChamfer": {"type": "boolean", "description": "모따기선 끄기: 좌·우측면도에 모따기 원을 그리지 않음 (기본 true, false = 모따기선도 그림)"}},
             "required": ["part", "at"]},
     },
     {
@@ -899,7 +900,8 @@ TOOLS = [
             "offset": {"type": "number"}, "depth": {"type": "number"}, "merge": {"type": "boolean"},
             "standalone": {"type": "boolean"}, "symmetric": {"type": "boolean"}, "alignTo": {"type": "string", "description": "새 판의 깊이를 맞출 기준 판 이름 (관계로 저장, 기준 판이 바뀌면 따라감)"}, "alignMode": {"type": "string", "enum": ["center", "front", "back", "offset"], "description": "가운데|앞면(+Z)|뒷면|앞면에서 alignDist"}, "alignDist": {"type": "number"},
             "cut": {"type": "boolean", "description": "파내기(메뉴 3D 기계용 > 파내기): 판 측면·보조 뷰 = 그 면에서 안쪽, 판 정면 안 닫힌 모양 = 앞면에서 −Z 포켓, 회전체 측면도 = 끝면에서 홈. depth = 깊이"},
-            "through": {"type": "boolean", "description": "cut 일 때 관통 (판만)"}},
+            "through": {"type": "boolean", "description": "cut 일 때 관통 (판, 또는 keep=true 인 회전체)"},
+            "keep": {"type": "boolean", "description": "cut 일 때 '고른 윤곽 안쪽만 남기기': 회전체 측면도에서 area.box 안에 통째로 든 사용자 선들(예: Ø70 원 + 돌출부 원 4개, 겹쳐도 됨)의 바깥 테두리 안쪽만 남기고 바깥을 깎는다. picks 불필요, 보통 through=true"}},
             "required": ["area", "depth"]},
     },
     {

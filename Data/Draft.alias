@@ -103,3 +103,25 @@ xc	mccorner
 za	zoomall
 ze	zoomextend
 zw	zoomwindow
+# 3D 명령어
+3r	rev3d
+3c	cyl3d
+3e	ext3d
+3u	cut3d
+3b	bool3d
+3l	bool3dclear
+3d	depth3d
+3p	proj3d
+3pd	proj3dupd
+3h	proj3dhide
+3s	proj3dshow
+3se	section3d
+3sp	section3dplan
+3pl	place3d
+3ph	place3dhide
+3ps	place3dshow
+3i	iso3d
+
+
+
+
