@@ -14,6 +14,8 @@
 
 class MyGraphicsScene;
 class QGraphicsItem;
+class QMenu;
+class QAction;
 class IAppContext;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -119,6 +121,21 @@ public:
     //   모따기로 보는 크기: 45° 는 최대 반지름의 30% 까지, 다른 각도는 10% 까지 (그보다 크면 원뿔 면 = 모양의 일부라 남김)
     //   rMax = 부품의 최대 반지름, keepR = 모따기 너머 원통 면 쪽 반지름 (남길 원)
     static bool isChamferFaceVertex(const QPolygonF &p, int k, double rMax, double *keepR = nullptr);
+
+    // 측면도에서 원으로 보이는 단면 꼭짓점 하나 (2026-12-27): x = 부품 좌표 축 방향 자리, r = 반지름,
+    //   visible = 보는 쪽(Left = -x 쪽, Right = +x 쪽)에서 이 회전체 자신에게 가려지지 않음
+    struct SideRing {
+        double x = 0.0;
+        double r = 0.0;
+        bool visible = true;
+    };
+    // 측면도 원 후보 전부 (숨은 원 포함) — 판에 합친 회전체를 판 투상도에 그릴 때 씀 (PartPlacement::drawInHousingView)
+    static QList<SideRing> sideRings(const QList<RevolveLoop> &loops, int kind);
+    // 회전체 부품의 투상도 선 (구멍 포함). 판을 합친 원기둥이면 합친 모양으로 (CylPlateView, 2026-12-27)
+    static ProjDrawing buildRevolve(MyGraphicsScene *scene, const QString &uuid, const QList<RevolveLoop> &loops, int kind,
+                                    const QPointF &a0, double angleDeg, double param, bool showHidden, bool noChamfer);
+    // 숨은선 레이어 이름 (없으면 만듦)
+    static QString hiddenLayerName(IAppContext *ctx);
 
     // 축 방향 단위벡터 u, 축 시작점 a0. 놓을 점 p → 투상 정렬된 뷰 기준
     //   측면: 중심 = 축선 위 (p 를 축선에 투영),  외형: 축 시작점을 축과 수직으로 p 까지 옮긴 점
@@ -255,6 +272,23 @@ public:
     // 오른쪽 클릭 메뉴의 [투상도 숨기기] 실행: undo 매크로 + 숨기기 + 명령창 안내
     static bool hideViewFromMenu(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
                                  const QString &viewId);
+    // 오른쪽 클릭 메뉴에 [숨은선 숨기기]·[숨은선 보이기] 넣기 (2026-12-28). 지금 상태와 같은 쪽은 못 고르게 끔.
+    //   투상도 기록이 없으면 넣지 않고 두 포인터는 nullptr
+    // 정면도(단면) 숨은선 끄기 (2026-12-28, 사용자 요청: 측면도에 좌우 구멍을 넣으면 정면 단면에 숨은선이 생김)
+    //   부품 묶음(합친 판 + 합친 회전체) 기록의 "NoFrontHidden". 켜면 옆면 구멍의 숨은선·중심선과 가려진 돌기 선을 정면에 그리지 않음
+    //   (단면에 걸린 구멍 단면·해치, 다른 투상도, 3D 는 그대로)
+    static bool frontHiddenOff(MyGraphicsScene *scene, const QString &partUuid);
+    // 정면을 함께 쓰는 부품들 (합친 판 A 먼저, 그 다음 제자리 회전체. 안 합친 부품은 자기 하나) / 그 정면 다시 그리기 (2026-12-29)
+    static QStringList frontOwnerIds(MyGraphicsScene *scene, const QString &partUuid);
+    static void regenerateFront(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid);
+    static void addFrontHiddenActions(QMenu &menu, MyGraphicsScene *scene, const QString &partUuid, QAction *&hideAct,
+                                      QAction *&showAct);
+    static bool setFrontHidden(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid, bool show);
+    static void addHiddenLineActions(QMenu &menu, MyGraphicsScene *scene, const QString &partUuid, const QString &viewId,
+                                     QAction *&hideAct, QAction *&showAct);
+    // 그 투상도만 숨은선(점선)을 끄거나 켬: 뷰 기록 "hidden" 변경 + 다시 그리기 (실행 취소 한 번). 정면은 해당 없음
+    static bool setHiddenLinesFromMenu(IAppContext *ctx, MyGraphicsScene *scene, const QString &partUuid,
+                                       const QString &viewId, bool show);
     // 숨긴 투상도 목록
     static QList<ConcealedView> concealedViews(MyGraphicsScene *scene);
     // 숨긴 측면도 안 구멍(HoleItem)의 보이기 상태를 기록에 맞춤 (도면 불러온 뒤·숨기기/보이기·실행 취소 때)
@@ -264,6 +298,9 @@ public:
     // 실행 취소 때만 숨김을 다시 계산 (처음 할 때·다시 실행 때는 아무것도 안 함) — 매크로 맨 앞에 넣어
     //   실행 취소의 마지막 단계에서 기록이 모두 되돌려진 뒤 숨김을 맞춘다. 처음 할 때 무거운 계산을 한 번 아낌
     static void pushApplyConcealedOnUndo(QUndoStack *undo, MyGraphicsScene *scene);
+    // 회전체를 합친 판이 있는 도면이면 위와 같음 — 돌기를 만들고·옮기고·지우는 매크로 맨 앞에 넣어, 실행 취소 끝에
+    //   정면 단면의 원래 선·해칭 숨김을 되살아난 기록에 맞춤 (2026-12-28)
+    static void guardFrontSection(QUndoStack *undo, MyGraphicsScene *scene);
 
     // ── MOVE 로 투상도 옮기기 (2026-12-05, 사용자 보고: 측면도를 MOVE 로 옮겨도 다음 다시 그리기 때 제자리로) ──
     //   뷰 자리는 기록(ax/ay, 부품 기준점에서 잰 값)이 정하므로, 뷰 선을 통째로 옮기면 기록도 같이 옮긴다.

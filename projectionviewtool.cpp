@@ -187,7 +187,7 @@ QPainterPath ProjectionViewTool::previewAt(double param)
         // 판(하우징)이면 지나가는·합친 회전체 배치의 선·원도 미리보기에 (실제 그리기 drawView 와 같은 선, 2026-12-04)
         if (m_plate)
             PartPlacement::drawInHousingView(getContext(), m_scene, m_part, QString(), m_kind, param, QString(),
-                                             &m_previewPath, m_noChamfer);
+                                             &m_previewPath, m_noChamfer, m_hidden);
         m_previewParam = param;
         m_previewKey = key;
         return m_previewPath;

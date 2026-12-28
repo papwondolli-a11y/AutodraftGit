@@ -1,4 +1,5 @@
 #include "propertydock.h"
+#include "viewedits.h"
 #include "extrudefeature.h"
 #include "mechpartdata.h"
 #include "shaftpick.h"
@@ -670,7 +671,12 @@ void PropertyDock::updateDisplay() {
                 QComboBox *combo = new QComboBox(m_topTable);
                 if (m_appContext && m_appContext->layerManager()) {
                     QList<Layer> layers = m_appContext->layerManager()->getAllLayers();
-                    for (int j = 0; j < layers.size(); ++j) combo->addItem(layers[j].name());
+                    for (int j = 0; j < layers.size(); ++j) {
+                        // 레이어 색상 아이콘 — 다른 객체의 레이어 콤보와 같게 (스플라인 등, 2026-12-29)
+                        QPixmap px(16, 16);
+                        px.fill(layers[j].color());
+                        combo->addItem(QIcon(px), layers[j].name());
+                    }
                 }
                 combo->setCurrentText(value.toString());
                 m_topTable->setCellWidget(row, 1, combo);
@@ -684,7 +690,12 @@ void PropertyDock::updateDisplay() {
                 combo->addItem(tr(" 현재 레이어 "), "");
                 if (m_appContext && m_appContext->layerManager()) {
                     QList<Layer> layers = m_appContext->layerManager()->getAllLayers();
-                    for (int j = 0; j < layers.size(); ++j) combo->addItem(layers[j].name(), layers[j].name());
+                    for (int j = 0; j < layers.size(); ++j) {
+                        // 레이어 색상 아이콘 — 다른 객체의 레이어 콤보와 같게 (스플라인 등, 2026-12-29)
+                        QPixmap px(16, 16);
+                        px.fill(layers[j].color());
+                        combo->addItem(QIcon(px), layers[j].name(), layers[j].name());
+                    }
                 }
                 int idx = combo->findData(value.toString());
                 combo->setCurrentIndex(idx >= 0 ? idx : 0);
@@ -1091,6 +1102,10 @@ void PropertyDock::onLayerChanged(const QString &layerName) {
 
         if (m_appContext->undoStack()) m_appContext->undoStack()->beginMacro(tr("Change Layer"));
 
+        // 자동으로 그린 투상도·정면 선이면 바꾼 레이어를 기억 (다시 그리기·숨은선 숨기기에도 유지, 2026-12-29)
+        QList<QGraphicsItem *> changed;
+        QStringList oldLayers;
+        MyGraphicsScene *changedScene = nullptr;
         for (int i = 0; i < m_selectedItems.size(); ++i) {
             if (CadItem *ci = dynamic_cast<CadItem *>(m_selectedItems[i])) {
                 QString oldLayer = ci->layerName();
@@ -1098,6 +1113,9 @@ void PropertyDock::onLayerChanged(const QString &layerName) {
                 if (auto *scene = dynamic_cast<MyGraphicsScene *>(ci->scene())) {
                     if (m_appContext->undoStack()) {
                         m_appContext->undoStack()->push(new ChangeLayerCommand(scene, ci, oldLayer, layerName, oldPen, pen));
+                        changed << ci;
+                        oldLayers << oldLayer;
+                        changedScene = scene;
                     } else {
                         ci->setLayerName(layerName);
                         ci->setPen(pen);
@@ -1106,6 +1124,7 @@ void PropertyDock::onLayerChanged(const QString &layerName) {
                 }
             }
         }
+        ViewEdits::recordLayers(m_appContext, changedScene, changed, oldLayers);
         if (m_appContext->undoStack()) m_appContext->undoStack()->endMacro();
     }
 }

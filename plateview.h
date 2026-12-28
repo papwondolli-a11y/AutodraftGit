@@ -47,11 +47,51 @@ public:
         double wCut = 0.0;       // 절단 높이의 법선 방향 위치 w = (P − a0)·n
     };
 
+    // 원형 돌기 (둘레 R 용, 2026-12-28). 점 = a0 + n·w + u·s, 깊이 Z. 축 = (cs, cz) 를 지나는 법선 방향
+    struct RoundBoss {
+        QString uuid, name;
+        QPointF a0, n, u;
+        double cs = 0.0, cz = 0.0;
+        double r = 0.0;          // 바깥 반지름
+        double inner = 0.0;      // 같은 중심의 안쪽 원 반지름 (0 = 없음)
+        double x0 = 0.0, base = 0.0, top = 0.0;   // 시작(판 속) · 받침 면 · 윗면의 w
+        double footR = 0.0, topR = 0.0;
+        bool roundSeat = false;                   // 둥근 회전체 면 위 (바닥 R 은 foot 모양)
+        QSharedPointer<const RoundFoot> foot;
+    };
+    // 둥근 회전체 면 위 돌기의 바닥 R 모양. 만들 수 없으면 null 과 이유(why)
+    static QSharedPointer<const RoundFoot> roundFoot(MyGraphicsScene *scene, const QString &plate, const RoundBoss &b,
+                                                     double r, QString &why);
+    // foot 의 (s, z) 자리에 있는 살의 높이 범위. 살이 없으면 false
+    static bool footSpan(const RoundFoot &f, double s, double z, double &lo, double &hi);
+    // 높이 w 에서 자른 바닥 R 의 둘레 (축에서 (s, z))
+    static QPolygonF footLevel(const RoundFoot &f, double r, double w);
+    // 자른 모양: 축에서 z = d 로 자름(alongZ = false, 점 = (s, w)) / s = d 로 자름(alongZ = true, 점 = (z, w))
+    static QList<QPolygonF> footSlice(const RoundFoot &f, double r, double d, bool alongZ);
+    // 돌기가 원형인가 (바깥 고리가 원이고 안쪽 고리는 없거나 같은 중심의 원)
+    static bool roundBoss(const ExtrudeInfo &b, RoundBoss &out);
+    // 옆모습: x0 에서 윗면까지 (w, 반지름). steps = 1/4 원호를 나누는 수
+    static QList<QPointF> roundProfile(const RoundBoss &b, int steps = 12);
+    // 축에서 dz 만큼 떨어진 평면으로 자른 정면 모양 (도면 좌표). alongZ = s 방향으로 떨어진 평면 (가로 = Z)
+    static QPainterPath roundSection(const RoundBoss &b, double dz, bool alongZ = false);
+    // 이 R 을 넣을 수 있는가 (높이·안쪽 원·받침 면 끝·옆 돌기). 안 되면 why
+    static bool roundFits(MyGraphicsScene *scene, const QString &plate, const RoundBoss &b, double footR, double topR,
+                          QString &why);
+    // 두 선(뷰 태그 va·vb)의 교점 corner 가 원형 돌기의 옆모습 모서리인가. foot = 바닥(true)/윗변(false)
+    static bool roundCornerAt(MyGraphicsScene *scene, const QString &va, const QString &vb, const QLineF &la,
+                              const QLineF &lb, const QPointF &corner, QString &plate, RoundBoss &out, bool &foot);
+    // 투상도에 원형 돌기 R 호를 그림 (정면·측면 — 보는 방향이 돌기 축과 수직인 뷰만)
+    static void addFootArcs(ProjDrawing &d, int kind, const QPointF &a0, double param, bool showHidden,
+                            const QList<ExtrudeInfo> &bosses);   // 둥근 면 위의 바닥 R
+    static void addRoundArcs(ProjDrawing &d, int kind, const QPointF &a0, double param, bool showHidden,
+                             const QList<ExtrudeInfo> &bosses);
     static bool isPlate(MyGraphicsScene *scene, const QString &uuid);
     // 판 단면(도면 좌표 고리 + Z 범위)과 투상 기준
     static bool frame(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &ei, QPointF &a0, QPointF &ref);
     // 판의 측면·평면 투상도 기록 (정면 기록 제외)
     static QList<FaceView> views(MyGraphicsScene *scene, const QString &uuid);
+    // 고리 꼭짓점 k 가 진짜 꺾인 모서리인가 (원·호를 쪼갠 꼭짓점이면 아님) — 원기둥+판 투상도(CylPlateView)도 씀
+    static bool isCreaseVertex(const QPolygonF &ring, int k);
     // 판의 모든 구멍
     static QList<PlateHole> holes(MyGraphicsScene *scene, const QString &uuid);
     // holes 의 실제 계산 (holes 는 하우징 갱신 중이면 결과를 캐시해 다시 씀)

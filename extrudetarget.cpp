@@ -1,4 +1,5 @@
 #include "extrudetarget.h"
+#include "outlinekeep.h"
 
 #include "cadcommands.h"
 #include "iappcontext.h"
@@ -8,6 +9,7 @@
 #include "partplacement.h"
 #include "plateview.h"
 #include "projectionview.h"
+#include "revolvecore.h"
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
 
@@ -63,6 +65,24 @@ bool plateFace(MyGraphicsScene *scene, const ExtrudeTarget &t, PlateView::FaceVi
     return false;
 }
 
+// 회전체 평면도 후보 (판에 합치지 않은 회전체, 2026-12-29)
+void addRevolveTops(MyGraphicsScene *scene, const QPointF &pos, QList<ExtrudeTarget> &out)
+{
+    const QList<RevolveCore::TopView> tops = RevolveCore::topViewsAt(scene, pos);
+    for (int i = 0; i < tops.size(); ++i) {
+        ExtrudeTarget t;
+        t.type = ExtrudeTarget::PlateFace;
+        t.host = tops.at(i).revolve;
+        t.revolveTop = tops.at(i).revolve;
+        t.hostName = scene->symbolRegistry()->symbolInfo(t.host).name;
+        t.viewId = tops.at(i).viewId;
+        t.viewKind = ProjectionView::Top;
+        t.viewName = ProjectionView::kindName(t.viewKind);
+        t.outline.addRect(tops.at(i).rect);
+        out << t;
+    }
+}
+
 // 돌출(파내기)이 진행하는 방향 (도면 안 단위 벡터). 도면에 수직(Z)이면 (0,0)
 QPointF drawingDirection(MyGraphicsScene *scene, const ExtrudeTarget &t, bool cut)
 {
@@ -74,6 +94,8 @@ QPointF drawingDirection(MyGraphicsScene *scene, const ExtrudeTarget &t, bool cu
         const double r = qDegreesToRadians(ang), s = (t.viewKind == ProjectionView::Left) ? 1.0 : -1.0;
         return QPointF(s * std::cos(r), s * std::sin(r));
     }
+    if (!t.revolveTop.isEmpty())
+        return QPointF(0.0, cut ? -1.0 : 1.0);          // 회전체 평면도: 위에서 봄
     if (t.type == ExtrudeTarget::PlateFace) {
         PlateView::FaceView fv;
         if (plateFace(scene, t, fv))
@@ -133,7 +155,7 @@ struct SideCandidate {
 bool closerSide(const SideCandidate &a, const SideCandidate &b) { return a.dist < b.dist; }
 
 // 모든 회전체 측면도 — 가까운 순. 공간과 떨어져 있으면 away (자동 판단 findHostView 와 같은 기준)
-void addRevolveSides(MyGraphicsScene *scene, const QPainterPath &region, QList<ExtrudeTarget> &out)
+void addRevolveSides(MyGraphicsScene *scene, const QPainterPath &region, QList<ExtrudeTarget> &out, bool keep = false)
 {
     const QRectF rb = region.boundingRect();
     const double size = std::max(rb.width(), rb.height());
@@ -142,7 +164,10 @@ void addRevolveSides(MyGraphicsScene *scene, const QPainterPath &region, QList<E
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         if (it.value().type != QLatin1String("MechRevolve"))
             continue;
-        const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, it.key());
+        QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, it.key());
+        const int own = svs.size();
+        if (keep)                                       // 윤곽 남기기: 합친 판의 측면도도
+            svs << PartPlacement::mergedSideViews(scene, it.key());
         for (int i = 0; i < svs.size(); ++i) {
             SideCandidate c;
             ExtrudeTarget &t = c.target;
@@ -153,6 +178,7 @@ void addRevolveSides(MyGraphicsScene *scene, const QPainterPath &region, QList<E
             t.viewKind = svs.at(i).kind;
             t.viewName = ProjectionView::kindName(t.viewKind);
             t.concealed = svs.at(i).concealed;
+            t.keepOnly = i >= own;
             t.outline.addEllipse(svs.at(i).center, svs.at(i).rMax, svs.at(i).rMax);
             c.dist = QLineF(svs.at(i).center, rb.center()).length();
             t.away = c.dist > svs.at(i).rMax + size;
@@ -262,6 +288,7 @@ QList<ExtrudeTarget> ExtrudeTargets::forExtrude(MyGraphicsScene *scene, const QP
     if (!scene || region.isEmpty())
         return out;
     addPlateFaces(scene, region.boundingRect().center(), out);
+    addRevolveTops(scene, region.boundingRect().center(), out);
     addRevolveSides(scene, region, sides);
     // 없음 — 이미 돌출된 판 위에 그린 공간이면 시작 Z = 그 판(겹치면 가장 앞)의 윗면
     //   지금 고른 공간과 같은 공간인 판은 뺀다: 그 판은 "아래 판"이 아니라 같은 스케치의 옛 기록
@@ -292,12 +319,14 @@ QList<ExtrudeTarget> ExtrudeTargets::forExtrude(MyGraphicsScene *scene, const QP
     return out;
 }
 
-QList<ExtrudeTarget> ExtrudeTargets::forCut(MyGraphicsScene *scene, const QPainterPath &region, const QPointF &probe)
+QList<ExtrudeTarget> ExtrudeTargets::forCut(MyGraphicsScene *scene, const QPainterPath &region, const QPointF &probe,
+                                             bool canKeep)
 {
     QList<ExtrudeTarget> sides, out;
     if (!scene || region.isEmpty())
         return out;
     addPlateFaces(scene, probe, out);
+    addRevolveTops(scene, probe, out);
     const QString plate = PlateView::plateAt(scene, probe, true);
     ExtrudeInfo pe;
     if (!plate.isEmpty() && ExtrudeFeature::resolve(scene, plate, pe)) {
@@ -309,7 +338,7 @@ QList<ExtrudeTarget> ExtrudeTargets::forCut(MyGraphicsScene *scene, const QPaint
         t.outline = ringsOutline(pe.rings);
         out << t;
     }
-    addRevolveSides(scene, region, sides);
+    addRevolveSides(scene, region, sides, canKeep);
     // 파낼 공간 근처에 부품이 하나도 없으면 빈 목록 (지금처럼 "파낼 부품을 찾지 못함")
     bool any = !out.isEmpty();
     for (int i = 0; i < sides.size() && !any; ++i)
@@ -397,7 +426,7 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
             (forward ? x1 : x0) = forward ? xmax : xmin;
         if (x1 - x0 < 1e-6)
             return out;
-        const QList<ProjectionView::SideViewInfo> svs = ProjectionView::sideViews(scene, t.host);
+        const QList<ProjectionView::SideViewInfo> svs = OutlineKeep::sideViews(scene, t.host);
         const QList<QPolygonF> polys = region.toSubpathPolygons();
         for (int i = 0; i < svs.size(); ++i) {
             if (svs.at(i).viewId != t.viewId)
@@ -420,6 +449,24 @@ QList<QGraphicsItem *> ExtrudeTargets::addPreview(MyGraphicsScene *scene, const 
                     y1 = std::max(y1, dn);
                 }
         }
+    } else if (!t.revolveTop.isEmpty()) {
+        // 회전체 평면도: 아직 판이 없으므로 그 자리 회전체 윗면에서 바로 계산 (등록 때와 같은 자리)
+        const QList<RevolveCore::TopView> tops = RevolveCore::topViewsAt(scene, t.outline.boundingRect().center());
+        for (int i = 0; i < tops.size(); ++i)
+            if (tops.at(i).viewId == t.viewId)
+                a0 = tops.at(i).a0;
+        const double top = RevolveCore::outerRadius(scene, t.revolveTop, rb.left(), rb.right());
+        ang = 90.0;                                     // 진행 방향 = +Y, 가로 = −X
+        forward = !v.cut && !v.fromEnd;
+        if (v.cut) {
+            x0 = v.through ? -top : top - v.depth;
+            x1 = top;
+        } else {
+            x0 = v.fromEnd ? -top + v.offset : top;
+            x1 = x0 + v.depth;
+        }
+        y0 = a0.x() - rb.right();
+        y1 = a0.x() - rb.left();
     } else {
         ExtrudeInfo info;
         info.cut = v.cut;
@@ -524,6 +571,16 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
         return;
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     QUndoStack *undo = ctx->undoStack();
+    // 회전체 심(RevolveCore)이면 심으로 합치려고 만든 회전체 배치도 함께 (2026-12-29)
+    const QString coreOf = RevolveCore::coreOf(scene, uuid);
+    if (!coreOf.isEmpty()) {
+        const QStringList pls = PartPlacement::placements(scene);
+        for (int i = 0; i < pls.size(); ++i) {
+            const QMap<QString, QVariant> pp = scene->symbolRegistry()->symbolInfo(pls.at(i)).props;
+            if (pp.value(QStringLiteral("Source")).toString() == coreOf && pp.value(QStringLiteral("BoolInto")).toString() == uuid)
+                PartPlacement::removePlacement(ctx, scene, pls.at(i));
+        }
+    }
     const SymbolInfo si = reg->symbolInfo(uuid);
     // 새 부품(판)이면 붙은 돌기·파내기와 투상도 선도 지움 (남기면 주인 없는 선이 됨)
     QStringList gone;
@@ -546,6 +603,8 @@ void ExtrudeTargets::removeRecord(IAppContext *ctx, MyGraphicsScene *scene, cons
     const bool kept = si.props.value(QStringLiteral("KeepInside")).toBool();
     if (kept)
         ProjectionView::pushApplyConcealed(undo, scene);
+    else
+        ProjectionView::guardFrontSection(undo, scene);
     for (int i = 0; i < gone.size(); ++i) {
         const SymbolInfo gi = reg->symbolInfo(gone.at(i));
         if (undo)
@@ -608,6 +667,12 @@ int ExtrudeTargets::purgeDeadPlates(IAppContext *ctx, MyGraphicsScene *scene, co
         }
         QStringList gone = ExtrudeFeature::attachedTo(scene, dead.at(i));
         gone << dead.at(i);
+        const QString coreOf = si.props.value(QStringLiteral("CoreOf")).toString();
+        const QStringList pls = coreOf.isEmpty() ? QStringList() : PartPlacement::placements(scene);
+        for (int k = 0; k < pls.size(); ++k)            // 심으로 합친 회전체 배치도
+            if (reg->symbolInfo(pls.at(k)).props.value(QStringLiteral("BoolInto")).toString() == dead.at(i) &&
+                reg->symbolInfo(pls.at(k)).props.value(QStringLiteral("Source")).toString() == coreOf)
+                gone << pls.at(k);
         for (int k = 0; k < gone.size(); ++k)
             if (reg->hasSymbol(gone.at(k)))
                 reg->unregisterSymbol(gone.at(k));
@@ -673,6 +738,11 @@ int ExtrudeTargets::purgeDeadRevolves(IAppContext *ctx, MyGraphicsScene *scene, 
                 PartPlacement::removePlacement(ctx, scene, pls.at(k));   // 판 합치기 목록·하우징 구멍도 정리
         if (reg->hasSymbol(dead.at(i)))
             removeRecord(ctx, scene, dead.at(i));
+        // 이 회전체에 돌기를 붙이려고 만든 심(RevolveCore)과 거기 붙은 돌기·투상도도 (2026-12-29)
+        const QMap<QString, SymbolInfo> left = reg->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = left.constBegin(); it != left.constEnd(); ++it)
+            if (it.value().props.value(QStringLiteral("CoreOf")).toString() == dead.at(i) && reg->hasSymbol(it.key()))
+                removeRecord(ctx, scene, it.key());
     }
     return dead.size();
 }

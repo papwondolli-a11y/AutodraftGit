@@ -417,6 +417,7 @@ void SelectTool::keyPress(QKeyEvent *event) {
           gone << item;
         const QSet<QString> touched = ProjectionView::viewIdsOf(gone);
         ctx->undoStack()->beginMacro("Delete Items");
+        ProjectionView::guardFrontSection(ctx->undoStack(), m_scene);
         for (auto item : std::as_const(topSelected)) {
           ctx->undoStack()->push(new RemoveEntityCommand(m_scene, item));
         }

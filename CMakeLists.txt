@@ -279,6 +279,9 @@ set(SOURCES
     borechamfer.cpp
     extrudetarget.cpp
     outlinekeep.cpp
+    viewedits.cpp
+    revolvecore.cpp
+    cylplateview.cpp
     extrudealigndialog.cpp
     sectionviewtool.cpp
     depthmovetool.cpp
@@ -663,6 +666,9 @@ set(HEADERS
     borechamfer.h
     extrudetarget.h
     outlinekeep.h
+    viewedits.h
+    revolvecore.h
+    cylplateview.h
     extrudealigndialog.h
     sectionviewtool.h
     depthmovetool.h

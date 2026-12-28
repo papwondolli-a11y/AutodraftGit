@@ -1,4 +1,5 @@
 #include "trimtool.h"
+#include "viewedits.h"
 #include "appcontext.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -822,6 +823,8 @@ bool TrimTool::executeTrim(CadItem *targetItem,
     auto curPen = targetItem->pen();
 
     QUndoStack *undoStack = (m_appContext) ? m_appContext->undoStack() : nullptr;
+    // 자동으로 그린 투상도·정면 선이면 자른 구간을 기억해 다시 그려도 유지 (2026-12-29)
+    ViewEditScope edits(m_appContext, m_scene, QList<QGraphicsItem *>() << targetItem);
     if (undoStack) {
         undoStack->beginMacro(tr("Trim"));
         undoStack->push(new RemoveEntityCommand(m_scene, targetItem));
@@ -929,6 +932,7 @@ bool TrimTool::executeTrim(CadItem *targetItem,
         }
     }
 
+    edits.commit();
     if (undoStack) {
         undoStack->endMacro();
     }

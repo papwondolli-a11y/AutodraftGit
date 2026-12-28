@@ -18,6 +18,7 @@
 #include "shaftpick.h"
 #include "bearinginserttool.h"
 #include "projectionview.h"
+#include "revolvecore.h"
 #include "outlinekeep.h"
 #include "drawingsettingscommand.h"
 #include "extrudefeature.h"
@@ -4176,6 +4177,7 @@ QJsonObject AiBridgeServer::toolEraseEntities(const QJsonObject &args) {
   const QSet<QString> touched = ProjectionView::viewIdsOf(gone);
   if (m_ctx->undoStack()) {
     m_ctx->undoStack()->beginMacro(QStringLiteral("AI: erase_entities"));
+    ProjectionView::guardFrontSection(m_ctx->undoStack(), scene);
     for (int i = 0; i < gone.size(); ++i)
       m_ctx->undoStack()->push(new RemoveEntityCommand(scene, gone.at(i)));
   }
@@ -7377,11 +7379,19 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
       where = ProjectionView::kindName(cfv.kind);
       cuuid = ExtrudeFeature::registerPlateBoss(scene, cundo, chost, cfv.viewId, cfv.kind, box, picks, region, cname,
                                                 cdepth, false, &cerr, true, through);
+    } else if (!keepInside && !RevolveCore::topViewsAt(scene, cc).isEmpty()) {
+      // 회전체 하나뿐인 부품의 평면도 (2026-12-29)
+      const RevolveCore::TopView tv = RevolveCore::topViewsAt(scene, cc).first();
+      where = ProjectionView::kindName(ProjectionView::Top);
+      chost = RevolveCore::ensure(m_ctx, scene, tv.revolve, &cerr);
+      if (!chost.isEmpty())
+        cuuid = ExtrudeFeature::registerPlateBoss(scene, cundo, chost, tv.viewId, ProjectionView::Top, box, picks, region,
+                                                  cname, cdepth, false, &cerr, true, through);
     } else if (!keepInside && !(chost = PlateView::plateAt(scene, cc, true)).isEmpty()) {
       where = QStringLiteral("정면");
       cuuid = ExtrudeFeature::registerPlateFrontCut(scene, cundo, chost, box, picks, region, cname, cdepth, through,
                                                     &cerr);
-    } else if (ExtrudeFeature::findHostView(scene, region, chost, cview, ckind)) {
+    } else if (ExtrudeFeature::findHostView(scene, region, chost, cview, ckind, keepInside)) {
       where = ProjectionView::kindName(ckind);
       cuuid = ExtrudeFeature::registerExtrude(scene, cundo, chost, cview, ckind, box, picks, region, cname,
                                               args.value(QStringLiteral("offset")).toDouble(0.0), cdepth, false, &cerr,
@@ -7394,6 +7404,10 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
     }
     if (!cuuid.isEmpty())
       ProjectionView::regeneratePart(m_ctx, scene, chost);
+    const QStringList cplates =
+        (keepInside && !cuuid.isEmpty()) ? PartPlacement::platesOfRevolve(scene, chost) : QStringList();   // 합친 판의 투상도
+    for (int i = 0; i < cplates.size(); ++i)
+      ProjectionView::regeneratePart(m_ctx, scene, cplates.at(i));
     if (cundo)
       cundo->endMacro();
     if (cuuid.isEmpty())
@@ -7418,11 +7432,25 @@ QJsonObject AiBridgeServer::toolCreateExtrude(const QJsonObject &args) {
   {
     QString plate;
     PlateView::FaceView fv;
-    if (!forceStandalone && PlateView::viewAt(scene, region.boundingRect().center(), plate, fv)) {
+    const QPointF rc = region.boundingRect().center();
+    const bool onPlate = !forceStandalone && PlateView::viewAt(scene, rc, plate, fv);
+    const QList<RevolveCore::TopView> tops =
+        (forceStandalone || onPlate) ? QList<RevolveCore::TopView>() : RevolveCore::topViewsAt(scene, rc);
+    if (onPlate || !tops.isEmpty()) {
       QUndoStack *bundo = m_ctx->undoStack();
       if (bundo)
         bundo->beginMacro(QStringLiteral("돌출"));
       QString berr;
+      if (!onPlate) {                                  // 회전체 하나뿐인 부품의 평면도 (2026-12-29)
+        plate = RevolveCore::ensure(m_ctx, scene, tops.first().revolve, &berr);
+        fv.viewId = tops.first().viewId;
+        fv.kind = ProjectionView::Top;
+        if (plate.isEmpty()) {
+          if (bundo)
+            bundo->endMacro();
+          return fail(berr);
+        }
+      }
       const QString buuid = ExtrudeFeature::registerPlateBoss(
           scene, bundo, plate, fv.viewId, fv.kind, box, picks, region,
           args.value(QStringLiteral("name")).toString(QStringLiteral("돌기")),
@@ -7566,10 +7594,10 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
     return fail(QStringLiteral("a = 남길 판 안의 점, b = 도구 판 안의 점 [x, y] 가 필요합니다."));
   // 판 고르기는 BoolTool 과 같은 규칙 (섬도 판으로 봄, 겹치면 가장 앞 판)
   //   A = 합친 부품이면 묶음 A, B = A 묶음의 판은 빼고 찾음 (A 속에 묻힌 빼기용 판도 고를 수 있게)
-  const QString a = SectionView::groupOf(scene, PlateView::plateAt(scene, pa, true));
+  QString a = SectionView::groupOf(scene, PlateView::plateAt(scene, pa, true));
   // A 자리에 판이 없고 단면 원기둥이면: 판 배치를 원기둥에 합치기·빼기 (BoolTool 과 같음, 2026-12-05)
   //   unmerge = true 면 그 원기둥에 합친 판 배치를 모두 풂 (원기둥 오른쪽 클릭 [합치기 풀기])
-  if (a.isEmpty()) {
+  if (a.isEmpty() && RevolveCore::coreAt(scene, pa).isEmpty()) {
     const QString cyl = CylinderPart::cylinderAt(scene, pa);
     if (!cyl.isEmpty()) {
       if (args.value(QStringLiteral("unmerge")).toBool()) {
@@ -7606,6 +7634,16 @@ QJsonObject AiBridgeServer::toolBoolParts(const QJsonObject &args) {
       r.insert(QStringLiteral("bIsPlacement"), true);
       r.insert(QStringLiteral("op"), opKey);
       return r;
+    }
+  }
+  // 회전체 심으로 만든 부품(평면도에 돌기를 붙인 회전체)이 끼면 그쪽이 늘 A — 어느 쪽을 a 로 주어도 합쳐짐 (2026-12-29)
+  if (args.value(QStringLiteral("op")).toString(QStringLiteral("union")) == QLatin1String("union")) {
+    const QString ca = RevolveCore::coreAt(scene, pa), cb = RevolveCore::coreAt(scene, pb);
+    if (a.isEmpty() && !ca.isEmpty())
+      a = ca;
+    else if (!cb.isEmpty() && cb != a && RevolveCore::coreOf(scene, a).isEmpty()) {
+      a = cb;
+      std::swap(pa, pb);
     }
   }
   QStringList aGroup{a};

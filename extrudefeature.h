@@ -9,7 +9,9 @@
 #include <QPolygonF>
 #include <QRectF>
 #include <QSet>
+#include <QSharedPointer>
 #include <QString>
+#include <QTransform>
 
 class MyGraphicsScene;
 class IAppContext;
@@ -36,6 +38,25 @@ struct SymbolInfo;
 //   파내기 (2026-11-23, props Cut / Through / PlateFront): 같은 공간 고르기로 재료를 뺀다.
 //     판 측면·보조 뷰 = 그 면에서 안쪽으로 (x = 표면 가장 깊은 곳 − Depth ~ 가장 앞, 관통 = 반대쪽 면까지),
 //     판 정면 = 앞면 Z = z1 에서 −Z 로 Depth (관통 = z0 까지), 회전체 측면도 = 돌출과 같은 범위의 홈.
+// 둥근 회전체 면 위 원형 돌기의 바닥 R (2026-12-28, 사용자 요청) — 돌기 옆면과 둥근 면에 함께 닿는 공(반지름 R)이
+//   돌기를 한 바퀴 돌며 지나간 자리. 평평한 바닥과 달리 방향(각)마다 접점 높이가 달라 격자로 갖는다.
+//   점 = 돌기 축에서 (s, z), 높이 w. 각 k 의 호: j = 0 이 돌기 옆면 접점, j = nv 가 둥근 면 접점
+struct RoundFoot {
+    struct P {
+        double s = 0.0, z = 0.0, w = 0.0;
+    };
+    int nu = 0, nv = 0;
+    double r = 0.0;                 // R
+    QList<P> pts;                   // nu × (nv + 1)
+    QList<double> low;              // 그 점 바로 아래 살의 밑면 (둥근 면 조금 속)
+    QList<P> centers;               // 각마다 공의 중심
+    double wTop = 0.0;              // 가장 높은 돌기 옆면 접점
+    double wLow = 0.0;              // 가장 낮은 밑면
+    double out = 0.0;               // 축에서 가장 먼 접점까지
+    const P &at(int k, int j) const { return pts.at(((k % nu + nu) % nu) * (nv + 1) + j); }
+    double lowAt(int k, int j) const { return low.at(((k % nu + nu) % nu) * (nv + 1) + j); }
+};
+
 struct ExtrudeInfo {
     QString uuid;
     QString name;
@@ -69,6 +90,14 @@ struct ExtrudeInfo {
     bool filletFront = false;  // 모서리 R: 정면도(단면 외형)에서 넣은 R — 앞뒤(Z)로 뻗은 모서리, rings = 도면 X, Y
     bool plateFront = false; // 판 정면(판 공간 안)에 그린 공간 → 앞면에서 −Z 로 파내기 (rings = 도면 X, Y)
     bool sketchConcealed = false; // 투상도 파내기가 바깥면으로 관통 → 스케치 선을 숨기고 그 뷰에 열린 변을 뺀 윤곽을 그림
+    bool revolveCore = false; // 회전체 재료 속에 묻힌 심 판 (RevolveCore) — 자기 모서리는 그리지 않음
+    bool occludeOnly = false; // 투상도 가림 판정에만 쓰는 입체 (판에 합친 회전체 몸통) — 모서리는 그리지 않음
+    // occludeOnly 회전체 토막의 정확한 모양 (rings 는 72각형 어림) — 판 선을 실제 원·윤곽 위에서 끊는 데 씀 (2026-12-28)
+    double bodyOut = 0.0;    // 바깥 반지름 (0 = 없음)
+    double bodyIn = 0.0;     // 안쪽 반지름
+    double bodyZ = 0.0;      // 축의 Z
+    QList<QList<QPolygonF>> bodyKeeps;   // 윤곽 남기기 고리들 (모두의 안쪽만 재료)
+    bool grown = false;      // 회전체 재료 속까지 늘린 판 (PartPlacement::growIntoRevolves) — 투상도에서 선 끝까지 촘촘히 판정
     bool cut = false;        // 파내기 (메뉴 "파내기", cut3d) — 3D 는 커터로 빼고, 투상도는 파낸 모서리
     bool through = false;    // 파내기: 관통 (판 반대쪽 면까지)
     bool keepInside = false; // 회전체 측면도 파내기: 고른 윤곽(rings) 바깥을 깎고 안쪽만 남김 (OutlineKeep, 2026-12-27)
@@ -76,6 +105,12 @@ struct ExtrudeInfo {
     // 판 돌기 "안쪽에서 시작" (2026-12-24, 사용자 요청: 측면도에 그린 리브를 보스 가운데에):
     //   판 표면이 아니라 부품의 보는 쪽 끝면에서 offset 만큼 들어간 곳부터 안쪽으로 depth (props FromEnd, Offset)
     bool fromEnd = false;
+    // 원형 돌기의 둘레 R (2026-12-28, 사용자 요청: 원기둥 돌출의 둘레면과 바닥면 사이 R) — 기록 props FootR·TopR.
+    //   돌기 기록에 값으로 적으므로 대칭 짝·이동·복사가 그대로 따라간다. 원형 돌기가 아니거나 높이에 안 맞으면 0
+    double footR = 0.0;      // 바닥 R (살 붙임, 바깥으로 footR 만큼 퍼짐)
+    double topR = 0.0;       // 윗변 R (깎음)
+    QSharedPointer<const RoundFoot> foot;   // 둥근 면 위의 바닥 R 모양 (roundSeat 이고 footR > 0 일 때)
+    bool roundSeat = false;  // 밑면을 둥근 회전체 면까지 내린 돌기 (2026-12-28) — 정면에서 회전체 단면 안의 선은 뺌
     QString host;            // 호스트 회전체 UUID (판 돌기면 판 UUID)
     QString viewId;          // 그린 측면도
     int viewKind = 0;        // ProjectionView::Left / Right
@@ -102,6 +137,10 @@ public:
     // resolve 의 실제 계산. resolve 는 하우징 갱신 중(PartPlacement 계산 캐시 범위)이면 결과를 캐시해 다시 씀
     //   (도면 선에서 판 공간을 다시 찾는 무거운 계산이 한 번의 갱신에 수십 번 불려 느렸음)
     static bool resolveUncached(MyGraphicsScene *scene, const QString &uuid, ExtrudeInfo &info);
+    // 원형 돌기 R 기록: key = "FootR"(바닥) / "TopR"(윗변), r = 0 이면 뺌. 대칭 짝(SymGroup)도 함께 (onlyThis 면 이 기록만).
+    //   값이 바뀐 기록 수를 돌려줌. 다시 그리기는 부르는 쪽에서
+    static int setRoundR(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid, const QString &key, double r,
+                         bool onlyThis = false);
     // 호스트에 붙은 돌출 UUID 들
     static QList<QString> attachedTo(MyGraphicsScene *scene, const QString &hostUuid);
 
@@ -146,8 +185,38 @@ public:
     // 옮기는 선 중 "옮기지 않는 다른 돌출·파내기의 경계"에도 쓰이는 선 (두 판이 한 변을 같이 쓰는 경우)
     //   — 이동 도구가 그 자리에 복사본을 남겨 남은 판의 경계가 끊기지 않게
     static QSet<QGraphicsItem *> sharedSketchLines(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved);
+    // ── 스케치 복사에 돌출·파내기 값이 따라가기 (2026-12-28, 사용자 요청: 구멍처럼 COPY 하면 속성도 복사) ──
+    //   복사할 선들이 어떤 돌출·파내기의 바깥 윤곽을 모두 덮으면 그 기록의 지금 모양을 담아 두고,
+    //   복사 뒤 같은 부품·같은 뷰 안이면 새 자리에 같은 값(깊이·관통·종류)으로 등록한다.
+    //   단독 판과 대칭 짝 기록은 대상이 아님
+    struct SketchCopy {
+        QString uuid;
+        QPainterPath region;                   // 함께 복사하는 고리만 (도면 좌표)
+        QRectF box;
+        QList<QPointF> picks;
+    };
+    static QList<SketchCopy> sketchesCopiedBy(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &copied);
+    // 복사한 선이 장면에 들어간 뒤 (undo 매크로 안에서). map = 원본 → 복사본 자리. 반환 = 만든 돌출·파내기 수
+    static int copySketches(IAppContext *ctx, MyGraphicsScene *scene, const QList<SketchCopy> &list,
+                            const QTransform &map);
+    // 붙여넣기: 원본 선 → 복사본 선 짝에 MECH_PASTE_EXTRUDE 표시 (Ctrl+C 때)
+    static void tagPasteSketches(MyGraphicsScene *scene, const QList<QPair<QGraphicsItem *, QGraphicsItem *>> &pairs);
+    // 옮기는 선 중 붙여넣은 스케치(아직 원본과 겹친 자리)가 통째로 든 것 — MOVE 뒤 copySketches 로 새로 만듦.
+    //   following = 원본 기록이 이미 따라가는 것 (새로 만들지 않음)
+    static QList<SketchCopy> pastedSketchesIn(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved,
+                                              const QStringList &following);
     static void outlinesMovedBy(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved,
                                 QMap<QString, QPointF> &records, QSet<QGraphicsItem *> &extra);
+    // 부품의 정면을 옮기면 측면도·평면도·단면은 기준점을 따라 같이 간다 → 그 뷰에 직접 그린 스케치·구멍과 돌출 기록도
+    //   같은 만큼 옮겨야 함 (2026-12-28 사용자 보고: 정면과 단면만 골라 옮기면 다리·돌기 스케치가 남아 모양이 깨짐)
+    struct ViewFollow {
+        QSet<QGraphicsItem *> items;    // 고르지 않았지만 함께 옮길 객체
+        QStringList viewIds;            // 부품을 따라가는 뷰들
+        bool rigid = false;             // 부품 전체가 그대로 평행이동 → 뷰 선도 옮기기만 하면 됨 (다시 계산 불필요)
+    };
+    // 아무것도 옮기기 전에, outlinesMovedBy 다음에 부를 것. records 에 그 뷰에 그린 돌출·파내기를 더한다
+    static ViewFollow viewFollowers(MyGraphicsScene *scene, const QSet<QGraphicsItem *> &moved,
+                                    QMap<QString, QPointF> &records);
     // 뷰를 숨기기 직전: 그 뷰에 그린 돌출·파내기의 기록을 지금 모양으로 맞춤 (숨긴 동안은 기록 모양을 쓰므로)
     static void freezeRegions(MyGraphicsScene *scene, QUndoStack *undo, const QString &host, const QString &viewId);
     // 숨긴 뷰에 그린 스케치 선들 (숨김 대상) — 판 자체의 윤곽·정면 파내기에도 쓰는 선은 뺌
@@ -186,6 +255,8 @@ public:
     // 맞춤 방식 글자 (가운데 맞춤 · 앞면 맞춤 · 뒷면 맞춤 · 앞면에서 N)
     static QString alignModeLabel(const QString &mode, double dist);
     // 합친 부품 묶음 A(판 A + 합친 판 B 들)의 전체 Z 범위 (빼기 판 제외). 깊이 맞춤 기준이 합친 부품이면 이 범위를 씀
+    // 경로 → 고리 목록 (바깥 반시계 · 안쪽 구멍 시계)
+    static QList<QPolygonF> pathRings(const QPainterPath &path);
     static bool groupZRange(MyGraphicsScene *scene, const QString &a, double &z0, double &z1);
     // 점 pos 를 덮는(또는 윤곽 tol 안) 판(단독 돌출) UUID — 여럿이면 가장 작은 판. exclude 는 뺌. 없으면 빈 문자열
     //   합친 부품(부품 합치기)은 묶음 전체를 한 판으로 보고 묶음 A 를 돌려줌 (위 판·아래 판 어디를 눌러도 같은 결과)
@@ -196,7 +267,7 @@ public:
 
     // 고른 공간(도면 좌표) 가운데에 가장 가까운 측면도 → 호스트·뷰. 없으면 false
     static bool findHostView(MyGraphicsScene *scene, const QPainterPath &region, QString &host, QString &viewId,
-                             int &viewKind);
+                             int &viewKind, bool keep = false);
 
     static QString registerExtrude(MyGraphicsScene *scene, QUndoStack *undo, const QString &host,
                                    const QString &viewId, int viewKind, const QRectF &box,

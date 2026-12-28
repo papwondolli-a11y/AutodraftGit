@@ -10,6 +10,7 @@
 #include "lineitem.h"
 #include "mygraphicsscene.h"
 #include "partplacement.h"
+#include "mechpartdata.h"
 #include "partsymmetry.h"
 #include "plateview.h"
 #include "projectionview.h"
@@ -514,6 +515,97 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
                                            CommandDock::Info);
     }
     return created.size();
+}
+
+void HoleSymLink::finishCopies(IAppContext *ctx, MyGraphicsScene *scene,
+                               const QList<QPair<QGraphicsItem *, QGraphicsItem *>> &pairs)
+{
+    if (!ctx || !scene)
+        return;
+    QList<HoleItem *> holes;
+    QRectF area;
+    QHash<QString, QString> groups;                     // 원본 구멍 묶음 → 복사본 묶음 (중심선)
+    for (int i = 0; i < pairs.size(); ++i) {
+        HoleItem *h = dynamic_cast<HoleItem *>(pairs.at(i).second);
+        if (!h || !h->scene())
+            continue;
+        holes << h;
+        const QString old = pairs.at(i).first ? pairs.at(i).first->data(HOLE_DATA_GROUP_ID).toString() : QString();
+        if (!old.isEmpty()) {
+            groups.insert(old, QUuid::createUuid().toString());
+            h->setData(HOLE_DATA_GROUP_ID, groups.value(old));
+        }
+        const QPointF p = scenePos(h);
+        const double r = std::max(1.0, h->holeData().outerRadius());
+        const QRectF b(p.x() - r, p.y() - r, 2.0 * r, 2.0 * r);
+        area = area.isNull() ? b : area.united(b);
+    }
+    if (holes.isEmpty())
+        return;
+    for (int i = 0; i < pairs.size(); ++i) {
+        if (!pairs.at(i).first || !dynamic_cast<LineItem *>(pairs.at(i).second))
+            continue;
+        const QString old = pairs.at(i).first->data(HOLE_DATA_GROUP_ID).toString();
+        if (groups.contains(old))
+            pairs.at(i).second->setData(HOLE_DATA_GROUP_ID, groups.value(old));
+    }
+    // 양쪽 짝을 함께 복사했으면 복사본끼리 짝으로 (새 자리에서도 서로 거울 자리일 때만)
+    if (holes.size() > 1 && !oneSideNow()) {
+        PartPlacement::CacheScope cache(scene);
+        for (int i = 0; i < holes.size(); ++i) {
+            const QPointF p = scenePos(holes.at(i));
+            const QList<QTransform> ts = mirrorsAt(scene, p);
+            for (int k = 0; k < ts.size(); ++k) {
+                const QPointF q = ts.at(k).map(p);
+                if (QLineF(p, q).length() < kSame)
+                    continue;
+                for (int m = 0; m < holes.size(); ++m) {
+                    if (m == i || QLineF(scenePos(holes.at(m)), q).length() >= kSame ||
+                        !holes.at(m)->data(HOLE_DATA_SYM_GROUP).toString().isEmpty() ||
+                        std::fabs(holes.at(m)->holeData().diameter - holes.at(i)->holeData().diameter) > 1e-6)
+                        continue;
+                    QString g = holes.at(i)->data(HOLE_DATA_SYM_GROUP).toString();
+                    if (g.isEmpty()) {
+                        g = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                        holes.at(i)->setData(HOLE_DATA_SYM_GROUP, g);
+                    }
+                    holes.at(m)->setData(HOLE_DATA_SYM_GROUP, g);
+                }
+            }
+        }
+    }
+    QRectF mirrored;
+    mirrorNew(ctx, scene, holes, &mirrored);
+    if (!mirrored.isNull())
+        area = area.united(mirrored);
+    ProjectionView::syncHoleLinks(ctx, scene, area);
+}
+
+QList<QPair<QGraphicsItem *, QGraphicsItem *>> HoleSymLink::pastedHolesIn(MyGraphicsScene *scene,
+                                                                          const QSet<QGraphicsItem *> &moved)
+{
+    QList<QPair<QGraphicsItem *, QGraphicsItem *>> out;
+    if (!scene)
+        return out;
+    QList<HoleItem *> pasted;
+    for (QSet<QGraphicsItem *>::const_iterator m = moved.constBegin(); m != moved.constEnd(); ++m) {
+        HoleItem *h = dynamic_cast<HoleItem *>(*m);
+        if (h && h->data(MECH_PASTE_EXTRUDE).toString() == QLatin1String("hole"))
+            pasted << h;
+    }
+    if (pasted.isEmpty())
+        return out;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < pasted.size(); ++i)
+        for (int k = 0; k < items.size(); ++k) {
+            const HoleItem *o = dynamic_cast<const HoleItem *>(items.at(k));
+            if (!o || o == pasted.at(i) || moved.contains(items.at(k)) ||
+                QLineF(scenePos(o), scenePos(pasted.at(i))).length() >= kSame)
+                continue;
+            out << qMakePair(static_cast<QGraphicsItem *>(nullptr), static_cast<QGraphicsItem *>(pasted.at(i)));
+            break;
+        }
+    return out;
 }
 
 QPainterPath HoleSymLink::withMirrors(MyGraphicsScene *scene, const QPainterPath &ghost, const QPointF &pos,

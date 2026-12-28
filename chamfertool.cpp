@@ -1,4 +1,5 @@
 #include "chamfertool.h"
+#include "viewedits.h"
 #include "appcontext.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -452,6 +453,7 @@ void ChamferTool::executeChamfer(CadItem *item1, CadItem *item2,
         QUndoStack *stack = m_appContext->undoStack();
         if (stack)
             stack->beginMacro("Chamfer");
+        ViewEditScope edits(m_appContext, m_scene, QList<QGraphicsItem *>() << item1 << item2);   // 자동으로 그린 선이면 기억 (2026-12-29)
 
         bool isFirstEnd1 = (MyMath::dotProduct(l1->start - P, d1) < MyMath::dotProduct(l1->end - P, d1));
         QPointF oldPos1 = isFirstEnd1 ? l1->start.toPointF() : l1->end.toPointF();
@@ -484,6 +486,7 @@ void ChamferTool::executeChamfer(CadItem *item1, CadItem *item2,
             }
         }
 
+        edits.commit();
         if (stack) stack->endMacro();
 
         item1->setGripsEnabled(true);

@@ -510,7 +510,7 @@ static bool pathOutlineIntersectsRect(const QPainterPath &path,
 }
 
 // 선으로만 보이는 곡선 객체(원·호·타원·스플라인·폴리선·구멍)인지.
-// 문자·치수·해치·블록은 속까지 객체로 보므로 여기 넣지 않는다.
+// 문자·치수·블록은 속까지 객체로 보므로 여기 넣지 않는다. (해치는 hatchIntersectsRect)
 static bool isCurveOutlineItem(const CadItem *item) {
   const MyEntity *ent = item->getEntityData();
   if (!ent)
@@ -528,6 +528,37 @@ static bool isCurveOutlineItem(const CadItem *item) {
   }
 }
 
+// 해치가 사각형 r과 실제로 만나는지: 경계선이 닿거나, r이 해치 속에 완전히 들어감.
+// 십자처럼 속이 빈 경계상자로 판정하면 닿지 않은 해치까지 선택된다. (2026-12-28)
+static bool hatchIntersectsRect(const CadItem *item, const QRectF &r) {
+  const QPainterPath path = item->geometryPath();
+  const QTransform tr = item->sceneTransform();
+  if (pathOutlineIntersectsRect(path, tr, r))
+    return true;
+
+  // 고리의 끝점이 시작점과 다르면 채움이 자동으로 닫는 변도 경계로 본다
+  const int n = path.elementCount();
+  QPointF start, last;
+  for (int k = 0; k <= n; ++k) {
+    const bool ringEnd = (k == n) || path.elementAt(k).isMoveTo();
+    if (ringEnd) {
+      if (k > 0 && start != last && segmentIntersectsRect(last, start, r))
+        return true;
+      if (k == n)
+        break;
+    }
+    const QPainterPath::Element e = path.elementAt(k);
+    last = tr.map(QPointF(e.x, e.y));
+    if (ringEnd)
+      start = last;
+  }
+
+  // 경계에 닿지 않았으면 사각형 전체가 속 아니면 밖이므로 한 점만 보면 된다
+  bool ok = false;
+  const QTransform inv = tr.inverted(&ok);
+  return ok && path.contains(inv.map(r.center()));
+}
+
 // ──────────────────────────────────────────────────────────────
 // Crossing 선택 공통 헬퍼
 // ──────────────────────────────────────────────────────────────
@@ -540,8 +571,8 @@ QList<CadItem *> AbstractTool::collectItemsInCrossingRect(const QPointF &p1,
   // ① 후보를 유일 최상위 CadItem으로 축약 (이미 boundingRect 교차로 걸러짐)
   const QList<CadItem *> tops = topLevelCandidatesInRect(selRect);
 
-  // ② [성능] 문자·치수·해치·블록은 boundingRect 교차만으로 채택한다.
-  //    (선·폴리선·원·호·타원·스플라인·구멍은 아래에서 실제 선으로 판정) 예전에는 후보 수천 개마다 shape()(치수·스플라인·해치는 매번
+  // ② [성능] 문자·치수·블록은 boundingRect 교차만으로 채택한다.
+  //    (해치·선·폴리선·원·호·타원·스플라인·구멍은 아래에서 실제 선으로 판정) 예전에는 후보 수천 개마다 shape()(치수·스플라인·해치는 매번
   //    스트로크) + mapToScene(전체 경로) + QPainterPath::intersects(경로-경로
   //    교차)를 돌려, 도면을 여러 개 배치하면 확정에 7초+가 걸렸다.
   //    유일한 예외: 선택 상자가 아이템 경계상자 "안에" 완전히 들어간 경우
@@ -554,6 +585,14 @@ QList<CadItem *> AbstractTool::collectItemsInCrossingRect(const QPointF &p1,
   for (int i = 0; i < tops.size(); ++i) {
     CadItem *cadItem = tops.at(i);
     const QRectF r = cadItem->sceneBoundingRect();
+
+    // 해치는 점 개수와 관계없이 실제 모양(경계선 + 속)으로 판정한다
+    const MyEntity *ent = cadItem->getEntityData();
+    if (ent && ent->type() == EntityType::Hatch) {
+      if (hatchIntersectsRect(cadItem, selRect))
+        result.append(cadItem);
+      continue;
+    }
 
     // 직선 요소만으로 이뤄진 소형 경로(선, 폴리라인, 사각형 등)는 경계상자가
     // 아니라 실제 선분과 선택 상자의 교차로 판정한다. (사선은 경계상자가 커서

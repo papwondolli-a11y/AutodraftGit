@@ -1,4 +1,5 @@
 #include "edgefillet.h"
+#include "viewedits.h"
 #include <QScopedPointer>
 #include "booltool.h"
 #include "borechamfer.h"
@@ -518,12 +519,192 @@ void EdgeFillet::tidyBossFeet(IAppContext *ctx, MyGraphicsScene *scene, const QS
     }
 }
 
+namespace {
+// 원형 돌기 R 의 호("<UUID>@FootR" / "@TopR")인가
+bool isRoundArc(const CadItem *it)
+{
+    return it->getEntityData() && it->getEntityData()->type() == EntityType::Arc &&
+           it->data(MECH_EXTRUDE_ID).toString().contains(QLatin1Char('@')) && !ViewEdits::isAdded(it);
+}
+
+// 호를 고른 경우 (R 을 넣은 뒤엔 남은 옆선이 짧거나 없음): 다른 선 other 와 수직으로 만나던 원래 직선의 짧은 토막
+QLineF lineBehindArc(const CadItem *it, const QLineF &other)
+{
+    const MyArc *arc = static_cast<const MyArc *>(it->getEntityData());
+    const QPointF c = it->sceneTransform().map(arc->center.toPointF());
+    const QPointF d = (other.p2() - other.p1()) / std::max(1e-9, other.length()), m(-d.y(), d.x());
+    QPointF best = c;
+    double bestDot = -1.0;
+    for (int k = 0; k < 2; ++k) {                       // 두 끝점 중 반지름이 other 와 나란한 쪽 = 접선이 other 와 수직
+        const double t = qDegreesToRadians(arc->startAngle + (k ? arc->spanAngle : 0.0));
+        const QPointF v(std::cos(t), std::sin(t));
+        const double dt = std::fabs(v.x() * d.x() + v.y() * d.y());
+        if (dt > bestDot) {
+            bestDot = dt;
+            best = c + v * arc->radius;
+        }
+    }
+    return QLineF(best - m * 0.02, best + m * 0.02);
+}
+
+// 측면도의 회전체 둥근 외형(원·호)인가 — 둥근 면 위 돌기의 바닥선 (2026-12-28)
+bool isBodyRound(const CadItem *it)
+{
+    return it->getEntityData() && !isRoundArc(it) && !it->data(MECH_VIEW_ID).toString().isEmpty() &&
+           (it->getEntityData()->type() == EntityType::Arc || it->getEntityData()->type() == EntityType::Circle);
+}
+
+// 돌기 옆선(늘인 것)과 둥근 외형이 만나는 점 중 옆선에 가장 가까운 것
+bool roundCross(const CadItem *it, const QLineF &l, QPointF &out)
+{
+    QPointF c;
+    double r = 0.0;
+    if (it->getEntityData()->type() == EntityType::Arc) {
+        const MyArc *a = static_cast<const MyArc *>(it->getEntityData());
+        c = it->sceneTransform().map(a->center.toPointF());
+        r = a->radius;
+    } else {
+        const MyCircle *a = static_cast<const MyCircle *>(it->getEntityData());
+        c = it->sceneTransform().map(a->center.toPointF());
+        r = a->radius;
+    }
+    if (l.length() < 1e-9)
+        return false;
+    const QPointF d = (l.p2() - l.p1()) / l.length(), v = c - l.p1();
+    const double t = v.x() * d.x() + v.y() * d.y(), h = v.x() * d.y() - v.y() * d.x();
+    if (std::fabs(h) >= r)
+        return false;
+    const double q = std::sqrt(r * r - h * h);
+    double best = 1e300;
+    for (int k = -1; k <= 1; k += 2) {
+        const double at = t + k * q;
+        const double away = std::max({0.0, -at, at - l.length()});   // 선 밖으로 벗어난 거리
+        if (away < best) {
+            best = away;
+            out = l.p1() + d * at;
+        }
+    }
+    return true;
+}
+
+// 둥근 면 위 돌기의 R 호를 고른 경우: 호의 이름표에서 바로 돌기와 어느 R 인지 읽음
+bool roundSeatArc(MyGraphicsScene *scene, const CadItem *it, QString &plate, PlateView::RoundBoss &rb, bool &foot)
+{
+    if (!it->data(MECH_EXTRUDE_ID).toString().contains(QLatin1Char('@')) || ViewEdits::isAdded(it))
+        return false;
+    const QString key = it->data(MECH_EXTRUDE_ID).toString();
+    ExtrudeInfo ei;
+    if (!ExtrudeFeature::resolve(scene, key.section(QLatin1Char('@'), 0, 0), ei) || !ei.roundSeat ||
+        !PlateView::roundBoss(ei, rb))
+        return false;
+    plate = ei.host;
+    foot = key.endsWith(QLatin1String("@FootR"));
+    return true;
+}
+
+// 두 선이 원형 돌기 옆모습의 모서리면 그 돌기의 바닥 R·윗변 R 을 기록하고 true (message·ok 를 채움)
+bool roundBossR(IAppContext *ctx, MyGraphicsScene *scene, CadItem *a, CadItem *b, double r, bool oneSide,
+                QString &message, bool &ok)
+{
+    const QString va = a->data(MECH_VIEW_ID).toString(), vb = b->data(MECH_VIEW_ID).toString();
+    const MyEntity *ea = a->getEntityData(), *eb = b->getEntityData();
+    if ((va.isEmpty() && vb.isEmpty()) || !ea || !eb)
+        return false;
+    const bool arcA = isRoundArc(a), arcB = isRoundArc(b);
+    const bool lineA = ea->type() == EntityType::Line, lineB = eb->type() == EntityType::Line;
+    QString plate, why;
+    PlateView::RoundBoss rb;
+    bool foot = false, fits = true;
+    // 둥근 회전체 면 위의 돌기 (2026-12-28): 호(또는 비스듬한 R 의 꺾은선)를 골라 값 바꾸기 / 옆선 + 둥근 외형
+    bool seatArc = false;
+    {
+        PartPlacement::CacheScope cache(scene);
+        const bool sa = roundSeatArc(scene, a, plate, rb, foot);
+        seatArc = sa || roundSeatArc(scene, b, plate, rb, foot);
+    }
+    const bool bodyA = isBodyRound(a), bodyB = isBodyRound(b);
+    const bool withBody = (bodyA && lineB) || (bodyB && lineA);
+    if (!seatArc && !withBody && (!(lineA || arcA) || !(lineB || arcB)))
+        return false;
+    if (!seatArc && arcA && arcB) {
+        message = QCoreApplication::translate("EdgeFillet", "돌기 둘레 R 을 바꾸려면 호 하나와 바닥선(또는 윗선)을 고르세요.");
+        return true;                                    // 자동으로 그린 호는 자르지 않음
+    }
+    QLineF l1, l2;
+    if (lineA) {
+        const MyLine *la = static_cast<const MyLine *>(ea);
+        l1 = a->sceneTransform().map(QLineF(la->start.x, la->start.y, la->end.x, la->end.y));
+    }
+    if (lineB) {
+        const MyLine *lb = static_cast<const MyLine *>(eb);
+        l2 = b->sceneTransform().map(QLineF(lb->start.x, lb->start.y, lb->end.x, lb->end.y));
+    }
+    QPointF corner;
+    if (!seatArc && withBody) {
+        if (!roundCross(bodyA ? a : b, bodyA ? l2 : l1, corner))
+            return false;
+        (bodyA ? l1 : l2) = bodyA ? l2 : l1;            // 둥근 외형 자리에는 옆선을 넣어 모서리만 확인
+    } else if (!seatArc) {
+        if (arcA)
+            l1 = lineBehindArc(a, l2);
+        if (arcB)
+            l2 = lineBehindArc(b, l1);
+        if (l1.intersects(l2, &corner) == QLineF::NoIntersection)
+            return false;
+    }
+    {
+        PartPlacement::CacheScope cache(scene);         // 판·돌기 모양은 한 번만 읽음 (기록을 바꾸기 전까지)
+        if (!seatArc && !PlateView::roundCornerAt(scene, va, vb, l1, l2, corner, plate, rb, foot)) {
+            if (!arcA && !arcB)
+                return false;
+            message = QCoreApplication::translate("EdgeFillet", "돌기 둘레 R 을 바꾸려면 돌기 옆선(또는 호)과 바닥선·윗선을 고르세요.");
+            return true;
+        }
+        if (r > 1e-6)
+            fits = PlateView::roundFits(scene, plate, rb, foot ? r : rb.footR, foot ? rb.topR : r, why);
+    }
+    const QString what = foot ? QCoreApplication::translate("EdgeFillet", "바닥 R")
+                              : QCoreApplication::translate("EdgeFillet", "윗변 R");
+    if (!fits) {
+        message = QCoreApplication::translate("EdgeFillet", "%1: %2 %3 을 넣지 않았습니다 — %4.")
+                      .arg(rb.name, what, QString::number(r, 'g', 6), why);
+        return true;
+    }
+    QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
+    if (undo)
+        undo->beginMacro(QCoreApplication::translate("EdgeFillet", "돌기 둘레 R"));
+    const int n = ExtrudeFeature::setRoundR(scene, undo, rb.uuid, foot ? QStringLiteral("FootR") : QStringLiteral("TopR"),
+                                            r > 1e-6 ? r : 0.0, oneSide);
+    if (n > 0)
+        ProjectionView::regeneratePart(ctx, scene, plate);
+    if (undo)
+        undo->endMacro();
+    ok = true;
+    if (n == 0)
+        message = r > 1e-6 ? QCoreApplication::translate("EdgeFillet", "%1 의 %2 은 이미 %3 입니다.").arg(rb.name, what, QString::number(r, 'g', 6))
+                           : QCoreApplication::translate("EdgeFillet", "%1 에는 %2 이 없습니다.").arg(rb.name, what);
+    else if (r > 1e-6)
+        message = QCoreApplication::translate("EdgeFillet", "%1: 둘레 전체에 %2 %3 (%4, 3D 는 부품 3D 보기 [새로고침])")
+                      .arg(rb.name, what, QString::number(r, 'g', 6),
+                           foot ? QCoreApplication::translate("EdgeFillet", "살 붙이기")
+                                : QCoreApplication::translate("EdgeFillet", "깎기"));
+    else
+        message = QCoreApplication::translate("EdgeFillet", "%1: %2 을 뺐습니다.").arg(rb.name, what);
+    if (n > 1)
+        message += QCoreApplication::translate("EdgeFillet", " · 대칭 짝 %1곳도 같이").arg(n - 1);
+    return true;
+}
+} // namespace
+
 bool EdgeFillet::fromViewLines(IAppContext *ctx, MyGraphicsScene *scene, CadItem *a, CadItem *b, double r,
                                QString &message, bool &ok, const QPointF *pickA, const QPointF *pickB, bool oneSide)
 {
     ok = false;
     if (!scene || !a || !b)
         return false;
+    // 원형 돌기의 둘레 R (2026-12-28, 사용자 요청): 정면도·측면도에서 돌기 옆선 + 바닥선(또는 윗선) → 돌기 기록에 R 값
+    if (!g_chamferOn && roundBossR(ctx, scene, a, b, r, oneSide, message, ok))
+        return true;
     // 같은 투상도의 자동 생성 선 둘인가
     const QString va = a->data(MECH_VIEW_ID).toString(), vb = b->data(MECH_VIEW_ID).toString();
     const MyEntity *ea = a->getEntityData(), *eb = b->getEntityData();

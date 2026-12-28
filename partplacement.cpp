@@ -1,4 +1,5 @@
 #include "partplacement.h"
+#include "outlinekeep.h"
 
 #include <QTransform>
 #include "booltool.h"
@@ -123,6 +124,14 @@ QString prismSourceOf(MyGraphicsScene *scene, const QString &uuid)
         a = into;
     if (reg->symbolInfo(a).type != QLatin1String("MechExtrude"))
         return QString();
+    // 돌기·파내기·모서리 R 은 모양을 계산하기 전에 기록만 보고 거름 — 둥근 면 위 돌기는 모양을 계산하며 배치 깊이를
+    //   다시 묻고, 자동 깊이(가운데) 배치는 여기서 그 돌기를 또 계산해 끝없이 돌다가 꺼졌음 (2026-12-29)
+    {
+        const QMap<QString, QVariant> ap = reg->symbolInfo(a).props;
+        if (!ap.value(QStringLiteral("Standalone")).toBool() || ap.value(QStringLiteral("PlateBoss")).toBool() ||
+            ap.value(QStringLiteral("PlateFront")).toBool() || ap.value(QStringLiteral("EdgeFillet")).toBool())
+            return QString();
+    }
     ExtrudeInfo ei;
     if (!ExtrudeFeature::resolve(scene, a, ei) || ei.rings.isEmpty())
         return QString();
@@ -908,7 +917,8 @@ QList<HousingHead> computeHousingHeads(MyGraphicsScene *scene)
             !it.value().props.value(QStringLiteral("BoolInto")).toString().isEmpty())
             continue;
         PrismFrame f;
-        if (!prismFrame(scene, it.key(), f) || f.a != it.key() || PartPlacement::hasPlacements(scene, it.key()))
+        if (!prismFrame(scene, it.key(), f) || f.a != it.key() || PartPlacement::hasPlacements(scene, it.key()) ||
+            !it.value().props.value(QStringLiteral("CoreOf")).toString().isEmpty())   // 회전체 심은 하우징이 아님
             continue;
         HousingHead h;
         h.uuid = it.key();
@@ -1976,7 +1986,7 @@ QString placementBoolTarget(MyGraphicsScene *scene, const QString &placementUuid
 }
 
 // 놓은 자리의 바깥 외형 (도면 X, Y) — 부품 속 구멍·빈 곳은 메움 (부품이 차지하는 공간 전체)
-QPainterPath placedOuter(const PrismFrame &f, const SymbolInfo &pinfo)
+QPainterPath placedOuter(const PrismFrame &f, const SymbolInfo &pinfo, bool fill = true)
 {
     const QPointF bl = prismLeftBottom(f);
     const QPointF origin(pinfo.props.value(QStringLiteral("ox")).toDouble(), pinfo.props.value(QStringLiteral("oy")).toDouble());
@@ -1984,6 +1994,8 @@ QPainterPath placedOuter(const PrismFrame &f, const SymbolInfo &pinfo)
     tr.translate(origin.x() - bl.x(), origin.y() - bl.y());
     if (pinfo.props.value(QStringLiteral("Flip")).toBool())
         tr = QTransform(-1.0, 0.0, 0.0, 1.0, 2.0 * (bl.x() + f.box.width() * 0.5), 0.0) * tr;
+    if (!fill)
+        return tr.map(f.shape);                         // 섬(빈 곳) 그대로
     const QList<QPolygonF> polys = tr.map(f.shape).toSubpathPolygons();
     QPainterPath solid;
     solid.setFillRule(Qt::WindingFill);
@@ -2081,6 +2093,548 @@ QList<ExtrudeInfo> PartPlacement::prismMembers(MyGraphicsScene *scene, const QSt
     return out;
 }
 
+QList<ExtrudeInfo> PartPlacement::cylinderPrisms(MyGraphicsScene *scene, const QString &cylinderUuid)
+{
+    QList<ExtrudeInfo> out;
+    if (!CylinderPart::isCylinder(scene, cylinderUuid))
+        return out;
+    const QStringList ids = placements(scene);
+    for (int i = 0; i < ids.size(); ++i) {
+        int op = ExtrudeFeature::BoolUnion;
+        if (cylinderTargetOf(scene, ids.at(i), &op) != cylinderUuid || isHidden(scene, ids.at(i)))
+            continue;
+        const SymbolInfo pinfo = scene->symbolRegistry()->symbolInfo(ids.at(i));
+        PrismFrame f;
+        if (!prismFrame(scene, pinfo.props.value(QStringLiteral("Source")).toString(), f))
+            continue;
+        for (int m = 0; m < f.members.size(); ++m) {
+            ExtrudeInfo ei;
+            if (!ExtrudeFeature::resolve(scene, f.members.at(m), ei) || ei.rings.isEmpty() ||
+                (m > 0 && ei.boolRole != ExtrudeInfo::BoolMerged))
+                continue;                               // A 모양에 이미 계산된 판 · 빼기 판
+            PrismFrame one = f;                         // 놓는 기준(상자)은 묶음 전체, 모양만 이 판
+            one.shape = ExtrudeFeature::ringsPath(ei.rings);
+            ExtrudeInfo c;
+            c.uuid = ids.at(i);
+            c.name = pinfo.name;
+            c.standalone = true;
+            c.cut = op == ExtrudeFeature::BoolSubtract;
+            c.merge = !c.cut;
+            c.x0 = ei.x0;
+            c.x1 = ei.x1;
+            c.rings = outerRingsOf(placedOuter(one, pinfo, false));
+            if (!c.rings.isEmpty())
+                out << c;
+        }
+    }
+    return out;
+}
+
+namespace {
+// 윤곽 남기기로 깎인 합친 회전체 (수평 축, 원본 각도 0°). 아니면 false
+struct KeptRevolve {
+    QString source;
+    double xmin = 0.0;                                  // 원본 로컬 x − 배치 단면 x
+    QList<ExtrudeInfo> keeps;
+};
+
+bool keptRevolve(MyGraphicsScene *scene, const PlacedProfile &pp, KeptRevolve &out)
+{
+    out.source = pp.props.value(QStringLiteral("Source")).toString();
+    if (std::fabs(pp.axisDir.y()) > 0.5 || pp.sp.type != QLatin1String("MechRevolve"))
+        return false;
+    out.keeps = OutlineKeep::of(scene, out.source);
+    if (out.keeps.isEmpty())
+        return false;
+    QList<RevolveLoop> loops;
+    QPointF o;
+    double ang = 0.0;
+    QString nm;
+    if (!MechModel3D::revolveSection(scene, out.source, loops, o, ang, nm) || std::cos(qDegreesToRadians(ang)) < 0.999)
+        return false;
+    out.xmin = pp.sp.left.x() - o.x();
+    return true;
+}
+
+// 제자리 합침: 배치 자리가 원본 단면 자리와 같음 (수평 축, 뒤집지 않음)
+bool placedInPlace(const PlacedProfile &pp)
+{
+    return !pp.flip && std::fabs(pp.axisDir.y()) < 0.5 && std::fabs(pp.oz) < 1e-6 &&
+           QLineF(pp.sp.left, QPointF(pp.ox, pp.oy)).length() < 1e-3;
+}
+} // namespace
+
+QStringList PartPlacement::platesOfRevolve(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QStringList out;
+    if (!scene || revolveUuid.isEmpty())
+        return out;
+    const QStringList ids = placements(scene);
+    for (int i = 0; i < ids.size(); ++i) {
+        if (scene->symbolRegistry()->symbolInfo(ids.at(i)).props.value(QStringLiteral("Source")).toString() != revolveUuid)
+            continue;
+        const QString a = boolTargetOf(scene, ids.at(i));
+        if (!a.isEmpty() && !out.contains(a))
+            out << a;
+    }
+    return out;
+}
+
+QStringList PartPlacement::revolvesInPlace(MyGraphicsScene *scene, const QString &plateUuid)
+{
+    QStringList out;
+    if (!scene || plateUuid.isEmpty())
+        return out;
+    const QStringList ids = placements(scene);
+    bool any = false;                                   // 먼저 기록만 보고 거름 (단면 계산은 느림)
+    for (int i = 0; i < ids.size() && !any; ++i)
+        any = boolTargetOf(scene, ids.at(i)) == plateUuid;
+    if (!any)
+        return out;
+    const QList<PlacedProfile> pps = placedProfiles(scene);
+    for (int p = 0; p < pps.size(); ++p) {
+        int op = ExtrudeFeature::BoolUnion;
+        const QString src = pps.at(p).props.value(QStringLiteral("Source")).toString();
+        if (pps.at(p).sp.type == QLatin1String("MechRevolve") && boolTargetOf(scene, pps.at(p).uuid, &op) == plateUuid &&
+            op == ExtrudeFeature::BoolUnion && placedInPlace(pps.at(p)) && !out.contains(src))
+            out << src;
+    }
+    return out;
+}
+
+QPainterPath PartPlacement::frontRevolveBody(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QPainterPath body;                                  // 한쪽만 그린 반단면이면 그쪽만
+    if (!scene)
+        return body;
+    QList<RevolveLoop> loops;
+    QPointF a0;
+    double ang = 0.0;
+    QString nm;
+    if (!MechModel3D::revolveSection(scene, revolveUuid, loops, a0, ang, nm))
+        return body;
+    const double rad = qDegreesToRadians(ang);
+    const QPointF u(std::cos(rad), std::sin(rad)), n(-u.y(), u.x());
+    QList<QPainterPath> paths;
+    QPointF ref;
+    bool hasUp = true, hasLo = true, sym = true;
+    if (RevolveProfile::partPaths(scene, revolveUuid, paths, ref))
+        RevolveProfile::sideInfo(paths, a0, a0 + u * 100.0, hasUp, hasLo, sym);
+    if (scene->symbolRegistry()->symbolInfo(revolveUuid).props.value(QStringLiteral("Mirror")).toBool())
+        hasUp = hasLo = true;
+    for (int s = -1; s <= 1; s += 2) {
+        if (!(s > 0 ? hasUp : hasLo))
+            continue;
+        QPainterPath half;
+        half.setFillRule(Qt::OddEvenFill);
+        for (int k = 0; k < loops.size(); ++k) {
+            QPolygonF pg;
+            for (int v = 0; v < loops.at(k).pts.size(); ++v)
+                pg << a0 + u * loops.at(k).pts.at(v).x() + n * (s * loops.at(k).pts.at(v).y());
+            half.addPolygon(pg);
+            half.closeSubpath();
+        }
+        body = body.isEmpty() ? half : body.united(half);
+    }
+    return body;
+}
+
+namespace {
+// 측면도·평면도에서 붙인 돌기·파내기를 축선 깊이(Z = 0)에서 자른 면 (도면 좌표). 파고든 방향으로 x0 ~ x1
+QPainterPath zeroSection(const ExtrudeInfo &ei, double x0, double x1)
+{
+    // 둘레 R 이 있는 원형 돌기는 R 까지 넣은 옆모습 (2026-12-28 — 직각 모서리 선이 R 호와 함께 남았음)
+    PlateView::RoundBoss rb;
+    if ((ei.footR > 0.0 || ei.topR > 0.0) && x0 == ei.x0 && x1 == ei.x1 && PlateView::roundBoss(ei, rb))
+        return PlateView::roundSection(rb, -rb.cz);
+    QPainterPath out;
+    const double r = qDegreesToRadians(ei.angleDeg);
+    const QPointF n(std::cos(r), std::sin(r)), u(-n.y(), n.x());
+    QList<double> ss;
+    for (int g = 0; g < ei.rings.size(); ++g)
+        for (int k = 0; k < ei.rings.at(g).size(); ++k) {
+            const QPointF p = ei.rings.at(g).at(k), q = ei.rings.at(g).at((k + 1) % ei.rings.at(g).size());
+            if ((p.y() > 0.0) != (q.y() > 0.0))
+                ss << p.x() - p.y() * (q.x() - p.x()) / (q.y() - p.y());
+        }
+    std::sort(ss.begin(), ss.end());
+    for (int k = 0; k + 1 < ss.size(); k += 2) {
+        if (ss.at(k + 1) - ss.at(k) < 1e-6)
+            continue;
+        QPolygonF q;
+        q << ei.a0 + n * x0 + u * ss.at(k) << ei.a0 + n * x1 + u * ss.at(k) << ei.a0 + n * x1 + u * ss.at(k + 1)
+          << ei.a0 + n * x0 + u * ss.at(k + 1);
+        q << q.first();
+        QPainterPath one;
+        one.addPolygon(q);
+        out = out.isEmpty() ? one : out.united(one);
+    }
+    return out;
+}
+} // namespace
+
+QPainterPath PartPlacement::mergedBossArea(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QPainterPath area;
+    const QStringList plates = platesOfRevolve(scene, revolveUuid);
+    for (int a = 0; a < plates.size(); ++a) {
+        // 기록만 보고 먼저 거름 (단면 계산은 느림)
+        bool any = false;
+        const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && !any; ++it)
+            any = it.value().type == QLatin1String("MechExtrude") &&
+                  it.value().props.value(QStringLiteral("PlateBoss")).toBool() &&
+                  !it.value().props.value(QStringLiteral("Cut")).toBool() &&
+                  it.value().props.value(QStringLiteral("Host")).toString() == plates.at(a);
+        if (!any || !revolvesInPlace(scene, plates.at(a)).contains(revolveUuid))
+            continue;
+        QList<ExtrudeInfo> adds, cuts;
+        const QList<ExtrudeInfo> bs = PlateView::bosses(scene, plates.at(a));
+        for (int i = 0; i < bs.size(); ++i) {
+            const ExtrudeInfo &b = bs.at(i);
+            if (!b.plateBoss || b.plateFront || b.edgeFillet || b.filletPath || b.filletFront || b.rings.isEmpty())
+                continue;
+            if (b.cut)
+                cuts << b;
+            else if (b.merge && !b.fromEnd)
+                adds << b;
+        }
+        if (adds.isEmpty())
+            continue;
+        // 회전체에 닿은 돌기부터, 그 돌기 위에 올린 돌기까지 이어서
+        QPainterPath body = frontRevolveBody(scene, revolveUuid);
+        bool grew = !body.isEmpty();
+        while (grew) {
+            grew = false;
+            for (int i = 0; i < adds.size(); ++i) {
+                const ExtrudeInfo &b = adds.at(i);
+                const double weld = 0.02;
+                const QPainterPath face = zeroSection(b, b.x0, b.x1);
+                // 뿌리 면이 회전체 겉선과 딱 맞으면(또는 실금만큼 떨어지면) 합쳐지지 않으므로 재료 속으로 조금 내밂
+                const double r = qDegreesToRadians(b.angleDeg);
+                const QPainterPath root = zeroSection(b, b.x0 - weld, b.x0 + weld)
+                    .intersected(body.united(body.translated(std::cos(r) * 0.005, std::sin(r) * 0.005)));
+                if (face.isEmpty() || root.isEmpty())
+                    continue;
+                const QPainterPath one = face.united(root);
+                area = area.isEmpty() ? one : area.united(one);
+                body = body.united(one);
+                adds.removeAt(i--);
+                grew = true;
+            }
+        }
+        for (int i = 0; i < cuts.size() && !area.isEmpty(); ++i) {
+            const double over = cuts.at(i).through ? 0.01 : 0.0;   // 열린 쪽은 조금 내밂
+            const QPainterPath c = zeroSection(cuts.at(i), cuts.at(i).x0 - over, cuts.at(i).x1 + 0.01);
+            if (!c.isEmpty())
+                area = area.subtracted(c);
+        }
+    }
+    return area;
+}
+
+QList<PlateHole> PartPlacement::mergedSectionHoles(MyGraphicsScene *scene, const QString &plateUuid)
+{
+    QList<PlateHole> out;
+    const QStringList revs = revolvesInPlace(scene, plateUuid);
+    if (revs.isEmpty())
+        return out;
+    // 제자리 회전체마다 정면에 그려진 단면 모양 + 거기 붙은 돌기 (돌기 위에서 뚫은 구멍도 단면으로, 2026-12-28)
+    QPainterPath body;
+    for (int i = 0; i < revs.size(); ++i) {
+        body = body.united(frontRevolveBody(scene, revs.at(i)));
+        const QPainterPath boss = mergedBossArea(scene, revs.at(i));
+        if (!boss.isEmpty())
+            body = body.united(boss);
+    }
+    const QList<PlateHole> holes = PlateView::holes(scene, plateUuid);
+    for (int i = 0; i < holes.size(); ++i) {
+        const PlateHole &h = holes.at(i);
+        if (h.fromSection || h.viewId.isEmpty() || std::fabs(h.dir.z()) > 1e-6 || std::fabs(h.entry.z()) > 1e-3 ||
+            h.thickness <= 1e-9)
+            continue;
+        // 입구 바로 안쪽이 회전체 단면 속
+        const double in = std::min(0.05, h.thickness * 0.5);
+        if (body.contains(QPointF(h.entry.x() + h.dir.x() * in, h.entry.y() + h.dir.y() * in)))
+            out << h;
+    }
+    return out;
+}
+
+QPainterPath PartPlacement::mergedHoleArea(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QPainterPath area;
+    const QStringList plates = platesOfRevolve(scene, revolveUuid);
+    for (int a = 0; a < plates.size(); ++a) {
+        if (!revolvesInPlace(scene, plates.at(a)).contains(revolveUuid))
+            continue;
+        const QList<PlateHole> holes = mergedSectionHoles(scene, plates.at(a));
+        for (int i = 0; i < holes.size(); ++i) {
+            const PlateHole &h = holes.at(i);
+            HoleFeature hf;
+            hf.hole = h.hole;
+            const QPointF d(h.dir.x(), h.dir.y());
+            // 입구·출구 면과 딱 맞으면 해칭에 두께 0 조각이 남으므로 조금 내밂 (holeCuts 와 같게)
+            const QPainterPath p = hf.frontArea(QPointF(h.entry.x(), h.entry.y()) - d * 1e-3, d, h.thickness + 2e-3);
+            area = area.isEmpty() ? p : area.united(p);
+        }
+    }
+    return area;
+}
+
+QList<ProjectionView::SideViewInfo> PartPlacement::mergedSideViews(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QList<ProjectionView::SideViewInfo> out;
+    if (platesOfRevolve(scene, revolveUuid).isEmpty())
+        return out;
+    const QList<PlacedProfile> pps = placedProfiles(scene);
+    for (int p = 0; p < pps.size(); ++p) {
+        const PlacedProfile &pp = pps.at(p);
+        int op = ExtrudeFeature::BoolUnion;
+        if (pp.sp.type != QLatin1String("MechRevolve") || std::fabs(pp.axisDir.y()) > 0.5 ||
+            pp.props.value(QStringLiteral("Source")).toString() != revolveUuid || isHidden(scene, pp.uuid))
+            continue;
+        const QString plate = boolTargetOf(scene, pp.uuid, &op);
+        if (plate.isEmpty() || op != ExtrudeFeature::BoolUnion)
+            continue;
+        ExtrudeInfo ei;
+        QPointF a0, ref;
+        if (!PlateView::frame(scene, plate, ei, a0, ref))
+            continue;
+        const QJsonArray vs = QJsonDocument::fromJson(
+            scene->symbolRegistry()->symbolInfo(plate).props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+        for (int i = 0; i < vs.size(); ++i) {
+            const QJsonObject v = vs.at(i).toObject();
+            const int kind = v.value(QStringLiteral("kind")).toInt();
+            if (kind != ProjectionView::Left && kind != ProjectionView::Right)
+                continue;
+            double param = v.value(QStringLiteral("param")).toDouble();
+            if (v.contains(QStringLiteral("ax")))
+                param = ProjectionView::paramFor(
+                    kind, a0, 0.0,
+                    QPointF(v.value(QStringLiteral("ax")).toDouble() + ref.x() - v.value(QStringLiteral("rx")).toDouble(),
+                            v.value(QStringLiteral("ay")).toDouble() + ref.y() - v.value(QStringLiteral("ry")).toDouble()));
+            const QPointF c = ProjectionView::anchorFor(kind, a0, 0.0, param);
+            const double side = kind == ProjectionView::Right ? 1.0 : -1.0;
+            ProjectionView::SideViewInfo sv;
+            sv.viewId = v.value(QStringLiteral("id")).toString();
+            sv.kind = pp.flip ? (kind == ProjectionView::Right ? ProjectionView::Left : ProjectionView::Right) : kind;
+            sv.concealed = v.value(QStringLiteral("concealed")).toBool();
+            sv.center = QPointF(c.x() - side * pp.oz, c.y() + pp.oy - a0.y());
+            sv.u = QPointF(pp.flip ? -1.0 : 1.0, 0.0);  // 뒤집은 배치는 거울이라 뷰 가로도 뒤집힘
+            sv.n = QPointF(0.0, 1.0);
+            sv.rMax = maxRadiusIn(pp.sp.loops, 0.0, pp.sp.L);
+            out << sv;
+        }
+    }
+    return out;
+}
+
+QPointF PartPlacement::revolveAxisDir(MyGraphicsScene *scene, const QString &placementUuid)
+{
+    SourceProfile sp;
+    if (!isRevolvePlacement(scene, placementUuid) ||
+        !sourceProfile(scene, scene->symbolRegistry()->symbolInfo(placementUuid).props.value(QStringLiteral("Source")).toString(),
+                       sp, nullptr, true))
+        return QPointF();
+    const double r = qDegreesToRadians(sp.rot);
+    return QPointF(std::cos(r), std::sin(r));
+}
+
+bool PartPlacement::hasMergedCut(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    const QStringList plates = platesOfRevolve(scene, revolveUuid);
+    if (plates.isEmpty())
+        return false;
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        const QMap<QString, QVariant> &p = it.value().props;
+        if (it.value().type == QLatin1String("MechExtrude") && p.value(QStringLiteral("PlateBoss")).toBool() &&
+            p.value(QStringLiteral("Cut")).toBool() && !p.value(QStringLiteral("EdgeFillet")).toBool() &&
+            plates.contains(p.value(QStringLiteral("Host")).toString()))
+            return true;
+    }
+    return false;
+}
+
+QList<QRectF> PartPlacement::mergedCutRects(MyGraphicsScene *scene, const QString &revolveUuid)
+{
+    QList<QRectF> out;
+    if (!hasMergedCut(scene, revolveUuid))
+        return out;
+    QList<RevolveLoop> loops;
+    QPointF o;
+    double ang = 0.0;
+    QString nm;
+    if (!MechModel3D::revolveSection(scene, revolveUuid, loops, o, ang, nm) || std::cos(qDegreesToRadians(ang)) < 0.999)
+        return out;
+    const QStringList plates = platesOfRevolve(scene, revolveUuid);
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    for (int a = 0; a < plates.size(); ++a) {
+        if (!revolvesInPlace(scene, plates.at(a)).contains(revolveUuid))
+            continue;
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+            const QMap<QString, QVariant> &p = it.value().props;
+            ExtrudeInfo ei;
+            if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("PlateBoss")).toBool() ||
+                !p.value(QStringLiteral("Cut")).toBool() || p.value(QStringLiteral("EdgeFillet")).toBool() ||
+                p.value(QStringLiteral("Host")).toString() != plates.at(a) || !ExtrudeFeature::resolve(scene, it.key(), ei))
+                continue;
+            const double r = qDegreesToRadians(ei.angleDeg);
+            const QPointF n(std::cos(r), std::sin(r)), u(-n.y(), n.x());
+            if (std::fabs(n.x()) > 1e-6 && std::fabs(n.y()) > 1e-6)
+                continue;                               // 비스듬한 면의 파내기는 사각이 아님
+            // 축선 깊이(Z = 0)에서 파내기 단면의 s 구간
+            QList<double> ss;
+            for (int g = 0; g < ei.rings.size(); ++g)
+                for (int k = 0; k < ei.rings.at(g).size(); ++k) {
+                    const QPointF q0 = ei.rings.at(g).at(k), q1 = ei.rings.at(g).at((k + 1) % ei.rings.at(g).size());
+                    if ((q0.y() > 0.0) != (q1.y() > 0.0))
+                        ss << q0.x() - q0.y() * (q1.x() - q0.x()) / (q1.y() - q0.y());
+                }
+            std::sort(ss.begin(), ss.end());
+            for (int k = 0; k + 1 < ss.size(); k += 2) {
+                if (ss.at(k + 1) - ss.at(k) < 1e-6)
+                    continue;
+                const QRectF rc = QRectF(ei.a0 + n * (ei.x0 - (ei.through ? 0.01 : 0.0)) + u * ss.at(k),
+                                         ei.a0 + n * (ei.x1 + 0.01) + u * ss.at(k + 1)).normalized();   // 열린 쪽은 조금 내밂 (끝면에 실금 방지)
+                out << rc.translated(-o);
+            }
+        }
+    }
+    return out;
+}
+
+QList<ExtrudeInfo> PartPlacement::revolveOccluders(MyGraphicsScene *scene, const QString &plateUuid)
+{
+    QList<ExtrudeInfo> out;
+    if (!scene || plateUuid.isEmpty())
+        return out;
+    QList<PlacedProfile> pps = placedProfiles(scene);
+    pps << verticalMergedProfiles(scene);
+    for (int p = 0; p < pps.size(); ++p) {
+        const PlacedProfile &pp = pps.at(p);
+        int op = ExtrudeFeature::BoolUnion;
+        if (boolTargetOf(scene, pp.uuid, &op) != plateUuid || op != ExtrudeFeature::BoolUnion || isHidden(scene, pp.uuid))
+            continue;
+        // 단면 꼭짓점마다 나눈 축 방향 토막: 가운데의 바깥·안쪽 반지름
+        QList<double> xs;
+        for (int i = 0; i < pp.sp.loops.size(); ++i)
+            for (int k = 0; k < pp.sp.loops.at(i).pts.size(); ++k)
+                xs << pp.sp.loops.at(i).pts.at(k).x();
+        // 경사(테이퍼) 구간은 반지름 0.4 mm 쯤마다 더 나눔 — 한 토막의 평균 반지름이면 묻힌 선이 밖에 있는 것으로 나왔음 (2026-12-28)
+        for (int i = 0; i < pp.sp.loops.size(); ++i) {
+            const QPolygonF &g = pp.sp.loops.at(i).pts;
+            for (int k = 0; k < g.size(); ++k) {
+                const QPointF a = g.at(k), d = g.at((k + 1) % g.size()) - a;
+                const int n = std::fabs(d.x()) < 1e-6 ? 1 : std::min(12, int(std::ceil(std::fabs(d.y()) / 0.4)));
+                for (int s = 1; s < n; ++s)
+                    xs << a.x() + d.x() * s / n;
+            }
+        }
+        std::sort(xs.begin(), xs.end());
+        const double xFirst = xs.isEmpty() ? 0.0 : xs.first(), xLast = xs.isEmpty() ? 0.0 : xs.last();
+        KeptRevolve kr;                                 // 윤곽 남기기로 깎인 회전체면 윤곽 안쪽만 가림
+        const bool kept = keptRevolve(scene, pp, kr);
+        for (int i = 0; kept && i < kr.keeps.size(); ++i) {
+            const double e0 = kr.keeps.at(i).x0 - kr.xmin, e1 = kr.keeps.at(i).x1 - kr.xmin;
+            if (e0 > 1e-6)
+                xs << e0;
+            if (e1 < pp.sp.L - 1e-6)
+                xs << e1;
+        }
+        std::sort(xs.begin(), xs.end());
+        QList<int> on, pOn;                             // 이 토막에 걸린 윤곽들
+        double px0 = 0.0, px1 = -1.0, pOut = 0.0, pIn = 0.0;   // 모으는 중인 토막
+        for (int i = 0; i <= xs.size(); ++i) {
+            double x0 = 0.0, x1 = 0.0, ro = 0.0, ri = 0.0;
+            if (i + 1 < xs.size()) {
+                x0 = xs.at(i);
+                x1 = xs.at(i + 1);
+                if (x1 - x0 < 1e-6)
+                    continue;
+                const double xm = 0.5 * (x0 + x1);
+                on.clear();
+                for (int q = 0; kept && q < kr.keeps.size(); ++q)
+                    if (xm + kr.xmin > kr.keeps.at(q).x0 && xm + kr.xmin < kr.keeps.at(q).x1)
+                        on << q;
+                ri = 1e300;
+                for (int l = 0; l < pp.sp.loops.size(); ++l) {
+                    const QPolygonF &g = pp.sp.loops.at(l).pts;
+                    for (int k = 0; k < g.size() && !pp.sp.loops.at(l).hole; ++k) {
+                        const QPointF a = g.at(k), b = g.at((k + 1) % g.size());
+                        if ((a.x() > xm) == (b.x() > xm))
+                            continue;
+                        const double r = a.y() + (xm - a.x()) * (b.y() - a.y()) / (b.x() - a.x());
+                        ro = std::max(ro, r);
+                        ri = std::min(ri, r);
+                    }
+                }
+                if (px1 > px0 && on == pOn && std::fabs(x0 - px1) < 1e-6 && std::fabs(ro - pOut) < 0.02 && std::fabs(ri - pIn) < 0.2) {
+                    px1 = x1;                           // 거의 같은 반지름은 한 토막으로 (바깥은 선이 끊기는 자리라 엄격히)
+                    continue;
+                }
+            }
+            if (px1 > px0 && pOut > 1e-6) {
+                ExtrudeInfo e;
+                e.uuid = QStringLiteral("body:%1:%2").arg(pp.uuid).arg(out.size());
+                e.occludeOnly = true;
+                e.plateBoss = true;
+                e.merge = true;
+                e.fromEnd = true;                       // 겹침 여유(kBossOverlap) 없이 이 범위 그대로
+                e.host = plateUuid;
+                const double s0 = toDrawingX(px0, 0.0, pp.sp.L, pp.flip), s1 = toDrawingX(px1, 0.0, pp.sp.L, pp.flip);
+                e.a0 = QPointF(pp.ox, pp.oy);
+                e.angleDeg = qRadiansToDegrees(std::atan2(pp.axisDir.y(), pp.axisDir.x()));
+                e.x0 = std::min(s0, s1);
+                e.x1 = std::max(s0, s1);
+                // 이웃 토막과 조금 겹치게 (경계면에 딱 놓인 판 모서리도 속으로 판정). 부품의 양 끝은 그대로
+                const bool in0 = px0 > xFirst + 1e-6, in1 = px1 < xLast - 1e-6;
+                if (pp.flip ? in1 : in0)
+                    e.x0 -= 0.01;
+                if (pp.flip ? in0 : in1)
+                    e.x1 += 0.01;
+                for (int w = 0; w < (pIn > 1e-3 ? 2 : 1); ++w) {
+                    QPolygonF ring;
+                    for (int k = 0; k < 72; ++k) {
+                        const double a = (w == 0 ? 2.0 : -2.0) * M_PI * k / 72.0, r = w == 0 ? pOut : pIn;
+                        ring << QPointF(r * std::cos(a), pp.oz + r * std::sin(a));
+                    }
+                    e.rings << ring;
+                }
+                e.bodyOut = pOut;
+                e.bodyIn = pIn > 1e-3 ? pIn : 0.0;
+                e.bodyZ = pp.oz;
+                if (!pOn.isEmpty()) {
+                    QPainterPath body = ExtrudeFeature::ringsPath(e.rings);
+                    for (int q = 0; q < pOn.size(); ++q) {
+                        QList<QPolygonF> ks, exact;
+                        for (int g = 0; g < kr.keeps.at(pOn.at(q)).rings.size(); ++g) {
+                            QPolygonF kg = OutlineKeep::simplified(kr.keeps.at(pOn.at(q)).rings.at(g), 0.02);
+                            kg.translate(0.0, pp.oz);
+                            ks << kg;
+                            exact << kr.keeps.at(pOn.at(q)).rings.at(g).translated(0.0, pp.oz);
+                        }
+                        e.bodyKeeps << exact;
+                        body = body.intersected(ExtrudeFeature::ringsPath(ks));
+                    }
+                    e.rings = ExtrudeFeature::pathRings(body);
+                }
+                if (!e.rings.isEmpty())
+                    out << e;
+            }
+            px0 = x0;
+            px1 = x1;
+            pOut = ro;
+            pIn = ri;
+            pOn = on;
+            if (i + 1 >= xs.size())
+                break;
+        }
+    }
+    return out;
+}
+
 QString PartPlacement::boolTargetOf(MyGraphicsScene *scene, const QString &placementUuid, int *op)
 {
     if (!scene || !scene->symbolRegistry()->hasSymbol(placementUuid))
@@ -2145,6 +2699,57 @@ bool PartPlacement::isMergeableRevolve(MyGraphicsScene *scene, const QString &pl
     return t == QLatin1String("MechShaft") || t == QLatin1String("MechRevolve");
 }
 
+namespace {
+// 윤곽 안쪽만 남기기로 없어진 자리 (도면 좌표, 2026-12-27) — 부품 합치기 외곽선·판 투상도가 쓰는 회전체 단면에서 뺌
+//   dz = 축선에서 잰 깊이. silhouette = true 면 깊이와 상관없이 어느 깊이에서도 재료가 없는 자리만 (정면 외형)
+QPainterPath keptAwayAt(MyGraphicsScene *scene, const SymbolInfo &pinfo, const SourceProfile &sp, double dz, bool silhouette)
+{
+    QPainterPath out;
+    const QString src = pinfo.props.value(QStringLiteral("Source")).toString();
+    if (sp.type != QLatin1String("MechRevolve") || sp.rot != 0.0)
+        return out;
+    const QList<ExtrudeInfo> keeps = OutlineKeep::of(scene, src);
+    if (keeps.isEmpty())
+        return out;
+    QList<RevolveLoop> loops;
+    QPointF o;
+    double ang = 0.0;
+    QString nm;
+    if (!MechModel3D::revolveSection(scene, src, loops, o, ang, nm) || std::cos(qDegreesToRadians(ang)) < 0.999)
+        return out;
+    const double xmin = sp.left.x() - o.x(), big = maxRadiusIn(sp.loops, 0.0, sp.L) + 5.0;
+    const double ox = pinfo.props.value(QStringLiteral("ox")).toDouble(), oy = pinfo.props.value(QStringLiteral("oy")).toDouble();
+    const bool flip = pinfo.props.value(QStringLiteral("Flip")).toBool();
+    for (int i = 0; i < keeps.size(); ++i) {
+        QList<double> ys;                               // 남는 y 구간의 끝들
+        for (int r = 0; r < keeps.at(i).rings.size(); ++r) {
+            const QPolygonF &g = keeps.at(i).rings.at(r);
+            for (int k = 0; !silhouette && k < g.size(); ++k) {
+                const QPointF a = g.at(k), b = g.at((k + 1) % g.size());   // (y, z)
+                if ((a.y() > dz) != (b.y() > dz))
+                    ys << a.x() + (dz - a.y()) * (b.x() - a.x()) / (b.y() - a.y());
+            }
+            if (silhouette)
+                ys << g.boundingRect().left() << g.boundingRect().right();
+        }
+        std::sort(ys.begin(), ys.end());
+        if (silhouette && ys.size() > 2)
+            ys = QList<double>{ys.first(), ys.last()};
+        ys.prepend(-big);
+        ys << big;
+        // 부품 끝에 닿는 쪽은 조금 내밀어 끝면에 실금이 남지 않게
+        double x0 = keeps.at(i).x0 - xmin, x1 = keeps.at(i).x1 - xmin;
+        x0 -= x0 < 1e-6 ? 0.01 : 0.0;
+        x1 += x1 > sp.L - 1e-6 ? 0.01 : 0.0;
+        const double d0 = toDrawingX(x0, ox, sp.L, flip), d1 = toDrawingX(x1, ox, sp.L, flip);
+        for (int k = 0; k + 1 < ys.size(); k += 2)
+            if (ys.at(k + 1) - ys.at(k) > 1e-6)
+                out.addRect(QRectF(QPointF(d0, oy + ys.at(k)), QPointF(d1, oy + ys.at(k + 1))).normalized());
+    }
+    return out;
+}
+} // namespace
+
 QList<ExtrudeInfo> PartPlacement::revolveMembers(MyGraphicsScene *scene, const QString &plateUuid)
 {
     QList<ExtrudeInfo> out;
@@ -2166,11 +2771,200 @@ QList<ExtrudeInfo> PartPlacement::revolveMembers(MyGraphicsScene *scene, const Q
         c.boolRole = ExtrudeInfo::BoolMerged;
         if (!placedZRange(scene, ids.at(i), c.x0, c.x1))
             continue;
-        c.rings = outerRingsOf(placedShape(scene, ids.at(i)));
+        QPainterPath shape = placedShape(scene, ids.at(i));
+        SourceProfile sp;
+        if (sourceProfile(scene, pinfo.props.value(QStringLiteral("Source")).toString(), sp, nullptr, true)) {
+            const QPainterPath gone = keptAwayAt(scene, pinfo, sp, 0.0, true);
+            if (!gone.isEmpty())
+                shape = shape.subtracted(gone);
+        }
+        c.rings = outerRingsOf(shape);
         if (!c.rings.isEmpty())
             out << c;
     }
     return out;
+}
+
+namespace {
+// 변 a-b 위에서 고리들의 변과 같은 줄로 겹치는 구간 [t0, t1] (0~1)들. 이어지는 구간은 합침
+QList<QPair<double, double>> sharedSpans(const QPointF &a, const QPointF &b, const QList<QPolygonF> &rings)
+{
+    QList<QPair<double, double>> out, merged;
+    const QPointF d = b - a;
+    const double L = std::hypot(d.x(), d.y());
+    if (L < 1e-6)
+        return out;
+    const QPointF u = d / L, n(-u.y(), u.x());
+    for (int r = 0; r < rings.size(); ++r)
+        for (int k = 0; k < rings.at(r).size(); ++k) {
+            const QPointF p = rings.at(r).at(k) - a, q = rings.at(r).at((k + 1) % rings.at(r).size()) - a;
+            if (std::fabs(QPointF::dotProduct(p, n)) > 0.01 || std::fabs(QPointF::dotProduct(q, n)) > 0.01)
+                continue;
+            double t0 = QPointF::dotProduct(p, u) / L, t1 = QPointF::dotProduct(q, u) / L;
+            if (t0 > t1)
+                std::swap(t0, t1);
+            t0 = std::max(t0, 0.0);
+            t1 = std::min(t1, 1.0);
+            if ((t1 - t0) * L > 1e-3)
+                out << qMakePair(t0 * L < 1e-3 ? 0.0 : t0, (1.0 - t1) * L < 1e-3 ? 1.0 : t1);
+        }
+    std::sort(out.begin(), out.end());
+    for (int i = 0; i < out.size(); ++i) {
+        if (!merged.isEmpty() && (out.at(i).first - merged.last().second) * L < 1e-3)
+            merged.last().second = std::max(merged.last().second, out.at(i).second);
+        else
+            merged << out.at(i);
+    }
+    return merged;
+}
+
+// 늘린 끝점: 이웃 변(from → end)이 재료 쪽으로 가면 그 변을 그대로 이어서 (옆면이 꺾이지 않게), 아니면 곧게
+//   extended = 이웃 변을 이었음 → 원래 꼭짓점은 한 줄 위의 점이라 뺌
+QPointF grownEnd(const QPointF &from, const QPointF &end, const QPointF &dir, double depth, bool &extended)
+{
+    const QPointF v = end - from;
+    const double l = std::hypot(v.x(), v.y()), c = l > 1e-9 ? QPointF::dotProduct(v, dir) / l : 0.0;
+    extended = c > 0.3;
+    return extended ? end + v / l * (depth / c) : end + dir * depth;
+}
+} // namespace
+
+bool PartPlacement::growIntoRevolves(MyGraphicsScene *scene, const QString &groupUuid, ExtrudeInfo &plate)
+{
+    if (!scene || !plate.standalone || plate.cut || plate.rings.isEmpty() || plate.x1 - plate.x0 < 1e-6)
+        return false;
+    bool grown = false;
+    const QStringList ids = placements(scene);
+    for (int i = 0; i < ids.size(); ++i) {
+        int op = ExtrudeFeature::BoolUnion;
+        if (boolTargetOf(scene, ids.at(i), &op) != groupUuid || op != ExtrudeFeature::BoolUnion ||
+            !isRevolvePlacement(scene, ids.at(i)) || isHidden(scene, ids.at(i)))
+            continue;
+        const QPainterPath shape = placedShape(scene, ids.at(i));   // 파내기 전 바깥 외형
+        const QList<QPolygonF> outline = ExtrudeFeature::pathRings(shape);
+        const QPointF axis = revolveAxisDir(scene, ids.at(i)), c = shape.boundingRect().center();
+        if (outline.isEmpty() || std::hypot(axis.x(), axis.y()) < 0.5)
+            continue;
+        const QPointF n(-axis.y(), axis.x());
+        const double zc = placementZ(scene, ids.at(i)), thick = plate.x1 - plate.x0;
+        const double hz = std::max(std::fabs(plate.x0 - zc), std::fabs(plate.x1 - zc));
+        QList<QPainterPath> mats;                       // 판 두께 안 여러 깊이에서 자른 회전체 재료 (필요할 때 만듦)
+        for (int r = 0; r < plate.rings.size(); ++r) {
+            // 1) 맞닿은 구간의 끝에서 변을 나눔
+            QPolygonF pts;
+            QList<bool> touch;                          // k → k+1 변이 회전체 외형에 맞닿음 (축과 나란하거나 비스듬한 변)
+            const QPolygonF ring = plate.rings.at(r);
+            bool any = false;
+            for (int k = 0; k < ring.size(); ++k) {
+                const QPointF a = ring.at(k), b = ring.at((k + 1) % ring.size());
+                const QPointF v = b - a;
+                const double l = std::hypot(v.x(), v.y());
+                if (l < 1e-9)
+                    continue;
+                QList<QPair<double, double>> sp;
+                if (std::fabs(QPointF::dotProduct(v, axis)) / l > 0.1)
+                    sp = sharedSpans(a, b, outline);
+                double at = 0.0;
+                for (int s = 0; s < sp.size(); ++s) {
+                    // 판이 회전체 바깥쪽에 있을 때만 (안쪽 겹침·속 구멍 면은 아님)
+                    const QPointF m = a + v * (0.5 * (sp.at(s).first + sp.at(s).second));
+                    const QPointF in = QPointF::dotProduct(c - m, n) > 0.0 ? n : -n;
+                    const QPainterPath self = ExtrudeFeature::ringsPath(plate.rings);
+                    if (!shape.contains(m + in * 0.05) || shape.contains(m - in * 0.05) || self.contains(m + in * 0.05) ||
+                        !self.contains(m - in * 0.05))
+                        continue;
+                    if (sp.at(s).first > at + 1e-12) {
+                        pts << a + v * at;
+                        touch << false;
+                    }
+                    pts << a + v * sp.at(s).first;
+                    touch << true;
+                    any = true;
+                    at = sp.at(s).second;
+                }
+                if (at < 1.0 - 1e-12) {
+                    pts << a + v * at;
+                    touch << false;
+                }
+            }
+            const int cnt = pts.size();
+            int start = -1;                             // 맞닿지 않은 변부터 돌기
+            for (int k = 0; k < cnt && start < 0; ++k)
+                if (!touch.at(k))
+                    start = k;
+            if (!any || start < 0)
+                continue;
+            if (mats.isEmpty())
+                for (int s = 0; s <= 8; ++s) {
+                    const double e = std::min(1e-4, thick * 0.01);
+                    mats << revolveSliceAt(scene, ids.at(i), plate.x0 + e + (thick - 2.0 * e) * s / 8.0);
+                }
+            // 2) 이어진 맞닿은 변마다 필요한 깊이를 재고 늘림
+            QPolygonF out;
+            for (int q = 0; q < cnt;) {
+                const int k = (start + q) % cnt;
+                if (!touch.at(k)) {
+                    out << pts.at(k);
+                    ++q;
+                    continue;
+                }
+                QPolygonF run;
+                run << pts.at(k);
+                while (q < cnt && touch.at((start + q) % cnt)) {
+                    run << pts.at((start + q + 1) % cnt);
+                    ++q;
+                }
+                const QPointF m = (run.at(0) + run.at(1)) * 0.5;
+                const QPointF in = QPointF::dotProduct(c - m, n) > 0.0 ? n : -n;
+                double need = 0.0;
+                bool ok = true;
+                for (int e = 0; e + 1 < run.size() && ok; ++e)
+                    for (int s = 0; s <= 6 && ok; ++s) {
+                        const QPointF p = run.at(e) + (run.at(e + 1) - run.at(e)) * (0.01 + 0.98 * s / 6.0);
+                        const double rad = std::fabs(QPointF::dotProduct(c - p, n));
+                        // 판이 회전체에 비해 두꺼워 둥근 면이 크게 휘면(받침판이 한 줄로 닿은 것 등) 늘리지 않음
+                        ok = hz < rad && rad - std::sqrt(rad * rad - hz * hz) < 0.2 * thick;
+                        double t = 0.02;
+                        for (int z = 0; z < mats.size() && ok; ++z)
+                            while (ok && !mats.at(z).contains(p + in * t)) {
+                                t += 0.02;
+                                ok = t < 0.5 * rad;     // 이 깊이에는 닿을 재료가 없음
+                            }
+                        need = std::max(need, t);
+                    }
+                // 넉넉히 파고들게 (맞닿기만 하면 합치기가 불안정하고, 투상도에서 묻힌 모서리로 판정되지 않음)
+                const double depth = need + 0.5;
+                for (int e = 0; e + 1 < run.size() && ok; ++e)
+                    for (int s = 0; s <= 4 && ok; ++s)  // 속 구멍까지 뚫고 나가면 늘리지 않음
+                        for (int z = 0; z < mats.size() && ok; ++z)
+                            ok = mats.at(z).contains(run.at(e) + (run.at(e + 1) - run.at(e)) * (0.01 + 0.98 * s / 4.0) + in * depth);
+                const int last = run.size() - 1;
+                if (!ok) {
+                    for (int e = 0; e < last; ++e)      // 끝점은 다음 변이 넣음
+                        out << run.at(e);
+                    continue;
+                }
+                bool ext0 = false, ext1 = false;
+                const QPointF prev = out.isEmpty() ? pts.at((k + cnt - 1) % cnt) : out.last();
+                const QPointF p0 = grownEnd(prev, run.at(0), in, depth, ext0);
+                const QPointF p1 = grownEnd(pts.at((start + q + 1) % cnt), run.at(last), in, depth, ext1);
+                if (!ext0)
+                    out << run.at(0);
+                out << p0;
+                for (int e = 1; e < last; ++e)
+                    out << run.at(e) + in * depth;
+                out << p1;
+                if (ext1 && q < cnt)
+                    ++q;                                // 원래 끝 꼭짓점은 한 줄 위라 건너뜀 (다음 변은 맞닿지 않은 변)
+                else if (ext1)
+                    out.removeFirst();
+                grown = true;
+            }
+            plate.rings[r] = out;
+        }
+    }
+    plate.grown = plate.grown || grown;
+    return grown;
 }
 
 QPainterPath PartPlacement::revolveSliceAt(MyGraphicsScene *scene, const QString &placementUuid, double z)
@@ -2185,7 +2979,9 @@ QPainterPath PartPlacement::revolveSliceAt(MyGraphicsScene *scene, const QString
     if (std::fabs(dz) >= maxRadiusIn(sp.loops, 0.0, sp.L) - 1e-9)
         return QPainterPath();                          // 이 깊이는 부품을 지나지 않음
     const QPointF o(pinfo.props.value(QStringLiteral("ox")).toDouble(), pinfo.props.value(QStringLiteral("oy")).toDouble());
-    return rotOf(sp, o).map(revolveShape(slicedProfile(sp, dz), o, pinfo.props.value(QStringLiteral("Flip")).toBool()));
+    const QPainterPath body = rotOf(sp, o).map(revolveShape(slicedProfile(sp, dz), o, pinfo.props.value(QStringLiteral("Flip")).toBool()));
+    const QPainterPath gone = keptAwayAt(scene, pinfo, sp, dz, false);
+    return gone.isEmpty() ? body : body.subtracted(gone);
 }
 
 QPainterPath PartPlacement::revolveFilledSliceAt(MyGraphicsScene *scene, const QString &placementUuid, double z)
@@ -2231,7 +3027,9 @@ QPainterPath PartPlacement::revolveFilledSliceAt(MyGraphicsScene *scene, const Q
             filled.loops << lp;
     }
     const QPointF o(pinfo.props.value(QStringLiteral("ox")).toDouble(), pinfo.props.value(QStringLiteral("oy")).toDouble());
-    return rotOf(sp, o).map(revolveShape(slicedProfile(filled, dz), o, pinfo.props.value(QStringLiteral("Flip")).toBool()));
+    const QPainterPath body = rotOf(sp, o).map(revolveShape(slicedProfile(filled, dz), o, pinfo.props.value(QStringLiteral("Flip")).toBool()));
+    const QPainterPath gone = keptAwayAt(scene, pinfo, sp, dz, false);
+    return gone.isEmpty() ? body : body.subtracted(gone);
 }
 
 namespace {
@@ -4008,31 +4806,167 @@ bool occludedToward(const QPainterPath &slice, const QPointF &q, const QPointF &
     return slice.intersects(rp);
 }
 
-// 부품 선분 sgm (축 방향 거리 s, 깊이 Z) 의 t 자리가 보는 쪽에서 보이는가 (깊이마다 하우징 재료를 캐시)
-//   도면 점 = 축 시작 점 axO + 축 방향 axD · s (세로 축 합친 회전체도, 2026-12-06)
-bool sampleVisible(MyGraphicsScene *scene, const QString &plateUuid, QHash<int, QPainterPath> &slices, const QLineF &sgm,
-                   double t, const QPointF &axO, const QPointF &axD, const QPointF &n, double reach, double tol)
+// 깊이 z 의 하우징 재료 (0.01 mm 단위로 캐시)
+const QPainterPath &cachedSlice(MyGraphicsScene *scene, const QString &plateUuid, QHash<int, QPainterPath> &slices, double z)
 {
-    const QPointF m = sgm.pointAt(t);
-    const int zKey = qRound(m.y() * 100.0);
-    if (!slices.contains(zKey))
-        slices.insert(zKey, housingSliceAt(scene, plateUuid, m.y()));
-    return !occludedToward(slices.value(zKey), axO + axD * m.x(), n, reach, tol);
+    const int zKey = qRound(z * 100.0);
+    QHash<int, QPainterPath>::iterator it = slices.find(zKey);
+    if (it == slices.end())
+        it = slices.insert(zKey, housingSliceAt(scene, plateUuid, z));
+    return it.value();
 }
 
-// 보이는 쪽 a(보임)와 안 보이는 쪽 b 사이 경계 t (이분 탐색 — 표본 간격만큼 선이 짧게 끊기지 않게)
-double visibleBoundary(MyGraphicsScene *scene, const QString &plateUuid, QHash<int, QPainterPath> &slices,
-                       const QLineF &sgm, double a, double b, const QPointF &axO, const QPointF &axD, const QPointF &n,
+// 투상도에서 모서리 한 점의 상태 (2026-12-27, 사용자 보고: 부품 합치기를 하면 숨은선 켜기/끄기가 안 됨)
+enum EdgeState {
+    EdgeNone = 0,                                       // 재료 속에 묻힘 = 모서리 아님 (안 그림)
+    EdgeSolid,                                          // 보임 = 실선
+    EdgeHidden                                          // 가려짐 = 숨은선 (끄면 안 그림)
+};
+
+// 단면 점 (x, r) 이 회전체 재료 속인가
+bool inRevolveMaterial(const QList<RevolveLoop> &loops, double x, double r)
+{
+    bool in = false;
+    for (int i = 0; i < loops.size(); ++i) {
+        if (!loops.at(i).pts.containsPoint(QPointF(x, r), Qt::OddEvenFill))
+            continue;
+        if (loops.at(i).hole)
+            return false;
+        in = true;
+    }
+    return in;
+}
+
+// 단면 자리 (x, r) 의 모서리가 회전체 속 빈 곳(구멍)에 닿아 있는가.
+//   속 구멍은 합친 판까지 뚫으므로 그 모서리는 판 재료 자리에 있어도 진짜 모서리다. 바깥 면의 모서리는 판 속이면 묻힌 것
+bool isInnerEdge(const QList<RevolveLoop> &loops, double x, double r)
+{
+    const double dl = 1e-3;
+    for (int i = -1; i <= 1; i += 2)
+        for (int k = -1; k <= 1; k += 2) {
+            const double xx = x + i * dl, rr = r + k * dl;
+            if (rr > 0.0 && !inRevolveMaterial(loops, xx, rr) && maxRadiusIn(loops, xx - 0.1 * dl, xx + 0.1 * dl) > rr + dl)
+                return true;
+        }
+    return false;
+}
+
+// 합친 회전체 모서리의 점 q(도면 X, Y)·깊이 z 의 상태. selfHidden = 회전체 자신에게 가려짐, inner = 속 구멍 모서리
+EdgeState mergedEdgeState(const QPainterPath &slice, const QPointF &q, const QPointF &n, bool selfHidden, bool inner,
+                          double reach, double tol)
+{
+    // 보는 쪽으로 조금 민 점으로 봄: 판 면과 같은 평면에서 이쪽을 보는 끝면은 묻힌 것이 아님
+    if (!inner && slice.contains(q + n * (2.0 * tol)))
+        return EdgeNone;
+    if (selfHidden)
+        return EdgeHidden;
+    return occludedToward(slice, q, n, reach, tol) ? EdgeHidden : EdgeSolid;
+}
+
+// 평면도(축이 뷰 가로 방향)에 그릴 부품 선분 하나
+struct AlongSeg {
+    QLineF sz;                                          // (축 방향 거리 s, 깊이 Z)
+    double x0 = 0.0, x1 = 0.0;                          // 부품 좌표 축 방향 자리 (양 끝)
+    double r0 = 0.0, r1 = 0.0;                          // 반지름 (양 끝)
+    bool cross = false;                                 // 축과 직각인 선 (끝면·턱의 둥근 모서리)
+    bool inner = false;                                 // 속 구멍 모서리
+};
+
+// 선분 seg 의 t 자리 상태. merged = 이 판에 합친 회전체 (아니면 예전처럼 판에 가려진 곳은 그리지 않음)
+EdgeState alongStateAt(MyGraphicsScene *scene, const QString &plateUuid, QHash<int, QPainterPath> &slices,
+                       const PlacedProfile &pp, const AlongSeg &seg, double t, const QPointF &n, bool merged,
                        double reach, double tol)
 {
-    for (int it = 0; it < 14; ++it) {
-        const double mid = 0.5 * (a + b);
-        if (sampleVisible(scene, plateUuid, slices, sgm, mid, axO, axD, n, reach, tol))
-            a = mid;
-        else
-            b = mid;
+    const QPointF m = seg.sz.pointAt(t);
+    bool selfHidden = false;
+    double lift = 0.0;                                  // 축선에서 보는 쪽으로 올라온 높이 (둥근 모서리의 앞쪽)
+    if (seg.cross) {
+        const double r = std::max(seg.r0, seg.r1), dl = 1e-3;
+        const double R = std::max(maxRadiusIn(pp.sp.loops, seg.x0 - 0.5 * dl, seg.x0 - 0.2 * dl),
+                                  maxRadiusIn(pp.sp.loops, seg.x0 + 0.2 * dl, seg.x0 + 0.5 * dl));
+        selfHidden = r < R - tol;
+        const double dz = m.y() - pp.oz;
+        if (merged && !selfHidden)
+            lift = std::sqrt(std::max(0.0, r * r - dz * dz));
+    } else {
+        const double tc = std::max(1e-3, std::min(1.0 - 1e-3, t));   // 턱 바로 위는 이웃 구간 반지름이 섞이므로 조금 안쪽
+        const double x = seg.x0 + (seg.x1 - seg.x0) * tc, r = seg.r0 + (seg.r1 - seg.r0) * tc;
+        selfHidden = r < maxRadiusIn(pp.sp.loops, x - 1e-6, x + 1e-6) - tol;
     }
-    return a;
+    const QPointF q = QPointF(pp.ox, pp.oy) + pp.axisDir * m.x() + n * lift;
+    const QPainterPath &slice = cachedSlice(scene, plateUuid, slices, m.y());
+    if (merged)
+        return mergedEdgeState(slice, q, n, selfHidden, seg.inner, reach, tol);
+    if (occludedToward(slice, q, n, reach, tol))
+        return EdgeNone;
+    return selfHidden ? EdgeHidden : EdgeSolid;
+}
+
+bool longerLine(const QLineF &a, const QLineF &b)
+{
+    return a.length() > b.length();
+}
+
+// 선 ln 에서 같은 직선 위의 선 others 와 겹치는 구간을 뺀 나머지
+QList<QLineF> uncoveredParts(const QLineF &ln, const QList<QLineF> &others, double eps)
+{
+    QList<QLineF> out;
+    const double L = ln.length();
+    if (L <= eps)
+        return out;
+    const QPointF d = (ln.p2() - ln.p1()) / L;
+    QList<QPair<double, double>> cov;
+    for (int i = 0; i < others.size(); ++i) {
+        double s[2];
+        bool on = true;
+        for (int e = 0; e < 2 && on; ++e) {
+            const QPointF v = (e == 0 ? others.at(i).p1() : others.at(i).p2()) - ln.p1();
+            on = std::fabs(v.x() * d.y() - v.y() * d.x()) <= eps;
+            s[e] = v.x() * d.x() + v.y() * d.y();
+        }
+        if (on)
+            cov << qMakePair(std::min(s[0], s[1]), std::max(s[0], s[1]));
+    }
+    std::sort(cov.begin(), cov.end());
+    double at = 0.0;
+    for (int i = 0; i < cov.size(); ++i) {
+        if (cov.at(i).first > at + eps)
+            out << QLineF(ln.p1() + d * at, ln.p1() + d * std::min(L, cov.at(i).first));
+        at = std::max(at, cov.at(i).second);
+        if (at >= L - eps)
+            return out;
+    }
+    if (at < L - eps)
+        out << QLineF(ln.p1() + d * at, ln.p2());
+    return out;
+}
+
+// 측면도(축을 정면으로 봄)에 그릴 합친 회전체의 원 하나 = 단면 꼭짓점
+struct MergedRing {
+    double s = 0.0;                                     // 축 방향 거리
+    double r = 0.0;
+    bool selfHidden = false;
+    bool inner = false;
+};
+
+// 반지름이 같은 원들의 뷰 각도 phi(라디안) 자리 상태: 하나라도 보이면 실선, 아니면 하나라도 가려졌으면 숨은선
+EdgeState ringStateAt(MyGraphicsScene *scene, const QString &plateUuid, QHash<int, QPainterPath> &slices,
+                      const PlacedProfile &pp, const QList<MergedRing> &rings, double phi, const QPointF &u,
+                      const QPointF &n, double reach, double tol)
+{
+    EdgeState best = EdgeNone;
+    for (int i = 0; i < rings.size() && best != EdgeSolid; ++i) {
+        const MergedRing &g = rings.at(i);
+        // 뷰 좌표 d → 도면 u 방향 이동 + 깊이 −n (housingViewPt 의 역)
+        const QPointF d(g.r * std::cos(phi), g.r * std::sin(phi));
+        const double du = d.x() * u.x() + d.y() * u.y(), dz = -(d.x() * n.x() + d.y() * n.y());
+        const QPointF q = QPointF(pp.ox, pp.oy) + pp.axisDir * g.s + u * du;
+        const EdgeState st = mergedEdgeState(cachedSlice(scene, plateUuid, slices, pp.oz + dz), q, n, g.selfHidden,
+                                             g.inner, reach, tol);
+        if (st == EdgeSolid || best == EdgeNone)
+            best = st;
+    }
+    return best;
 }
 
 // 하우징 뷰 선 하나: 미리보기면 경로에 더하고, 아니면 뷰 태그를 붙여 도면에 그림
@@ -4063,11 +4997,101 @@ void emitViewCircle(IAppContext *ctx, MyGraphicsScene *scene, QPainterPath *prev
     }
     addTagged(ctx, scene, ctx->entityFactory()->createCircle(c, r, pen), layer, viewId);
 }
+
+// 하우징 뷰 호 하나: 뷰 각도 phi0 에서 반시계로 span (라디안)
+void emitViewArc(IAppContext *ctx, MyGraphicsScene *scene, QPainterPath *preview, const QPointF &c, double r,
+                 double phi0, double span, const QPen &pen, const QString &layer, const QString &viewId)
+{
+    if (preview) {
+        const int k = std::max(2, int(std::ceil(span / 0.1)));
+        for (int i = 0; i <= k; ++i) {
+            const double a = phi0 + span * i / k;
+            const QPointF p = c + QPointF(r * std::cos(a), r * std::sin(a));
+            if (i == 0)
+                preview->moveTo(p);
+            else
+                preview->lineTo(p);
+        }
+        return;
+    }
+    addTagged(ctx, scene, ctx->entityFactory()->createArc(c, r, qRadiansToDegrees(phi0), qRadiansToDegrees(span), pen),
+              layer, viewId);
+}
+
+// 깎인 회전체 모서리의 판 가림·묻힘 (OutlineKeep 이 점마다 부름)
+class KeptProbe : public OutlineKeep::Probe
+{
+public:
+    KeptProbe(MyGraphicsScene *scene, const QString &plate, QHash<int, QPainterPath> &slices, const PlacedProfile &pp,
+              double xmin, const QPointF &n, double reach, double tol)
+        : m_scene(scene), m_plate(plate), m_slices(slices), m_pp(pp), m_xmin(xmin), m_n(n), m_reach(reach), m_tol(tol)
+    {
+    }
+    int adjust(double x, const QPointF &yz, bool inner, int st) const override
+    {
+        const QPointF q(toDrawingX(x - m_xmin, m_pp.ox, m_pp.sp.L, m_pp.flip), m_pp.oy + yz.x());
+        const EdgeState e = mergedEdgeState(cachedSlice(m_scene, m_plate, m_slices, m_pp.oz + yz.y()), q, m_n, st == 1,
+                                            inner, m_reach, m_tol);
+        return e == EdgeNone ? 0 : (e == EdgeHidden ? 1 : 2);
+    }
+
+private:
+    MyGraphicsScene *m_scene;
+    QString m_plate;
+    QHash<int, QPainterPath> &m_slices;
+    const PlacedProfile &m_pp;
+    double m_xmin;
+    QPointF m_n;
+    double m_reach, m_tol;
+};
+
+// 깎인 합친 회전체의 측면도 원·호·선. 윤곽 자리 선에는 그 기록 표시를 달아 둠 (모두 지우면 윤곽이 풀림)
+void emitKept(IAppContext *ctx, MyGraphicsScene *scene, QPainterPath *preview, const ProjDrawing &d, const QPen &pen,
+              const QString &layer, const QPen &hidPen, const QString &hidLayer, const QString &viewId)
+{
+    for (int h = 0; h < 2; ++h) {
+        const QPen &p = h ? hidPen : pen;
+        const QString &l = h ? hidLayer : layer;
+        const QList<ProjCircle> &cs = h ? d.hiddenCircles : d.visibleCircles;
+        const QList<ProjEllipse> &es = h ? d.hiddenEllipses : d.visibleEllipses;
+        const QList<ProjTaggedLine> &ts = h ? d.hiddenTagged : d.visibleTagged;
+        for (int i = 0; i < cs.size(); ++i)
+            emitViewCircle(ctx, scene, preview, cs.at(i).c, cs.at(i).r, p, l, viewId);
+        for (int i = 0; i < es.size(); ++i) {
+            const ProjEllipse &e = es.at(i);
+            const double r = std::hypot(e.major.x(), e.major.y());
+            if (preview) {
+                if (e.full)
+                    emitViewCircle(ctx, scene, preview, e.c, r, p, l, viewId);
+                else
+                    emitViewArc(ctx, scene, preview, e.c, r, std::atan2(e.major.y(), e.major.x()), e.t1, p, l, viewId);
+                continue;
+            }
+            QGraphicsItem *it = e.full ? ctx->entityFactory()->createCircle(e.c, r, p)
+                                       : ctx->entityFactory()->createArc(e.c, r, qRadiansToDegrees(std::atan2(e.major.y(), e.major.x())),
+                                                                         qRadiansToDegrees(e.t1), p);
+            if (it && !e.extrudeId.isEmpty())
+                it->setData(MECH_EXTRUDE_ID, e.extrudeId);
+            addTagged(ctx, scene, it, l, viewId);
+        }
+        for (int i = 0; i < ts.size(); ++i) {
+            if (preview) {
+                emitViewLine(ctx, scene, preview, ts.at(i).line, p, l, viewId);
+                continue;
+            }
+            QGraphicsItem *it = ctx->entityFactory()->createLine(ts.at(i).line, p);
+            if (it)
+                it->setData(MECH_EXTRUDE_ID, ts.at(i).extrudeId);
+            addTagged(ctx, scene, it, l, viewId);
+        }
+    }
+}
 } // namespace
 
 void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, const QString &plateUuid,
                                       const QString &viewId, int kind, double param, const QString &partLayer,
-                                      QPainterPath *preview, bool noChamfer)
+                                      QPainterPath *preview, bool noChamfer, bool showHidden,
+                                      const ProjDrawing *plateLines)
 {
     if (!scene)
         return;
@@ -4102,6 +5126,14 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
     pps << verticalMergedProfiles(scene);              // 판에 합친 세로 축 회전체 (2026-12-06)
     DrawKit baseKit;
     bool kitReady = preview != nullptr;                 // 미리보기는 레이어·펜이 필요 없음 (레이어를 만들지 않게)
+    // 숨은선 레이어·펜 (숨은선 켜기일 때만)
+    QString hidLayer;
+    QPen hidPen;
+    if (!preview && showHidden) {
+        hidLayer = ProjectionView::hiddenLayerName(ctx);
+        hidPen = AbstractTool::layerPenFor(ctx, hidLayer);
+    }
+    QHash<int, QPainterPath> slices;                    // 깊이 z 마다 하우징 재료 (가림 판정, 부품들이 같이 씀)
     for (int p = 0; p < pps.size(); ++p) {
         const PlacedProfile &pp = pps.at(p);
         if (pp.sp.L <= 1e-9)
@@ -4133,10 +5165,25 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
         const double rMax = maxRadiusIn(pp.sp.loops, 0.0, pp.sp.L);
         // 축이 뷰 가로 방향 → 띠 모양 (수평 축은 평면도, 세로 축은 측면도)
         const bool along = std::fabs(u.x() * axD.x() + u.y() * axD.y()) > 0.99;
+        // 윤곽 남기기로 깎인 합친 회전체 (2026-12-27): 깎인 모양의 선을 OutlineKeep 이 만들고 판 가림·묻힘만 여기서 봄
+        ProjDrawing keptLines;
+        bool keptDrawn = false;
+        if (mine && op == ExtrudeFeature::BoolUnion) {
+            KeptRevolve kr;
+            if (keptRevolve(scene, pp, kr)) {
+                const KeptProbe probe(scene, plateUuid, slices, pp, kr.xmin, n, reach, tol);
+                const int look = along ? ProjectionView::Top
+                                       : ((n.x() > 0.0) != pp.flip ? ProjectionView::Right : ProjectionView::Left);
+                // 로컬 x = 0 의 축 점 (측면도는 축 방향 자리가 뷰에 안 나타남)
+                const QPointF ax0(toDrawingX(-kr.xmin, pp.ox, pp.sp.L, pp.flip), pp.oy);
+                keptDrawn = OutlineKeep::mergedView(scene, kr.source, look, housingViewPt(c, u, n, a0, ax0, pp.oz), pp.flip,
+                                                    probe, showHidden, keptLines);
+            }
+        }
         if (along) {
-            // 깊이 z 마다 하우징 재료 (가림 판정) — 위·아래 윤곽 깊이 두 개와 축선 깊이
-            QHash<int, QPainterPath> slices;
-            QList<QLineF> segs;                         // 부품 좌표 (도면 X, 깊이 Z) 의 선분
+            const bool mergedAlong = mine && op == ExtrudeFeature::BoolUnion;
+            QList<AlongSeg> segs;                       // 부품 좌표 (도면 X, 깊이 Z) 의 선분
+            double endR[2] = {0.0, 0.0};                // 양 끝 면의 가장 큰 반지름
             // ① 바깥 윤곽: 단면 고리를 깊이 위·아래로 (구멍 고리 제외)
             for (int i = 0; i < pp.sp.loops.size(); ++i) {
                 if (pp.sp.loops.at(i).hole)
@@ -4146,16 +5193,39 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
                     const QPointF a = g.at(kk), b = g.at((kk + 1) % g.size());
                     if (a.y() < tol && b.y() < tol)
                         continue;                       // 축 위 변 (윤곽 아님)
-                    for (int sg = -1; sg <= 1; sg += 2)
-                        segs << QLineF(toDrawingX(a.x(), 0.0, pp.sp.L, pp.flip), pp.oz + sg * a.y(),
+                    AlongSeg as;
+                    as.x0 = a.x();
+                    as.x1 = b.x();
+                    as.r0 = a.y();
+                    as.r1 = b.y();
+                    as.cross = std::fabs(a.x() - b.x()) <= 1e-9;
+                    as.inner = isInnerEdge(pp.sp.loops, 0.5 * (a.x() + b.x()), 0.5 * (a.y() + b.y()));
+                    for (int sg = -1; sg <= 1; sg += 2) {
+                        as.sz = QLineF(toDrawingX(a.x(), 0.0, pp.sp.L, pp.flip), pp.oz + sg * a.y(),
                                        toDrawingX(b.x(), 0.0, pp.sp.L, pp.flip), pp.oz + sg * b.y());
+                        segs << as;
+                    }
+                    if (as.cross && (a.x() < tol || a.x() > pp.sp.L - tol)) {
+                        double &er = endR[a.x() < tol ? 0 : 1];
+                        er = std::max(er, std::max(a.y(), b.y()));
+                    }
                 }
             }
+            // 양 끝 면의 둥근 모서리: 속이 빈 부품은 ①의 끝면 변이 구멍만큼 끊겨 있으므로 가로선 전체를 하나 더
+            for (int e = 0; e < 2; ++e)
+                if (endR[e] > tol) {
+                    AlongSeg as;
+                    as.x0 = as.x1 = e == 0 ? 0.0 : pp.sp.L;
+                    as.r0 = as.r1 = endR[e];
+                    as.cross = true;
+                    const double xd = toDrawingX(as.x0, 0.0, pp.sp.L, pp.flip);
+                    as.sz = QLineF(xd, pp.oz - endR[e], xd, pp.oz + endR[e]);
+                    segs << as;
+                }
             // ② 꼭짓점마다 가로선 (턱·모따기 시작 = 정면에서 보이는 둘레 모서리), 양 끝 면은 ①에 이미 있음
             //   R 호 가운데 꼭짓점(호를 잘게 나눈 점 — 매끈한 곡면이라 모서리 아님)은 뺀다. 합친 회전체는
             //   끝면·턱 면과 모따기·R 이 만나는 꼭짓점도 뺀다 (측면도와 같은 규칙, 2026-12-04)
             //   (예전엔 R 호 조각 꼭짓점마다 선이 생겨 선분 수가 크게 늘고, 선분마다 가림 판정을 해서 평면도가 매우 느렸음)
-            const bool mergedAlong = mine && op == ExtrudeFeature::BoolUnion;
             for (int i = 0; i < pp.sp.loops.size(); ++i) {
                 if (pp.sp.loops.at(i).hole)
                     continue;
@@ -4185,54 +5255,67 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
                     if (mergedAlong && ((et[0] == 1 && et[1] == 2) || (et[0] == 2 && et[1] == 1)))
                         continue;                       // 면과 모따기·R 이 만나는 곳
                     const double xd = toDrawingX(xl, 0.0, pp.sp.L, pp.flip);   // 축 시작 점에서 축 방향 거리
-                    segs << QLineF(xd, pp.oz - r, xd, pp.oz + r);
+                    AlongSeg as;
+                    as.x0 = as.x1 = xl;
+                    as.r0 = as.r1 = r;
+                    as.cross = true;
+                    as.inner = isInnerEdge(pp.sp.loops, xl, r);
+                    as.sz = QLineF(xd, pp.oz - r, xd, pp.oz + r);
+                    segs << as;
                 }
             }
-            // 선분마다 잘게 나눠 보이는 곳만 그림 (하우징 재료가 보는 쪽에 있으면 가려짐). 경계는 이분 탐색으로 정확히
-            QSet<QString> drawn;
-            for (int sIdx = 0; sIdx < segs.size(); ++sIdx) {
-                const QLineF &sgm = segs.at(sIdx);
+            // 선분마다 잘게 나눠 상태(보임·가려짐·묻힘)가 같은 구간으로. 경계는 이분 탐색으로 정확히
+            QList<QLineF> solid = keptLines.visible, hid = keptLines.hidden;   // 뷰 좌표
+            for (int sIdx = 0; !keptDrawn && sIdx < segs.size(); ++sIdx) {
+                const AlongSeg &seg = segs.at(sIdx);
+                const QLineF &sgm = seg.sz;
                 // 표본 수: 짧은 선분(R 호 조각 등)은 적게 (긴 선분 24 개) — 가림 판정이 선분 수 × 표본 수만큼 돌아서
                 const int nSamp = std::max(2, std::min(24, int(std::ceil(sgm.length() / std::max(0.5, 50.0 * tol)))));
-                QVector<bool> vis(nSamp + 1);
-                if (preview) {
-                    // 미리보기: 가림 판정 없이 윤곽만 (마우스를 움직일 때마다 다시 그리므로 가볍게)
-                    const QPointF va = housingViewPt(c, u, n, a0, axO + axD * sgm.p1().x(), sgm.p1().y());
-                    const QPointF vb = housingViewPt(c, u, n, a0, axO + axD * sgm.p2().x(), sgm.p2().y());
-                    if (QLineF(va, vb).length() > tol)
-                        emitViewLine(ctx, scene, preview, QLineF(va, vb), k.bodyPen, k.body, viewId);
-                    continue;
-                }
+                QVector<int> st(nSamp + 1);
                 for (int t = 0; t <= nSamp; ++t)
-                    vis[t] = sampleVisible(scene, plateUuid, slices, sgm, double(t) / nSamp, axO, axD, n, reach, tol);
-                int t = 0;
-                while (t <= nSamp) {
-                    if (!vis.at(t)) {
-                        ++t;
-                        continue;
+                    st[t] = alongStateAt(scene, plateUuid, slices, pp, seg, double(t) / nSamp, n, mergedAlong, reach, tol);
+                double ta = 0.0;                        // 지금 구간의 시작
+                for (int t = 0; t <= nSamp; ++t) {
+                    double tb = 1.0;
+                    if (t < nSamp) {
+                        if (st.at(t + 1) == st.at(t))
+                            continue;
+                        double a = double(t) / nSamp, b = double(t + 1) / nSamp;
+                        for (int it = 0; it < 14; ++it) {
+                            const double mid = 0.5 * (a + b);
+                            if (alongStateAt(scene, plateUuid, slices, pp, seg, mid, n, mergedAlong, reach, tol) == st.at(t))
+                                a = mid;
+                            else
+                                b = mid;
+                        }
+                        tb = a;
                     }
-                    const int r0 = t;
-                    while (t + 1 <= nSamp && vis.at(t + 1))
-                        ++t;
-                    const int r1 = t;
-                    double ta = double(r0) / nSamp, tb = double(r1) / nSamp;
-                    if (r0 > 0)                         // 앞쪽 경계: r0−1(가림) ~ r0(보임)
-                        ta = visibleBoundary(scene, plateUuid, slices, sgm, ta, double(r0 - 1) / nSamp, axO, axD, n, reach, tol);
-                    if (r1 < nSamp)                     // 뒤쪽 경계: r1(보임) ~ r1+1(가림)
-                        tb = visibleBoundary(scene, plateUuid, slices, sgm, tb, double(r1 + 1) / nSamp, axO, axD, n, reach, tol);
-                    ++t;
                     const QPointF pa = sgm.pointAt(ta), pb = sgm.pointAt(tb);
-                    const QPointF va = housingViewPt(c, u, n, a0, axO + axD * pa.x(), pa.y());
-                    const QPointF vb = housingViewPt(c, u, n, a0, axO + axD * pb.x(), pb.y());
-                    if (QLineF(va, vb).length() <= tol)
-                        continue;
-                    const QString key = QStringLiteral("%1,%2,%3,%4").arg(qRound64(va.x() * 1e3)).arg(qRound64(va.y() * 1e3))
-                                            .arg(qRound64(vb.x() * 1e3)).arg(qRound64(vb.y() * 1e3));
-                    if (drawn.contains(key))
-                        continue;
-                    drawn.insert(key);
-                    emitViewLine(ctx, scene, preview, QLineF(va, vb), k.bodyPen, k.body, viewId);
+                    const QLineF ln(housingViewPt(c, u, n, a0, axO + axD * pa.x(), pa.y()),
+                                    housingViewPt(c, u, n, a0, axO + axD * pb.x(), pb.y()));
+                    if (ln.length() > tol && st.at(t) != EdgeNone)
+                        (st.at(t) == EdgeSolid ? solid : hid) << ln;
+                    ta = tb;
                 }
+            }
+            // 같은 자리 선은 한 번만 (긴 것부터). 숨은선은 이 부품의 실선·판이 그린 선과 겹치는 곳도 뺌 (실선이 우선)
+            const double eps = std::max(5e-3, tol);
+            std::sort(solid.begin(), solid.end(), longerLine);
+            std::sort(hid.begin(), hid.end(), longerLine);
+            QList<QLineF> drawn;
+            for (int i = 0; i < solid.size(); ++i) {
+                const QList<QLineF> rest = uncoveredParts(solid.at(i), drawn, eps);
+                for (int k2 = 0; k2 < rest.size(); ++k2)
+                    emitViewLine(ctx, scene, preview, rest.at(k2), k.bodyPen, k.body, viewId);
+                drawn << rest;
+            }
+            if (plateLines)
+                drawn << plateLines->visible << plateLines->hidden;
+            for (int i = 0; showHidden && i < hid.size(); ++i) {
+                const QList<QLineF> rest = uncoveredParts(hid.at(i), drawn, eps);
+                for (int k2 = 0; k2 < rest.size(); ++k2)
+                    emitViewLine(ctx, scene, preview, rest.at(k2), hidPen, hidLayer, viewId);
+                drawn << rest;
             }
             // 축 중심선 (전체, 양 끝 조금 내밈)
             const double ext = std::max(2.0, pp.sp.L * 0.05);
@@ -4244,10 +5327,99 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
             //   (세로 축 합친 회전체는 평면도에서 이쪽 — 위에서 축을 정면으로 봄, 2026-12-06)
             const bool towardPlus = n.x() * axD.x() + n.y() * axD.y() > 0.0;
             const QPointF pNear = axO + axD * (towardPlus ? pp.sp.L : 0.0);
+            const QPointF cc = housingViewPt(c, u, n, a0, pNear, pp.oz);
+            if (mine && op == ExtrudeFeature::BoolUnion) {
+                // 이 판에 합친 회전체 (2026-12-04 사용자 보고: 속 구멍·턱 원까지 모두, 모따기·R 원은 빼고).
+                //   2026-12-27: 원마다 보임·가려짐·묻힘을 따로 판정 — 가려진 원은 숨은선 켜기일 때만 숨은선으로,
+                //   판 밖으로 나온 부분만 보이는 원은 호로 나눠 그림 (예전에는 보는 쪽 끝이 판 속이면 원을 모두 뺐음).
+                //   보는 쪽 = 부품 좌표 +x 쪽이면 Right, 아니면 Left (뒤집은 배치는 반대)
+                const int localKind = (towardPlus != pp.flip) ? ProjectionView::Right : ProjectionView::Left;
+                const QList<ProjectionView::SideRing> sr = ProjectionView::sideRings(pp.sp.loops, localKind);
+                QList<double> dropR, keepR;
+                chamferCircleRadii(pp.sp.loops, dropR, keepR);
+                QList<QList<MergedRing>> groups;        // 반지름이 같은 원끼리
+                for (int i = 0; i < sr.size(); ++i) {
+                    if (sr.at(i).r <= tol || isChamferCircle(sr.at(i).r, dropR, keepR, tol))
+                        continue;
+                    MergedRing g;
+                    g.s = toDrawingX(sr.at(i).x, 0.0, pp.sp.L, pp.flip);
+                    g.r = sr.at(i).r;
+                    g.selfHidden = !sr.at(i).visible;
+                    g.inner = isInnerEdge(pp.sp.loops, sr.at(i).x, sr.at(i).r);
+                    int at = -1;
+                    for (int k2 = 0; k2 < groups.size() && at < 0; ++k2)
+                        if (std::fabs(groups.at(k2).first().r - g.r) <= tol)
+                            at = k2;
+                    if (at < 0) {
+                        groups << QList<MergedRing>();
+                        at = groups.size() - 1;
+                    }
+                    groups[at] << g;
+                }
+                bool any = keptDrawn;
+                if (keptDrawn) {
+                    groups.clear();
+                    emitKept(ctx, scene, preview, keptLines, k.bodyPen, k.body, hidPen, hidLayer, viewId);
+                }
+                const int nSamp = 72;
+                const double step = 2.0 * M_PI / nSamp, off = 0.37 * step;   // off = 표본이 모서리 위에 딱 놓이지 않게
+                for (int gi = 0; gi < groups.size(); ++gi) {
+                    const QList<MergedRing> &gr = groups.at(gi);
+                    const double r = gr.first().r;
+                    QVector<int> st(nSamp);
+                    int first = -1;                     // 상태가 바뀌는 첫 자리 (t → t+1)
+                    for (int t = 0; t < nSamp; ++t)
+                        st[t] = ringStateAt(scene, plateUuid, slices, pp, gr, off + t * step, u, n, reach, tol);
+                    for (int t = 0; t < nSamp && first < 0; ++t)
+                        if (st.at(t) != st.at((t + 1) % nSamp))
+                            first = t;
+                    if (first < 0) {                    // 원 전체가 같은 상태
+                        if (st.at(0) == EdgeNone || (st.at(0) == EdgeHidden && !showHidden))
+                            continue;
+                        const bool h = st.at(0) == EdgeHidden;
+                        emitViewCircle(ctx, scene, preview, cc, r, h ? hidPen : k.bodyPen, h ? hidLayer : k.body, viewId);
+                        any = true;
+                        continue;
+                    }
+                    // 상태가 바뀌는 각도마다 끊어 호로
+                    QList<double> cuts;
+                    QList<int> states;                  // cuts[i] 에서 시작하는 구간의 상태
+                    for (int j = 0; j < nSamp; ++j) {
+                        const int t = first + j;
+                        const int s0 = st.at(t % nSamp), s1 = st.at((t + 1) % nSamp);
+                        if (s0 == s1)
+                            continue;
+                        double a = off + t * step, b = a + step;
+                        for (int it = 0; it < 14; ++it) {
+                            const double mid = 0.5 * (a + b);
+                            if (ringStateAt(scene, plateUuid, slices, pp, gr, mid, u, n, reach, tol) == s0)
+                                a = mid;
+                            else
+                                b = mid;
+                        }
+                        cuts << 0.5 * (a + b);
+                        states << s1;
+                    }
+                    for (int q = 0; q < cuts.size(); ++q) {
+                        const double span = (q + 1 < cuts.size() ? cuts.at(q + 1) : cuts.first() + 2.0 * M_PI) - cuts.at(q);
+                        if (states.at(q) == EdgeNone || (states.at(q) == EdgeHidden && !showHidden) || span * r <= tol)
+                            continue;
+                        const bool h = states.at(q) == EdgeHidden;
+                        emitViewArc(ctx, scene, preview, cc, r, cuts.at(q), span, h ? hidPen : k.bodyPen,
+                                    h ? hidLayer : k.body, viewId);
+                        any = true;
+                    }
+                }
+                if (any) {
+                    const double e = rMax * 1.25;
+                    emitViewLine(ctx, scene, preview, QLineF(cc - u * e, cc + u * e), k.centerPen, k.center, viewId);
+                    emitViewLine(ctx, scene, preview, QLineF(cc - n * e, cc + n * e), k.centerPen, k.center, viewId);
+                }
+                continue;
+            }
             const QPainterPath slice = housingSliceAt(scene, plateUuid, pp.oz);
             if (occludedToward(slice, pNear, n, reach, tol))
                 continue;
-            const QPointF cc = housingViewPt(c, u, n, a0, pNear, pp.oz);
             // 원: 가장 큰 반지름 + 보는 쪽 끝면 반지름(모따기·단이 있으면)
             QList<double> radii;
             radii << rMax;
@@ -4264,30 +5436,9 @@ void PartPlacement::drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, 
                         ProjectionView::isChamferFaceVertex(g, v, rMax, &rk) && rk > g.at(v).y())
                         rEndDraw = rk;
             }
-            // 합친 회전체는 모따기·R 원을 빼고 그림 (2026-12-04, 사용자 요청)
-            const bool merged = mine && op == ExtrudeFeature::BoolUnion;
-            QList<double> dropR, keepR;
-            if (merged)
-                chamferCircleRadii(pp.sp.loops, dropR, keepR);
-            // 끝면 반지름 원: 합친 회전체는 쓰지 않음 — 아래 측면도 원(모따기·R 거름)에 끝면 원이 이미 있고,
-            //   rEnd 는 끝면 근처 구간의 최대 반지름이라 R 호 위의 아무 점(꼭짓점 아님, 예 r = 30.35)이 되어 거를 수 없었음
-            if (!merged && rEndDraw > tol && rEndDraw < rMax - tol)
+            // 끝면 반지름 원 (가장 큰 원과 다를 때만)
+            if (rEndDraw > tol && rEndDraw < rMax - tol)
                 radii << rEndDraw;
-            if (merged) {
-                // 이 판에 합친 회전체 (사용자 보고 2026-12-04): 하우징 속에 묻힌 축이 아니라 부품의 일부이므로
-                //   원본 회전체 측면도와 같은 원(속 구멍·모따기·턱 원까지)을 모두 그린다. 바깥 원 2개만 나오던 문제.
-                //   보는 쪽 = 부품 좌표 +x 쪽이면 Right, 아니면 Left (뒤집은 배치는 반대)
-                const int localKind = (towardPlus != pp.flip) ? ProjectionView::Right : ProjectionView::Left;
-                const ProjDrawing pd = ProjectionView::build(pp.sp.loops, localKind, QPointF(0.0, 0.0), 0.0, 0.0, false);
-                for (int i = 0; i < pd.visibleCircles.size(); ++i) {
-                    const double r = pd.visibleCircles.at(i).r;
-                    bool dup = false;
-                    for (int j = 0; j < radii.size() && !dup; ++j)
-                        dup = std::fabs(radii.at(j) - r) <= tol;
-                    if (!dup && r > tol && !isChamferCircle(r, dropR, keepR, tol))
-                        radii << r;
-                }
-            }
             for (int i = 0; i < radii.size(); ++i)
                 emitViewCircle(ctx, scene, preview, cc, radii.at(i), k.bodyPen, k.body, viewId);
             const double e = rMax * 1.25;

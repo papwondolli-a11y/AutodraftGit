@@ -71,7 +71,9 @@ public:
     static void applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate, const QString &viewId,
                                const QString &centerLayer, const QString &fallbackLayer);
     // 반쪽 보기 때문에 숨길 구멍들 (applyConcealedHoles 가 부름)
-    static QSet<const QGraphicsItem *> concealedHoles(MyGraphicsScene *scene, const QString &plate);
+    //   clip 을 주면 측면도·평면도의 대칭선에 걸친 구멍은 숨기지 않고 여기에 담음 (남는 쪽 반만 그림, 2026-12-28)
+    static QSet<const QGraphicsItem *> concealedHoles(MyGraphicsScene *scene, const QString &plate,
+                                                      QHash<const QGraphicsItem *, Cut> *clip = nullptr);
     // 숨는 쪽의 짝 없는 형상: 구멍(구멍R·구멍P 객체)과 모서리 R 호 수
     static void unpairedHidden(MyGraphicsScene *scene, const QString &plate, const QString &viewId, const Cut &cut,
                                QList<HoleItem *> &holes, int &rCount);
@@ -95,12 +97,18 @@ public:
     // 반쪽 보기 회전체 측면도의 구멍: hidden = 숨는 쪽에 통째로 든 것, clip = 대칭선에 걸친 것과 그 자름
     static void roundHoles(MyGraphicsScene *scene, QSet<const QGraphicsItem *> &hidden,
                            QHash<const QGraphicsItem *, Cut> &clip);
-    // 반쪽 보기 회전체 측면도에서 숨길 사용자 선 (숨는 쪽에 있거나 대칭선에 걸친 선·원·호)
+    // 반쪽 보기 측면도·평면도(2026-12-28 부터 판·합친 부품도)에서 숨길 사용자 선 (숨는 쪽에 있거나 대칭선에 걸친 선·원·호)
     static QSet<QGraphicsItem *> roundUserItems(MyGraphicsScene *scene);
     // 이 측면도들을 통째로 옮길 때 함께 옮길, 화면에 안 보여 고르지 못한 구멍·선 (아무것도 옮기기 전에 부를 것)
-    static QSet<QGraphicsItem *> hiddenOf(MyGraphicsScene *scene, const QStringList &viewIds);
+    //   판(합친 부품) 뷰: 숨은 구멍과 그 중심선은 옮길 때 ProjectionView::followViewMove 가 따로 옮기므로 빼고,
+    //   지울 때(erase)만 함께 넣음 (2026-12-28)
+    static QSet<QGraphicsItem *> hiddenOf(MyGraphicsScene *scene, const QStringList &viewIds, bool erase = false);
     // 회전체 측면도 위에 얹은 사용자 선·원·호 (구멍과 함께 옮겨지는 구멍 중심선, 윤곽 남기기로 숨긴 스케치는 제외)
     static QSet<QGraphicsItem *> userItemsOn(MyGraphicsScene *scene, const QString &part);
+    // 판(합친 부품)의 이 뷰들(측면도·평면도·단면 평면 "sect:") 위에 얹은 사용자 선·원·호와 구멍·구멍 중심선.
+    //   반쪽 보기로 숨은 쪽까지. 정면을 옮기면 뷰가 따라가므로 같이 옮길 것들 (아무것도 옮기기 전에 부를 것, 2026-12-28)
+    static QSet<QGraphicsItem *> itemsOnPlateViews(MyGraphicsScene *scene, const QString &plate,
+                                                   const QStringList &viewIds);
     // 반쪽 보기 중인 측면도가 있는 회전체인가 (part 가 비면 도면에 하나라도 있는가)
     static bool hasRoundHalf(MyGraphicsScene *scene, const QString &part = QString());
     // 반쪽 보기 측면도 안에서(또는 안팎으로) 구멍만 옮겼으면 그 부품을 다시 그려 반쪽 표시를 맞춤. delta = 옮긴 양

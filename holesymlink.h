@@ -50,6 +50,14 @@ public:
     //   syncHoleLinks 로 다시 그린다 (같은 부품을 두 번 다시 그리지 않게, 2026-12-08)
     static int mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList<HoleItem *> &made,
                          QRectF *syncArea = nullptr);
+    // 복사한 구멍 마무리 (COPY·원본을 남기는 MIRROR·붙여넣기 뒤 이동, 같은 undo 매크로 안. 2026-12-28, 사용자 보고):
+    //   함께 복사한 중심선 묶기 → 서로 거울 자리인 복사본끼리 짝 → 나머지는 거울 자리에 짝 구멍 → 투상도 갱신.
+    //   pairs = (원본, 복사본) — 구멍·선이 아닌 것은 무시. 원본은 nullptr 가능
+    static void finishCopies(IAppContext *ctx, MyGraphicsScene *scene,
+                             const QList<QPair<QGraphicsItem *, QGraphicsItem *>> &pairs);
+    // 옮기려는 것 중 붙여넣은 구멍(MECH_PASTE_EXTRUDE = "hole")이 아직 원본 구멍과 겹친 자리인 것 — 옮긴 뒤 finishCopies
+    static QList<QPair<QGraphicsItem *, QGraphicsItem *>> pastedHolesIn(MyGraphicsScene *scene,
+                                                                        const QSet<QGraphicsItem *> &moved);
     // 구멍 미리보기 경로(장면 좌표)에 거울 자리 경로를 더함. pos = 구멍 중심
     //   ctx 를 주면 도면(undo 스택)이 그대로인 동안 판 뷰·거울 변환을 기억해 마우스 이동마다 다시 계산하지 않음 (2026-12-08)
     static QPainterPath withMirrors(MyGraphicsScene *scene, const QPainterPath &ghost, const QPointF &pos,

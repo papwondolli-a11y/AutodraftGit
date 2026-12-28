@@ -45,6 +45,7 @@ signals:
     void previewChanged();
 
 private slots:
+    int keepTwin() const;                  // 합친 판의 측면도: 같은 뷰의 판 ↔ 회전체 대상 번호 (없으면 -1)
     void onTargetChanged(int index);
     void onValueChanged();
     void onInsideToggled(bool on);      // 안쪽에서 시작(판 돌기): 시작 거리 칸 보이기

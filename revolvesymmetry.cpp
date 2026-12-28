@@ -1,4 +1,6 @@
 #include "revolvesymmetry.h"
+#include "viewedits.h"
+#include "projectionview.h"
 #include "commanddock.h"
 #include "hatchitem.h"
 #include "iappcontext.h"
@@ -242,9 +244,16 @@ bool RevolveSymmetry::execContextMenu(IAppContext *ctx, MyGraphicsScene *scene, 
     sym->addSeparator();
     QAction *off = sym->addAction(QObject::tr("대칭 끄기"));
     off->setEnabled(actX->isChecked() || actY->isChecked());
+    // 정면 단면의 숨은선 끄기·켜기 (2026-12-28)
+    QAction *frontHide = nullptr, *frontShow = nullptr;
+    ProjectionView::addFrontHiddenActions(menu, scene, uuid, frontHide, frontShow);
     QAction *chosen = menu.exec(QCursor::pos());
-    if (!chosen)
+    if (!chosen || ViewEdits::execAction(ctx, scene, chosen))
         return true;
+    if (chosen == frontHide || chosen == frontShow) {
+        ProjectionView::setFrontHidden(ctx, scene, uuid, chosen == frontShow);
+        return true;
+    }
     if (chosen == off) {
         QUndoStack *undo = ctx ? ctx->undoStack() : nullptr;
         if (undo)

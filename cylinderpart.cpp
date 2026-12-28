@@ -759,10 +759,14 @@ void CylinderPart::plateShapes(MyGraphicsScene *scene, const QString &uuid, cons
         } else if (crosses) {
             kind = 2;                                   // 절단면 앞쪽 판은 원기둥과 함께 잘려 나감
         }
-        if (kind == 0)
+        if (kind == 0 && cyl.isEmpty())
             continue;
-        QPainterPath &dst = kind == 1 ? cover : (kind == 2 ? add : sub);
-        dst = dst.isEmpty() ? shape : dst.united(shape);
+        if (kind == 0)
+            kind = 4;                                   // 단면에는 안 보이지만 합친 판 — 바뀌면 투상도를 다시 그려야 함
+        if (kind != 4) {
+            QPainterPath &dst = kind == 1 ? cover : (kind == 2 ? add : sub);
+            dst = dst.isEmpty() ? shape : dst.united(shape);
+        }
         const QRectF b = shape.boundingRect();
         parts << QStringLiteral("%1:%2:%3,%4,%5,%6:%7,%8")
                      .arg(ids.at(i).left(8))

@@ -3,6 +3,7 @@
 
 #include "extrudefeature.h"
 #include "holefeature.h"
+#include "projectionview.h"
 
 #include <QLineF>
 #include <QList>
@@ -17,6 +18,7 @@ class IAppContext;
 class MyGraphicsScene;
 class QGraphicsItem;
 class QUndoStack;
+struct ProjDrawing;
 struct CylinderParams;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -192,7 +194,11 @@ public:
     //   미리보기에 안 나오던 문제). 이때 ctx·viewId 는 없어도 된다.
     static void drawInHousingView(IAppContext *ctx, MyGraphicsScene *scene, const QString &plateUuid,
                                   const QString &viewId, int kind, double param, const QString &partLayer = QString(),
-                                  QPainterPath *preview = nullptr, bool noChamfer = false);
+                                  QPainterPath *preview = nullptr, bool noChamfer = false, bool showHidden = false,
+                                  const ProjDrawing *plateLines = nullptr);
+    //   showHidden = 숨은선 켜기 (2026-12-27): 부품 자신에게 가려진 선(속 구멍·턱)과, 이 판에 합친 회전체가 판에 가려진
+    //   선·원을 숨은선 레이어로. 끄면 그리지 않는다. 합친 재료 속에 묻힌 선은 모서리가 아니므로 언제나 뺀다.
+    //   plateLines = 판이 이미 그린 선 (겹치는 숨은선을 뺌)
     // 배치가 놓인 자리의 바깥 외형 (도면 X, Y — 속 구멍은 메움).
     //   판 부품 배치 = 놓은 판 외형, 회전체 배치(축·단면 회전체, 2026-12-03) = 정면 윤곽(축선 위·아래 대칭)
     static QPainterPath placedShape(MyGraphicsScene *scene, const QString &placementUuid);
@@ -235,6 +241,35 @@ public:
     //   배치 기록에 따로 props CylInto = 원기둥 UUID, CylOp = ExtrudeFeature::BoolOp(합치기·빼기), BoolKeepLines(조립 선으로 남김)
     // 판 배치가 합쳐진 원기둥 (없으면 빈 문자열), op = 방법
     static QString cylinderTargetOf(MyGraphicsScene *scene, const QString &placementUuid, int *op = nullptr);
+    // 원기둥에 합친·뺀 판들 (놓은 자리, 도면 X·Y 고리 × Z = x0~x1, 뺀 판은 cut). 판 묶음이면 묶음의 판마다 하나,
+    //   판 안의 닫힌 모양(섬)은 빈 곳 그대로. 숨긴 배치는 뺌 — 원기둥 투상도(CylPlateView)용 (2026-12-27)
+    static QList<ExtrudeInfo> cylinderPrisms(MyGraphicsScene *scene, const QString &cylinderUuid);
+    // ── 판에 합친 회전체의 윤곽 남기기·파내기 (2026-12-27) ──
+    // 회전체를 합친 판들 / 판에 합친 회전체 원본 중 제자리(원본 단면 = 배치 자리)인 것들
+    static QStringList platesOfRevolve(MyGraphicsScene *scene, const QString &revolveUuid);
+    static QStringList revolvesInPlace(MyGraphicsScene *scene, const QString &plateUuid);
+    // 합친 판의 좌·우측면도를 이 회전체의 측면도로 본 것 (수평 축, 윤곽 남기기용)
+    static QList<ProjectionView::SideViewInfo> mergedSideViews(MyGraphicsScene *scene, const QString &revolveUuid);
+    static QPointF revolveAxisDir(MyGraphicsScene *scene, const QString &placementUuid);   // 배치된 회전체의 축 방향
+    // 판의 측면도·평면도에 놓은 구멍 중 제자리로 합친 회전체의 정면 단면(축선 깊이 Z = 0) 안을 지나는 것 —
+    //   그 회전체는 정면이 이미 단면이므로 숨은선이 아니라 구멍 단면 선으로 그림 (2026-12-27)
+    static QList<PlateHole> mergedSectionHoles(MyGraphicsScene *scene, const QString &plateUuid);
+    // 판의 투상도에서 붙인 돌기 중 이 회전체(제자리 합침)에 붙어 정면 단면(축선 깊이 Z = 0)에 걸리는 것의 잘린 면
+    //   (도면 좌표, 파내기 뺌). 회전체 단면과 한 덩어리로 해칭 (2026-12-28). 리브(안쪽에서 시작하는 돌기)는 뺌
+    static QPainterPath mergedBossArea(MyGraphicsScene *scene, const QString &revolveUuid);
+    // 합친 회전체의 외형선에 맞춰 그린 판(다리)의 맞닿은 변을 회전체 재료 속까지 늘림 (2026-12-28, 사용자 보고:
+    //   측면도 파내기로 회전체 아래가 둥글어지면 평평한 다리 윗면과 사이에 틈이 남아 측면도에 윗면 선이 보임).
+    //   plate = 묶음의 판 하나(도면 X, Y 고리 × Z = x0~x1), 투상도·3D 입체에만 씀 (정면 외형·기록은 그대로). 늘렸으면 true
+    static bool growIntoRevolves(MyGraphicsScene *scene, const QString &groupUuid, ExtrudeInfo &plate);
+    // 정면에 그려진 회전체 단면 모양 (도면 좌표, 거울 반쪽 포함, 돌기·구멍 반영 전)
+    static QPainterPath frontRevolveBody(MyGraphicsScene *scene, const QString &revolveUuid);
+    // 그 구멍들의 빈 자리 (도면 좌표) — 회전체 원본의 해칭에서 뺌
+    static QPainterPath mergedHoleArea(MyGraphicsScene *scene, const QString &revolveUuid);
+    // 이 회전체(제자리 합침)의 정면 단면이 판 파내기로 깎이는 사각들 (회전체 로컬 x, y) / 그런 파내기가 있는가
+    static bool hasMergedCut(MyGraphicsScene *scene, const QString &revolveUuid);
+    static QList<QRectF> mergedCutRects(MyGraphicsScene *scene, const QString &revolveUuid);
+    // 이 판에 합친 회전체의 몸통 — 판 투상도에서 판 선을 가리기만 하는 입체들 (occludeOnly, 축 방향 원판 토막, 2026-12-27)
+    static QList<ExtrudeInfo> revolveOccluders(MyGraphicsScene *scene, const QString &plateUuid);
     // 판 배치를 원기둥에 합침 / 뺌 (cylinderUuid 가 비면 풀기). 배치 선·원기둥을 다시 그림 (undo 가능, 매크로는 부르는 쪽)
     static bool setCylinderBool(IAppContext *ctx, MyGraphicsScene *scene, const QString &placementUuid,
                                 const QString &cylinderUuid, int op, bool keepLines, QString *error = nullptr);

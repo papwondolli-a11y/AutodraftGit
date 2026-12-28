@@ -15,6 +15,7 @@
 #include "mechpartdata.h"
 #include "outlinekeep.h"
 #include "projectionview.h"
+#include "revolvecore.h"
 #include "revolveprofile.h"
 #include "scenesymbolregistry.h"
 #include "snapmanager.h"
@@ -130,8 +131,35 @@ void ExtrudeDialog::onSymmetricToggled(bool on)
     adjustSize();
 }
 
+// 판에 합친 회전체 (2026-12-27): 같은 측면도가 "판의 면"과 "회전체 측면도(윤곽 남기기 전용)" 두 대상으로 나온다 — 짝의 번호
+int ExtrudeDialog::keepTwin() const
+{
+    const ExtrudeTarget t = target();
+    if (!m_canKeep || m_keepOnly || t.viewId.isEmpty() || !(t.type == ExtrudeTarget::PlateFace || t.keepOnly))
+        return -1;
+    for (int i = 0; i < m_targets.size(); ++i)
+        if (i != m_target->currentIndex() && m_targets.at(i).viewId == t.viewId &&
+            (t.keepOnly ? m_targets.at(i).type == ExtrudeTarget::PlateFace : m_targets.at(i).keepOnly))
+            return i;
+    return -1;
+}
+
 void ExtrudeDialog::onKeepToggled(bool on)
 {
+    // 합친 판의 측면도: 켜면 회전체 대상으로, 끄면 판 대상으로 (대상 목록을 직접 바꾸지 않아도 되게)
+    const int twin = keepTwin();
+    if (twin >= 0 && on != target().keepOnly) {
+        if (on && !m_keepAsked) {
+            m_keepAsked = true;
+            m_through->setChecked(true);
+        }
+        if (!on) {                                      // 윤곽 남기기용으로 켠 관통이 판 파내기에 남지 않게
+            m_through->setChecked(false);
+            m_keepAsked = false;
+        }
+        m_target->setCurrentIndex(twin);                // onTargetChanged 가 이어서 불림
+        return;
+    }
     if (on && !m_keepAsked) {                           // 처음 켤 때는 관통이 보통
         m_keepAsked = true;
         m_through->setChecked(true);
@@ -188,8 +216,24 @@ void ExtrudeDialog::onTargetChanged(int)
     m_merge->setText(tr("'%1'에 합치기 (한 덩어리)").arg(t.hostName));
     m_merge->setVisible(!none && !m_cut);
     // 고른 윤곽 안쪽만 남기기: 회전체 측면도에만. 내부 점을 고르지 않았으면 이것만 되므로 끌 수 없음
-    m_keep->setVisible(m_canKeep && side);
-    m_keep->setEnabled(!m_keepOnly);
+    //   판에 합친 회전체의 측면도면 판 대상일 때도 보이고, 켜면 회전체 대상으로 바뀐다 (onKeepToggled)
+    const int twin = keepTwin();
+    m_keep->setVisible(m_canKeep && (side || twin >= 0));
+    if (!side && twin >= 0 && m_keep->isChecked()) {    // 목록에서 판을 골랐으면 윤곽 남기기는 끔
+        const QSignalBlocker block(m_keep);
+        m_keep->setChecked(false);
+        m_through->setChecked(false);                   // 윤곽 남기기용으로 켠 관통이 판 파내기에 남지 않게
+        m_keepAsked = false;
+    }
+    if (side && t.keepOnly && !m_keep->isChecked()) {   // 합친 판의 측면도로 본 회전체는 윤곽 남기기만 됨
+        const QSignalBlocker block(m_keep);
+        m_keep->setChecked(true);
+        if (!m_keepAsked) {                             // 처음 켤 때는 관통이 보통
+            m_keepAsked = true;
+            m_through->setChecked(true);
+        }
+    }
+    m_keep->setEnabled(!m_keepOnly && (!t.keepOnly || twin >= 0));
     const bool keep = m_canKeep && side && m_keep->isChecked();
     m_through->setVisible(m_cut && (!side || keep));
     m_symmetric->setVisible(none && !m_cut);            // 가운데 기준은 새 판에만
@@ -452,7 +496,7 @@ void ExtrudeTool::finishOutline()
 {
     // 회전체 측면도가 아니거나 닫힌 윤곽이 없으면 예전처럼 끝냄
     const QList<ExtrudeTarget> all = m_cut && !m_outline.isEmpty()
-                                         ? ExtrudeTargets::forCut(m_scene, m_outline, m_outline.boundingRect().center())
+                                         ? ExtrudeTargets::forCut(m_scene, m_outline, m_outline.boundingRect().center(), true)
                                          : QList<ExtrudeTarget>();
     bool side = false;
     for (int i = 0; i < all.size() && !side; ++i)
@@ -609,7 +653,7 @@ void ExtrudeTool::finishArea()
     QScopedPointer<PartPlacement::CacheScope> cache(new PartPlacement::CacheScope(m_scene));
     const QPointF probe = regionProbe(m_picks, m_region);
     const bool keepOnly = m_picks.isEmpty();            // 내부 점 없음 = 윤곽 안쪽만 남기기 (finishOutline)
-    QList<ExtrudeTarget> targets = m_cut ? ExtrudeTargets::forCut(m_scene, m_region, probe)
+    QList<ExtrudeTarget> targets = m_cut ? ExtrudeTargets::forCut(m_scene, m_region, probe, !m_outline.isEmpty())
                                                : ExtrudeTargets::forExtrude(m_scene, m_region, probe);
     for (int i = targets.size() - 1; i >= 0 && keepOnly; --i)
         if (targets.at(i).type != ExtrudeTarget::RevolveSide)
@@ -707,7 +751,7 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
     IAppContext *ctx = getContext();
     QWidget *parent = QApplication::activeWindow();
     const QString title = m_cut ? tr("파내기") : tr("돌출");
-    const ExtrudeTarget t = m_pendTarget;
+    ExtrudeTarget t = m_pendTarget;
     const ExtrudeValues v = m_pendValues;
     const QString partName = m_pendName;
     const QStringList oldRecords = m_pendOld;
@@ -715,7 +759,12 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
     if (undo)
         undo->beginMacro(title);
     QString err, uuid;
-    if (t.type == ExtrudeTarget::PlateFace)
+    // 회전체 하나뿐인 부품의 평면도: 돌기를 받을 심을 만들어 합치고 그 판에 붙임 (2026-12-29)
+    if (!t.revolveTop.isEmpty())
+        t.host = RevolveCore::ensure(ctx, m_scene, t.revolveTop, &err);
+    if (!t.revolveTop.isEmpty() && t.host.isEmpty())
+        uuid.clear();                                   // err 를 아래에서 알림
+    else if (t.type == ExtrudeTarget::PlateFace)
         uuid = ExtrudeFeature::registerPlateBoss(m_scene, undo, t.host, t.viewId, t.viewKind, m_box, m_picks, m_region,
                                                  partName, v.depth, m_pendMerge, &err, m_cut, v.through, v.fromEnd,
                                                  v.offset);
@@ -742,6 +791,10 @@ void ExtrudeTool::commitExtrude(const ExtrudeFeature::DepthAlign &align)
         if (t.type == ExtrudeTarget::RevolveSide)
             ProjectionView::ensureFrontView(ctx, m_scene, t.host);
         ProjectionView::regeneratePart(ctx, m_scene, t.host);   // 다른 투상도에 돌출·파낸 모서리
+        const QStringList plates =
+            v.keepInside ? PartPlacement::platesOfRevolve(m_scene, t.host) : QStringList();   // 이 회전체를 합친 판의 투상도
+        for (int i = 0; i < plates.size(); ++i)
+            ProjectionView::regeneratePart(ctx, m_scene, plates.at(i));
     }
     if (undo)
         undo->endMacro();

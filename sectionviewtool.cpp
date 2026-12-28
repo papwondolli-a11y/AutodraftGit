@@ -357,6 +357,22 @@ void SectionView::followMove(IAppContext *ctx, MyGraphicsScene *scene, QSet<QGra
     QSet<QString> partGroups;
     for (int i = 0; i < movedParts.size(); ++i)
         partGroups.insert(groupOf(scene, movedParts.at(i)));
+    // 단면 평면의 절단 높이는 도면 좌표 → 부품(묶음 A)이 위아래로 옮겨지면 같이 (2026-12-28: 안 옮기면 다음에
+    //   다시 그릴 때 다른 높이를 자른 모양이 됐음)
+    for (int i = 0; i < movedParts.size() && std::fabs(delta.y()) > 1e-9; ++i) {
+        const QString &a = movedParts.at(i);
+        if (groupOf(scene, a) != a)
+            continue;
+        QList<Cut> cuts = cutsOf(scene, a);
+        bool changed = false;
+        for (int k = 0; k < cuts.size(); ++k)
+            if (cuts.at(k).plan) {
+                cuts[k].y += delta.y();
+                changed = true;
+            }
+        if (changed)
+            writeCuts(ctx, scene, a, cuts);
+    }
     // 옮긴 선 중 단면도 선(sect:<A>:<id>) → 옮겨진 단면 목록 (묶음 A → 단면 id 들)
     QMap<QString, QSet<QString>> movedCuts;
     for (QSet<QGraphicsItem *>::const_iterator it = moved.constBegin(); it != moved.constEnd(); ++it) {

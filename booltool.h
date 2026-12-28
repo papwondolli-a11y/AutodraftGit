@@ -9,6 +9,7 @@
 #include <QPointF>
 #include <QString>
 #include <QTransform>
+#include "holefeature.h"          // PlateHole
 
 class QGraphicsItem;
 struct ExtrudeInfo;
@@ -102,6 +103,9 @@ public:
     static int unbool(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
     // 스케치선 끄기(hide) / 보기 — 끄면 결과 외형선만 그려 두고 스케치 선은 숨김 (undo 매크로 포함)
     static void setSketch(IAppContext *ctx, MyGraphicsScene *scene, const QString &a, bool hide);
+    // 정면에서 결과 외형(drawOutline)이 구멍 단면 선으로 그리는 측면도·평면도 구멍들 — 정면 투상도는 이 구멍의 숨은선을
+    //   그리지 않음 (같은 구멍이 숨은선과 외형선으로 두 번 그려졌음, 2026-12-27)
+    static QList<PlateHole> frontSectionHoles(MyGraphicsScene *scene, const QString &a);
     // 합친 판 A 가 "단면"인가: A 와 합쳐진 판 B 들의 Z 범위가 모두 스케치 면(Z = 0)을 사이에 둠 (가운데 기준 대칭 돌출 등)
     static bool isSection(MyGraphicsScene *scene, const QString &a);
     // 스케치선 끈 합친 판의 결과 외형을 지금 모양으로 다시 그림 (부품 배치 구멍이 바뀌었을 때 등, undo 가능)

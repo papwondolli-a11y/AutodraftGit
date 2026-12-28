@@ -29,6 +29,23 @@ class IAppContext;
 // ─────────────────────────────────────────────────────────────────────────────
 class OutlineKeep {
 public:
+    // ── 판에 합친 회전체 (2026-12-27) ──
+    //   판의 측면도에서도 윤곽을 남길 수 있고, 깎인 모양이 판의 투상도에도 나온다.
+    // 모서리 한 점의 상태를 판(하우징) 재료로 고치는 창구 — PartPlacement 가 구현
+    class Probe {
+    public:
+        virtual ~Probe() {}
+        // (x, yz) = 회전체 로컬 점, inner = 속 구멍 모서리(판도 뚫으므로 묻히지 않음), st = 회전체만 본 상태
+        //   상태: 0 = 없음, 1 = 숨은선, 2 = 실선
+        virtual int adjust(double x, const QPointF &yz, bool inner, int st) const = 0;
+    };
+    // 회전체 host 의 측면도들 — 자기 측면도 + 합친 판의 좌·우측면도
+    static QList<ProjectionView::SideViewInfo> sideViews(MyGraphicsScene *scene, const QString &host);
+    // 합친 판의 투상도에 그릴 회전체 host 의 선. base = 축 위 로컬 x = 0 의 뷰 자리, mirrored = 뷰 가로로 뒤집힌 배치.
+    //   kind = Left·Right(회전체에서 본 쪽)·Top. 윤곽 기록이 없으면 false
+    static bool mergedView(MyGraphicsScene *scene, const QString &host, int kind, const QPointF &base, bool mirrored,
+                           const Probe &probe, bool showHidden, ProjDrawing &d);
+
     // ── 스케치 ──
     // 고른 선들의 합친 바깥 테두리 (겹친 선을 트림하지 않아도 됨, 안쪽 고리는 버림). 없으면 빈 경로.
     //   투상도 선(Ø79 외형 원 등)은 빼되, picked(하나씩 클릭해 고른 것)에 든 투상 선은 윤곽으로 씀 (2026-12-27)

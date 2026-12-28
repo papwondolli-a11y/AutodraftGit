@@ -1,4 +1,6 @@
 #include "mirrortool.h"
+#include "extrudefeature.h"
+#include "holesymlink.h"
 #include "blockitem.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -322,6 +324,17 @@ void MirrorTool::finishMirror(bool eraseSource) {
     // 복사본의 다중선 그룹 ID 재매핑 — 원본과 같은 ID 공유 방지
     QMap<QString, QString> gidRemap;
 
+    // 원본을 남기는 대칭 복사: 스케치 전체를 고른 돌출·파내기는 값도 함께 (2026-12-28)
+    QList<ExtrudeFeature::SketchCopy> copiedSketches;
+    if (!eraseSource) {
+        QSet<QGraphicsItem *> copiedSet;
+        for (size_t i = 0; i < m_selectedItems.size(); ++i)
+            copiedSet.insert(m_selectedItems[i]);
+        copiedSketches = ExtrudeFeature::sketchesCopiedBy(m_scene, copiedSet);
+    }
+
+    QList<QPair<QGraphicsItem *, QGraphicsItem *>> copiedPairs;   // (원본, 복사본) — 구멍의 대칭 짝용
+
     // [수정] 인덱스 기반 루프
     for (size_t i = 0; i < m_selectedItems.size(); ++i) {
         CadItem *item = m_selectedItems[i];
@@ -338,8 +351,22 @@ void MirrorTool::finishMirror(bool eraseSource) {
                 clone->setPen(item->pen());
             }
             ctx->undoStack()->push(new AddEntityCommand(m_scene, clone));
+            copiedPairs.append(qMakePair(static_cast<QGraphicsItem *>(item), static_cast<QGraphicsItem *>(clone)));
         }
     }
+
+    if (!copiedSketches.isEmpty()) {
+        // 대칭선 p1 → p2 에 대한 거울 변환
+        const QPointF p1 = m_mirrorP1.toPointF(), d = m_mirrorP2.toPointF() - p1;
+        const double l2 = d.x() * d.x() + d.y() * d.y();
+        if (l2 > 1e-12) {
+            const double c2 = (d.x() * d.x() - d.y() * d.y()) / l2, s2 = 2.0 * d.x() * d.y() / l2;
+            const QTransform flip(c2, s2, s2, -c2, p1.x() - c2 * p1.x() - s2 * p1.y(), p1.y() - s2 * p1.x() + c2 * p1.y());
+            ExtrudeFeature::copySketches(ctx, m_scene, copiedSketches, flip);
+        }
+    }
+
+    HoleSymLink::finishCopies(ctx, m_scene, copiedPairs);   // 복사한 구멍의 대칭 짝·투상도 (2026-12-28)
 
     ctx->undoStack()->endMacro();
 

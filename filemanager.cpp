@@ -1049,6 +1049,7 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
         const QString extrudeId = item->data(MECH_EXTRUDE_ID).toString();
         if (!extrudeId.isEmpty()) propObj.insert("mechExtrudeId", extrudeId);
         if (item->data(MECH_HALF_COPY).toBool()) propObj.insert("mechHalfCopy", true);
+        if (item->data(MECH_HALF_SKETCH).toBool()) propObj.insert("mechHalfSketch", true);   // 반쪽 보기로 숨긴 선 (2026-12-28)
     }
     // [상세도] role/label 태그를 모든 타입에서 보존 → 재로드 후에도 소속 구분 유지
     {
@@ -1853,6 +1854,7 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
             const QString extrudeId = propObj["mechExtrudeId"].toString();
             if (!extrudeId.isEmpty()) newItem->setData(MECH_EXTRUDE_ID, extrudeId);
             if (propObj["mechHalfCopy"].toBool()) newItem->setData(MECH_HALF_COPY, true);
+            if (propObj["mechHalfSketch"].toBool()) newItem->setData(MECH_HALF_SKETCH, true);   // 숨김은 applyConcealedHoles 가 다시 정함
         }
         if (propObj.contains("detailRegionRole")) {
             int r = propObj["detailRegionRole"].toInt();

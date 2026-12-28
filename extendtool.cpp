@@ -1,4 +1,5 @@
 #include "extendtool.h"
+#include "viewedits.h"
 #include "appcontext.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -279,8 +280,13 @@ void ExtendTool::executeExtend(CadItem *targetItem, const QPointF &oldEnd,
                                const QPointF &newEnd, bool isFirstEnd) {
     QUndoStack *stack = m_appContext ? m_appContext->undoStack() : nullptr;
     if (stack) {
+        // 자동으로 그린 투상도·정면 선이면 늘인 구간을 기억 (2026-12-29)
+        ViewEditScope edits(m_appContext, m_scene, QList<QGraphicsItem *>() << targetItem);
+        stack->beginMacro(tr("Extend"));
         stack->push(
             new ExtendEntityCommand(targetItem, oldEnd, newEnd, isFirstEnd));
+        edits.commit();
+        stack->endMacro();
     } else {
         targetItem->updateEndpoint(newEnd, isFirstEnd);
     }

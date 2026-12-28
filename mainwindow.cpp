@@ -1,4 +1,10 @@
 #include "mainwindow.h"
+#include "extrudefeature.h"
+#include "holedata.h"
+#include "holeitem.h"
+#include <QHash>
+#include <QUuid>
+#include "mechpartdata.h"
 #include "abstracttool.h"
 #include "appcommandregistry.h" // 등록 클래스 include
 #include "appcontext.h"
@@ -1217,10 +1223,16 @@ void MainWindow::onCopySelectedToClipboard() {
   // [핵심] 원본 씬과 완전히 무관한 clone()을 클립보드에 담아, 다른 도면창에
   // 붙여넣거나 원본을 나중에 삭제해도 영향을 받지 않도록 한다.
   QList<CadItem *> clones;
+  QList<QPair<QGraphicsItem *, QGraphicsItem *>> pairs;
   for (CadItem *item : topItems) {
-    if (CadItem *c = item->clone())
+    if (CadItem *c = item->clone()) {
       clones.append(c);
+      c->setData(HOLE_DATA_GROUP_ID, item->data(HOLE_DATA_GROUP_ID));   // 구멍과 중심선의 묶음
+      pairs.append(qMakePair(static_cast<QGraphicsItem *>(item), static_cast<QGraphicsItem *>(c)));
+    }
   }
+  // 돌출·파내기 스케치면 표시해 둠 — 붙여넣은 뒤 새 자리로 옮길 때 같은 값으로 만듦 (2026-12-28)
+  ExtrudeFeature::tagPasteSketches(scene, pairs);
   if (clones.isEmpty())
     return;
 
@@ -1252,6 +1264,7 @@ void MainWindow::onPasteFromClipboard() {
 
   scene->clearSelection();
   int pastedCount = 0;
+  QHash<QString, QString> holeGroups;   // 클립보드 구멍 묶음 → 이번 붙여넣기의 묶음 (중심선이 새 구멍을 따라가게)
   for (CadItem *src : std::as_const(clipboard)) {
     if (!src)
       continue;
@@ -1260,6 +1273,15 @@ void MainWindow::onPasteFromClipboard() {
     CadItem *newItem = src->clone();
     if (!newItem)
       continue;
+    newItem->setData(MECH_PASTE_EXTRUDE, src->data(MECH_PASTE_EXTRUDE));   // 돌출 스케치 표시 (clone 은 data 를 옮기지 않음)
+    if (dynamic_cast<HoleItem *>(newItem))
+      newItem->setData(MECH_PASTE_EXTRUDE, QStringLiteral("hole"));   // 구멍: 옮길 때 대칭 짝을 만듦
+    const QString holeGroup = src->data(HOLE_DATA_GROUP_ID).toString();
+    if (!holeGroup.isEmpty()) {
+      if (!holeGroups.contains(holeGroup))
+        holeGroups.insert(holeGroup, QUuid::createUuid().toString());
+      newItem->setData(HOLE_DATA_GROUP_ID, holeGroups.value(holeGroup));
+    }
 
     if (undo) {
       undo->push(new AddEntityCommand(scene, newItem));

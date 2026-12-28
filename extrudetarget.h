@@ -27,10 +27,12 @@ struct ExtrudeTarget {
     int viewKind = 0;
     QString viewName;         // 좌측면도 · 우측면도 · 보조 투상도 · 정면
     bool concealed = false;   // 숨긴 측면도
+    bool keepOnly = false;    // 합친 판의 측면도로 본 회전체: 윤곽 안쪽만 남기기만 됨 (2026-12-27)
     bool away = false;        // 고른 공간이 이 측면도와 떨어져 있음 (막지 않고 알려만 줌)
     QPainterPath outline;     // 대상 강조 (도면 좌표)
     double startZ = 0.0;      // 없음(새 부품): 시작 Z 자동값
     QString startNote;
+    QString revolveTop;       // 회전체 하나뿐인 부품의 평면도 (= 회전체 UUID). 등록할 때 RevolveCore::ensure 로 host 를 정함
 
     QString label() const;    // 목록 글자
 };
@@ -52,7 +54,8 @@ public:
     //   probe = 공간 안 대표 점
     static QList<ExtrudeTarget> forExtrude(MyGraphicsScene *scene, const QPainterPath &region, const QPointF &probe);
     // 파내기 대상 후보 (없음 제외) — 판의 뷰 → 판 정면 → 회전체 측면도. 비면 파낼 부품이 없음
-    static QList<ExtrudeTarget> forCut(MyGraphicsScene *scene, const QPainterPath &region, const QPointF &probe);
+    static QList<ExtrudeTarget> forCut(MyGraphicsScene *scene, const QPainterPath &region, const QPointF &probe,
+                                       bool canKeep = false);
 
     // 방향 설명 (서식 있는 글자 — 축 색) 과 축 색
     static QString directionText(MyGraphicsScene *scene, const ExtrudeTarget &t, bool cut, QColor *axisColor = nullptr);

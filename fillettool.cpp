@@ -1,4 +1,5 @@
 #include "fillettool.h"
+#include "viewedits.h"
 #include "partsymmetry.h"
 #include "partplacement.h"
 #include "iappcontext.h"
@@ -373,7 +374,9 @@ void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
     const QList<QTransform> mirrors = RevolveSymmetry::mirrorsOf(m_scene, parts.keys());
     QUndoStack *stack = m_appContext ? m_appContext->undoStack() : nullptr;
     if (stack) stack->beginMacro(tr("Fillet"));
+    ViewEditScope edits(getContext(), m_scene, QList<QGraphicsItem *>() << item1 << item2);   // 자동으로 그린 선이면 기억 (2026-12-29)
     executeFillet(item1, item2, p1, p2, trimLines);
+    edits.commit();
     QList<QPointF> done;
     done << p1 << p2;
     for (int i = 0; i < mirrors.size(); ++i) {
