@@ -293,6 +293,9 @@ public:
     static QList<ConcealedView> concealedViews(MyGraphicsScene *scene);
     // 숨긴 측면도 안 구멍(HoleItem)의 보이기 상태를 기록에 맞춤 (도면 불러온 뒤·숨기기/보이기·실행 취소 때)
     static void applyConcealedHoles(MyGraphicsScene *scene);
+    // 부품 parts 의 숨긴 투상도(측면도·평면도·보조 투상도)에 놓은 구멍 + 대칭 짝 + 함께 만든 중심선 (2026-12-30)
+    //   숨긴 뷰는 선이 없고 구멍도 선택되지 않으므로, 부품을 옮길 때 함께 옮길 것을 **옮기기 전에** 고른다
+    static QSet<QGraphicsItem *> concealedViewHoles(MyGraphicsScene *scene, const QStringList &parts);
     // undo 매크로 처음과 끝에 넣는 "숨김 다시 적용" 명령 (redo·undo 어느 쪽이든 기록이 바뀐 뒤 적용되도록 양 끝에)
     static void pushApplyConcealed(QUndoStack *undo, MyGraphicsScene *scene);
     // 실행 취소 때만 숨김을 다시 계산 (처음 할 때·다시 실행 때는 아무것도 안 함) — 매크로 맨 앞에 넣어
@@ -328,6 +331,7 @@ public:
     // MOVE 로 판(정면 스케치)을 옮기면 측면도·평면도는 기준점을 따라 같이 옮겨지는데(기록이 상대값), 그 뷰에 놓은
     //   구멍R·구멍P(따로 된 객체)는 남아 3D 구멍이 어긋났음 (2026-12-05 발견) → 같은 만큼 옮김 (짝 구멍·중심선 포함, moved 에 넣음).
     //   돌출 따라가기(다시 그리기)보다 먼저 부를 것 — 뷰 선이 아직 옛 자리라 그 범위로 구멍을 찾음. 반환 = 옮긴 구멍 수
+    //   (숨긴 투상도의 구멍은 선이 없어 여기서 못 찾음 → 옮기기 전에 concealedViewHoles 로 고른다)
     static int followPartViewHoles(IAppContext *ctx, MyGraphicsScene *scene, const QStringList &movedParts,
                                    QSet<QGraphicsItem *> &moved, const QPointF &delta);
 };

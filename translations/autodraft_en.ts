@@ -6643,6 +6643,14 @@ This action cannot be undone.</translation>
         <source> 옵셋 방향을 지정 하세요 : </source>
         <translation> Specify offset side : </translation>
     </message>
+    <message>
+        <source> 옵셋 객체를 선택 하세요 (Distance=%1, Shift+선택=1/2 거리) or [Exit] &lt;Exit&gt; : </source>
+        <translation> Select object to offset (Distance=%1, Shift+select=1/2 distance) or [Exit] &lt;Exit&gt; : </translation>
+    </message>
+    <message>
+        <source> 옵셋 방향을 지정 하세요 (1/2 거리=%1) : </source>
+        <translation> Specify offset side (1/2 distance=%1) : </translation>
+    </message>
 </context>
 <context>
     <name>ParallelCenterSetupDialog</name>

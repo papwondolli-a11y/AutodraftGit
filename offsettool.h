@@ -33,6 +33,8 @@ private:
   void clearOverlay();
   void updatePrompt();
   void executeOffset(const QPointF &sidePoint);
+  // 이번 객체에 실제로 적용할 거리 (Shift+선택이면 입력 거리의 1/2)
+  double effectiveDistance() const;
   void executeOffsetDirect(const QPointF &targetPoint);
 
   QPainterPath calculateOffsetPath(CadItem *item, double distance,
@@ -45,6 +47,7 @@ private:
   double m_distance;
   bool m_hasDistance;
   bool m_isThroughMode;
+  bool m_halfDistance; // Shift+객체 선택 → 이번 객체만 1/2 거리로 옵셋
 
   static double s_lastDistance; // 세션 간 공유되는 마지막 거리값
 

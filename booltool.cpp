@@ -23,6 +23,7 @@
 #include "iappcontext.h"
 #include "mygraphicsscene.h"
 #include "plateview.h"
+#include "holedata.h"
 #include "holefeature.h"
 #include "holesectiongenerator.h"
 #include "holesync.h"
@@ -3828,6 +3829,80 @@ void BoolMenu::drawOutline(IAppContext *ctx, MyGraphicsScene *scene, const QStri
     }
 }
 
+namespace {
+// 객체 하나 지우기 (실행 취소 가능)
+void removeSceneItem(QUndoStack *undo, MyGraphicsScene *scene, QGraphicsItem *item)
+{
+    if (undo)
+        undo->push(new RemoveEntityCommand(scene, item));
+    else
+        scene->removeItem(item);
+}
+
+// 뒷면 구멍(대칭 편집의 앞뒤 거울 짝 — 앞면 구멍과 같은 자리라 늘 숨김)인데 앞면 구멍이 없어졌는가.
+//   앞면 구멍만 지워지면 보이지도 고를 수도 없는 구멍이 도면에 남는다
+bool isLonelyFarHole(MyGraphicsScene *scene, const QGraphicsItem *item)
+{
+    const HoleItem *far = dynamic_cast<const HoleItem *>(item);
+    if (!far || !far->data(HOLE_DATA_FAR_FACE).toBool())
+        return false;
+    const QPointF c = far->sceneTransform().map(far->holeData().position.toPointF());
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        const HoleItem *h = dynamic_cast<const HoleItem *>(items.at(i));
+        if (h && !h->data(HOLE_DATA_FAR_FACE).toBool() &&
+            QLineF(h->sceneTransform().map(h->holeData().position.toPointF()), c).length() < 1e-3)
+            return false;
+    }
+    return true;
+}
+
+// 지우는 판에 합쳐져 있던 배치: 남은 배치 선("조립 선으로 남김")과 기록만 지움
+//   (합치기 목록은 판 기록과 함께 없어지므로 PartPlacement::removePlacement 처럼 하우징을 다시 그릴 필요가 없음)
+void removeMergedPlacement(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid)
+{
+    const QString tag = PartPlacement::tagOf(uuid);
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i)
+        if (dynamic_cast<CadItem *>(items.at(i)) && items.at(i)->data(MECH_VIEW_ID).toString() == tag)
+            removeSceneItem(undo, scene, items.at(i));
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    if (undo)
+        undo->push(new UnregisterSymbolCommand(reg, uuid, reg->symbolInfo(uuid)));
+    else
+        reg->unregisterSymbol(uuid);
+}
+
+// 제자리에서 판에 합친 회전체(하우징 원통)의 기록 지우기: 붙은 파내기·윤곽 기록, 투상도 선, 태그된 단면 해칭까지.
+//   ExtrudeTargets::removeRecord 는 붙은 것을 지울 때마다 주인 회전체의 투상도를 다시 그리므로 쓰지 않음
+void removeRevolveWhole(MyGraphicsScene *scene, QUndoStack *undo, const QString &uuid)
+{
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    if (!reg->hasSymbol(uuid))
+        return;
+    QSet<QString> viewIds;
+    const QJsonArray views =
+        QJsonDocument::fromJson(reg->symbolInfo(uuid).props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+    for (int i = 0; i < views.size(); ++i)
+        viewIds.insert(views.at(i).toObject().value(QStringLiteral("id")).toString());
+    viewIds.remove(QString());
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i)
+        if (dynamic_cast<CadItem *>(items.at(i)) &&
+            (viewIds.contains(items.at(i)->data(MECH_VIEW_ID).toString()) ||
+             items.at(i)->data(MECH_DATA_PART_ID).toString() == uuid))
+            removeSceneItem(undo, scene, items.at(i));
+    QStringList gone = ExtrudeFeature::attachedTo(scene, uuid);
+    gone << uuid;
+    for (int i = 0; i < gone.size(); ++i) {
+        if (undo)
+            undo->push(new UnregisterSymbolCommand(reg, gone.at(i), reg->symbolInfo(gone.at(i))));
+        else
+            reg->unregisterSymbol(gone.at(i));
+    }
+}
+} // namespace
+
 void BoolMenu::deletePart(IAppContext *ctx, MyGraphicsScene *scene, const QString &a)
 {
     if (!ctx || !scene || !scene->symbolRegistry()->hasSymbol(a))
@@ -3841,6 +3916,32 @@ void BoolMenu::deletePart(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
         if (it.value().type == QLatin1String("MechExtrude") &&
             it.value().props.value(QStringLiteral("BoolInto")).toString() == a)
             group << it.key();
+    // 판에 합친 회전체(하우징 원통) 배치와, 그 자리에서 합친 원본 회전체 (2026-12-30, 사용자 보고: 본체를 모두 지웠는데
+    //   원통 단면·구멍·돌기 원이 다시 나타났음). 원본이 다른 곳에 그린 부품도거나 다른 배치에도 쓰이면 원본은 남김
+    QStringList placed, revolves;
+    {
+        const QStringList pls = PartPlacement::placements(scene);
+        for (int i = 0; i < pls.size(); ++i)
+            if (PartPlacement::boolTargetOf(scene, pls.at(i)) == a)
+                placed << pls.at(i);
+        const QStringList src = PartPlacement::revolvesInPlace(scene, a);
+        for (int i = 0; i < src.size(); ++i) {
+            bool shared = false;
+            for (int k = 0; k < pls.size() && !shared; ++k)
+                shared = !placed.contains(pls.at(k)) &&
+                         reg->symbolInfo(pls.at(k)).props.value(QStringLiteral("Source")).toString() == src.at(i);
+            if (!shared)
+                revolves << src.at(i);
+        }
+    }
+    // 지금 숨겨 둔 객체들 (스케치 선·숨은 쪽 구멍·원래 단면). 기록을 지운 뒤 숨길 까닭이 없어진 것 = 이 부품의 것
+    QList<QGraphicsItem *> concealed;
+    {
+        const QList<QGraphicsItem *> items = scene->items();
+        for (int i = 0; i < items.size(); ++i)
+            if (dynamic_cast<CadItem *>(items.at(i)) && items.at(i)->data(MECH_CONCEALED_HOLE).toBool())
+                concealed << items.at(i);
+    }
     // 숨긴 스케치 선 (기록을 지우기 전에 모양으로 찾음). 숨겨진 선만 — 다른 판과 같이 쓰는 보이는 선은 남김
     QSet<QGraphicsItem *> sketch;
     for (int i = 0; i < group.size(); ++i)
@@ -3856,11 +3957,28 @@ void BoolMenu::deletePart(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
     }
     // 남은 외형선(일부만 지운 경우는 여기 오지 않지만 안전하게)
     removeOutline(ctx, scene, a);
+    // 합친 회전체: 배치 기록 → 원본 (판 기록보다 먼저 — 나중이면 판이 없는 배치로 보고 다시 그림)
+    for (int i = 0; i < placed.size(); ++i)
+        removeMergedPlacement(scene, undo, placed.at(i));
+    for (int i = 0; i < revolves.size(); ++i)
+        removeRevolveWhole(scene, undo, revolves.at(i));
     // 기록: B 먼저, A 나중 (A 의 투상도·붙은 돌기·파내기도 함께 지워짐)
     for (int i = group.size() - 1; i >= 0; --i)
         if (reg->hasSymbol(group.at(i)))
             ExtrudeTargets::removeRecord(ctx, scene, group.at(i));
     ProjectionView::pushApplyConcealed(undo, scene);
+    // 숨어 있다가 이제 드러난 것 = 지운 부품에 딸린 구멍·스케치 → 함께 지움 (남기면 찌꺼기로 다시 보임).
+    //   아직 숨은 것은 다른 부품의 것이고, 살아 있는 부품의 태그가 붙은 단면도 남김
+    //   두 번 훑는다: 둘째는 앞면 구멍이 없어져 홀로 남은 뒷면 구멍 (앞면 구멍을 모두 지운 뒤에야 알 수 있음)
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < concealed.size(); ++i) {
+            QGraphicsItem *gi = concealed.at(i);
+            if (gi->scene() != scene || reg->hasSymbol(gi->data(MECH_DATA_PART_ID).toString()))
+                continue;
+            if (pass == 0 ? gi->data(MECH_CONCEALED_HOLE).toBool() : !isLonelyFarHole(scene, gi))
+                continue;
+            removeSceneItem(undo, scene, gi);
+        }
     if (ctx->commandDock())
         ctx->commandDock()->logMessage(QObject::tr("합친 부품 '%1' 을(를) 지웠습니다 (판 %2개).")
                                            .arg(all.value(a).name)

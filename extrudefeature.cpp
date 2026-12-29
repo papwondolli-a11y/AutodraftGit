@@ -1363,6 +1363,16 @@ ExtrudeFeature::ViewFollow ExtrudeFeature::viewFollowers(MyGraphicsScene *scene,
         prefixes << QStringLiteral("sect:%1:").arg(a) << QStringLiteral("sectline:%1:").arg(a);
     }
 
+    // ②' 숨긴 투상도에 놓은 구멍 — 위의 뷰 범위는 그려진 선으로 재므로 숨긴 뷰의 구멍은 빠짐 (2026-12-30)
+    {
+        QStringList movedParts = records.keys();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+            if (it.value().type == QLatin1String("MechRevolve") && !records.contains(it.key()) &&
+                partRefMoved(moved, it.key()))
+                movedParts << it.key();                 // 해칭 방식 회전체는 기록 없이 해칭을 따라감
+        out.items.unite(ProjectionView::concealedViewHoles(scene, movedParts));
+    }
+
     // ③ 묶음의 판과 합친 회전체가 모두 옮겨지고, 다른 배치가 없으면 모양이 그대로 → 자동 선도 옮기기만 한다
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd() && rigid; ++it) {
         const QMap<QString, QVariant> &q = it.value().props;

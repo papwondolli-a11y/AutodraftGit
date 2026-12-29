@@ -12,6 +12,7 @@
 #include "mymath.h"
 #include "mypolyline.h"
 #include "multilinetagutil.h"
+#include <QApplication>
 #include <QDebug>
 #include <QGraphicsPathItem>
 #include <QKeyEvent>
@@ -23,7 +24,8 @@ double OffsetTool::s_lastDistance =
 
 OffsetTool::OffsetTool(QObject *parent)
     : AbstractTool(parent), m_currentState(State_WaitingForDistance),
-      m_distance(0.0), m_hasDistance(false), m_isThroughMode(true) {}
+      m_distance(0.0), m_hasDistance(false), m_isThroughMode(true),
+      m_halfDistance(false) {}
 
 OffsetTool::~OffsetTool() { clearOverlay(); }
 
@@ -34,6 +36,7 @@ void OffsetTool::activate(MyGraphicsScene *scene) {
   AbstractTool::activate(scene);
   m_currentState = State_WaitingForDistance;
   m_selectedItem = nullptr;
+  m_halfDistance = false;
   // s_lastDistance <= 0.0 이면 Through 모드를 의미함
   m_isThroughMode = (s_lastDistance <= 0.0);
   m_distance = (s_lastDistance > 0.0) ? s_lastDistance : 0.0;
@@ -87,6 +90,11 @@ void OffsetTool::mousePress(QPointF pos, Qt::MouseButton button) {
         cadItem->setSelected(true);
         hideGripsOfSelectedItems();
         m_selectedItem = cadItem;
+        // Shift+선택: 입력된 거리의 1/2 로 옵셋 (객체를 선택할 때마다 새로 판정).
+        // 거리값이 없는 Through 모드는 Shift 와 관계없이 기존처럼 포인터 위치로 옵셋
+        m_halfDistance =
+            !m_isThroughMode && m_hasDistance &&
+            (QApplication::keyboardModifiers() & Qt::ShiftModifier);
         m_currentState = State_WaitingForSide;
         updatePrompt();
       }
@@ -114,7 +122,7 @@ void OffsetTool::mouseMove(QPointF pos) {
     if (m_isThroughMode) {
       path = calculateOffsetPathDirect(m_selectedItem, pos);
     } else if (m_hasDistance) {
-      path = calculateOffsetPath(m_selectedItem, m_distance, pos);
+      path = calculateOffsetPath(m_selectedItem, effectiveDistance(), pos);
     }
   }
 
@@ -208,8 +216,11 @@ void OffsetTool::updatePrompt() {
                            ? "Through"
                            : QString::number(s_lastDistance, 'f', 4);
     ctx->commandDock()->showInteractivePrompt(
-        tr(" 옵셋 객체를 선택 하세요 (Distance=%1) or [Exit] <Exit> : ")
-            .arg(distInfo),
+        (s_lastDistance <= 0.0)
+            ? tr(" 옵셋 객체를 선택 하세요 (Distance=%1) or [Exit] <Exit> : ")
+                  .arg(distInfo)
+            : tr(" 옵셋 객체를 선택 하세요 (Distance=%1, Shift+선택=1/2 거리) or [Exit] <Exit> : ")
+                  .arg(distInfo),
         {});
     break;
   }
@@ -217,6 +228,12 @@ void OffsetTool::updatePrompt() {
     if (m_isThroughMode) {
       ctx->commandDock()->showInteractivePrompt(tr(" 옵셋 점을 지정하세요 : "),
                                                 {});
+    } else if (m_halfDistance) {
+      // 1/2 거리가 적용 중임을 실제 거리값과 함께 표시
+      ctx->commandDock()->showInteractivePrompt(
+          tr(" 옵셋 방향을 지정 하세요 (1/2 거리=%1) : ")
+              .arg(QString::number(effectiveDistance(), 'f', 4)),
+          {});
     } else {
       ctx->commandDock()->showInteractivePrompt(
           tr(" 옵셋 방향을 지정 하세요 : "), {});
@@ -225,12 +242,18 @@ void OffsetTool::updatePrompt() {
   }
 }
 
+double OffsetTool::effectiveDistance() const {
+  // m_distance(입력값)는 그대로 두고 적용할 때만 절반으로 계산한다
+  return m_halfDistance ? m_distance * 0.5 : m_distance;
+}
+
 void OffsetTool::executeOffset(const QPointF &sidePoint) {
   if (!m_selectedItem || !m_scene || !m_hasDistance)
     return;
 
+  const double distance = effectiveDistance();
   QPainterPath path =
-      calculateOffsetPath(m_selectedItem, m_distance, sidePoint);
+      calculateOffsetPath(m_selectedItem, distance, sidePoint);
   if (path.isEmpty())
     return;
 
@@ -260,8 +283,8 @@ void OffsetTool::executeOffset(const QPointF &sidePoint) {
   } else if (entity->type() == EntityType::Arc) {
     const MyArc *ma = static_cast<const MyArc *>(entity);
     double dToCenter = MyVector(sidePoint).distanceTo(ma->center);
-    double newRadius = (dToCenter > ma->radius) ? (ma->radius + m_distance)
-                                                : (ma->radius - m_distance);
+    double newRadius = (dToCenter > ma->radius) ? (ma->radius + distance)
+                                                : (ma->radius - distance);
 
     if (newRadius > 0.001) {
       newItem = ctx->entityFactory()->createArc(ma->center.toPointF(),

@@ -1749,8 +1749,9 @@ bool gearToothPolar(const QMap<QString, QVariant> &pr, QList<QPointF> &tooth, in
 
 // helixK = 축 방향 1mm 당 회전각 [rad] (헬리컬: tanβ / 피치원 반지름, + = 오른나사). 이폭 가운데 xm 이 기준.
 //   헬리컬이면 이폭을 얇게 잘라 조각마다 단면을 돌린다 (조각당 비틀림 ≤ 이 간격의 1/8).
-void appendGearTeeth(QVector<QVector3D> &out, const QList<QPointF> &tooth, int z, double rf, double x0, double x1,
-                     double helixK, const Frame &f)
+//   rin = 고리 안쪽 벽 반지름 (보기 창은 rf, Blender 용은 몸통 속으로 조금 들어간 값).
+void appendGearTeeth(QVector<QVector3D> &out, const QList<QPointF> &tooth, int z, double rf, double rin, double x0,
+                     double x1, double helixK, const Frame &f)
 {
     const double pitch = 2.0 * M_PI / z;
     QVector<double> rr, aa;                              // 둘레 점 (각이 커지는 순서)
@@ -1776,7 +1777,7 @@ void appendGearTeeth(QVector<QVector3D> &out, const QList<QPointF> &tooth, int z
     };
     auto Q = [&](int s, int k) {
         const double a = aa[k] + phi[s];
-        return f.map(xs[s], rf * std::cos(a), rf * std::sin(a));
+        return f.map(xs[s], rin * std::cos(a), rin * std::sin(a));
     };
     for (int k = 0; k < n; ++k) {
         const int k1 = (k + 1) % n;
@@ -1789,7 +1790,7 @@ void appendGearTeeth(QVector<QVector3D> &out, const QList<QPointF> &tooth, int z
             // 바깥 치면 (바깥 법선)
             addTri(out, P(s, k), P(s, k1), P(s + 1, k1));
             addTri(out, P(s, k), P(s + 1, k1), P(s + 1, k));
-            // 안쪽 벽 (이뿌리원, 축 쪽 법선)
+            // 안쪽 벽 (반지름 rin, 축 쪽 법선)
             addTri(out, Q(s, k), Q(s + 1, k1), Q(s, k1));
             addTri(out, Q(s, k), Q(s + 1, k), Q(s + 1, k1));
         }
@@ -1832,8 +1833,33 @@ void appendGearKeyway(QVector<QVector3D> &out, double r0, double rk, double b, d
     addTri(out, at(xa, r0, aiE), at(xb, r0, aiE), at(xb, rk, aoE));
 }
 
+// [평행축기어] Blender 용 키홈 커터 (2026-12-30): 폭 b, 축에서 키홈 바닥 rk 까지의 닫힌 상자. keyAngle 은 위와 같음
+void appendKeywayCutter(QVector<QVector3D> &out, double rk, double b, double xa, double xb, double keyAngle,
+                        const Frame &f)
+{
+    const double hb = b / 2.0, ca = std::cos(keyAngle), sa = std::sin(keyAngle);
+    // 단면 네 점 (+x 에서 보아 반시계): (키홈 방향 r, 폭 방향 w)
+    const double r[4] = {0.0, rk, rk, 0.0}, w[4] = {-hb, -hb, hb, hb};
+    QVector3D A[4], B[4];
+    for (int k = 0; k < 4; ++k) {
+        const double y = r[k] * ca - w[k] * sa, zz = r[k] * sa + w[k] * ca;
+        A[k] = f.map(xa, y, zz);
+        B[k] = f.map(xb, y, zz);
+    }
+    addTri(out, B[0], B[1], B[2]);                       // +x 끝면
+    addTri(out, B[0], B[2], B[3]);
+    addTri(out, A[0], A[2], A[1]);                       // −x 끝면
+    addTri(out, A[0], A[3], A[2]);
+    for (int k = 0; k < 4; ++k) {                        // 옆면
+        const int n = (k + 1) % 4;
+        addTri(out, A[k], A[n], B[n]);
+        addTri(out, A[k], B[n], B[k]);
+    }
+}
+
+// forView = 3D 보기 창용 (불리언을 하지 않음). 아니면 내보내기용 — 기어를 닫힌 입체들로 나눠 Blender 가 합치고 뺌
 void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, const SymbolInfo &info,
-                   QHash<QString, int> &nameCount)
+                   QHash<QString, int> &nameCount, bool forView)
 {
     QList<QPainterPath> paths;
     QPointF ref;
@@ -1882,7 +1908,7 @@ void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, co
             for (int k = 0; k < meshLoops[i].pts.size(); ++k) {
                 QPointF &p = meshLoops[i].pts[k];
                 if (std::fabs(p.y() - r0) < 1e-4 || std::fabs(p.y() - rk) < 1e-4) {   // 이미 키홈 쪽 단면이어도 같음
-                    p.setY(rk);
+                    p.setY(forView ? rk : r0);           // 내보내기: 둥근 구멍 그대로 두고 키홈은 커터로 뺌
                     kxa = std::min(kxa, p.x());
                     kxb = std::max(kxb, p.x());
                 }
@@ -1911,9 +1937,44 @@ void appendRevolve(Model3D &model, MyGraphicsScene *scene, const QString &id, co
             const double beta = qDegreesToRadians(pr.value(QStringLiteral("GearHelixDeg")).toDouble());
             const double rp = pr.value(QStringLiteral("GearPitchDia")).toDouble() / 2.0;
             const double helixK = (rp > kEps && std::fabs(beta) > 1e-9) ? std::tan(beta) / rp : 0.0;
-            appendGearTeeth(parts[0].groups[0].tris, tooth, gearZ, gearRf, tx0, tx1, helixK, f);
+            if (forView) {
+                appendGearTeeth(parts[0].groups[0].tris, tooth, gearZ, gearRf, gearRf, tx0, tx1, helixK, f);
+            } else {
+                // Blender: 이 고리를 따로 닫힌 입체 "<기어>_합침1" 로 → 몸통에 합친 뒤 구멍을 뺌 (2026-12-30, 사용자 보고:
+                //   기어가 Blender 로 안 넘어감). 몸통 메시에 그냥 넣으면 이 사이에서 고리 두께가 0 이라 닫힌 입체가 아니고,
+                //   구멍을 빼는 Manifold 불리언이 실패해 기어 전체가 빈 메시가 됐음.
+                //   고리 안쪽은 몸통(다각형으로 돌린 원통의 가장 얕은 곳)보다 더 안까지 넣어 겹치게 한다
+                const double sag = gearRf * (1.0 - std::cos(M_PI / std::max(3, MechModel3D::radialSteps())));
+                const double rin = gearRf - 2.0 * sag - 0.2 * pr.value(QStringLiteral("GearModule"), 1.0).toDouble();
+                Model3DMeshPart ring;
+                ring.name = name + QStringLiteral("_합침1");
+                ring.type = parts.at(0).type;
+                Model3DMeshGroup rg;
+                rg.material = QStringLiteral("Steel");
+                appendGearTeeth(rg.tris, tooth, gearZ, gearRf, std::max(rin, gearRf * 0.5), tx0, tx1, helixK, f);
+                ring.groups << rg;
+                parts.insert(1, ring);
+            }
         }
-        if (keyway) {
+        if (keyway && !forView) {
+            // 키홈 커터: 구멍 양 끝(모따기 포함)보다 1 mm 씩 더 길게
+            double xa = 1e300, xb = -1e300;
+            for (int i = 0; i < loops.size(); ++i) {
+                const QRectF lb = loops.at(i).pts.boundingRect();
+                xa = std::min(xa, lb.left());
+                xb = std::max(xb, lb.right());
+            }
+            Model3DMeshPart kc;
+            kc.name = name + QStringLiteral("_키홈커터");
+            kc.type = QStringLiteral("Cutter");
+            kc.cutterFor = name;
+            Model3DMeshGroup kg;
+            kg.material = QStringLiteral("Cutter");
+            appendKeywayCutter(kg.tris, rk, keyB, xa - 1.0, xb + 1.0,
+                               pr.value(QStringLiteral("GearKeySide")).toInt() < 0 ? M_PI : 0.0, f);
+            kc.groups << kg;
+            parts << kc;
+        } else if (keyway) {
             // 키홈 쪽: GearKeySide > 0 이면 축 왼쪽 법선(로컬 +y) 쪽
             const double keyAngle = pr.value(QStringLiteral("GearKeySide")).toInt() < 0 ? M_PI : 0.0;
             appendGearKeyway(parts[0].groups[0].tris, r0, rk, keyB, kxa, kxb, keyAngle, f);
@@ -4544,6 +4605,9 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
     Model3D model;
     if (!scene)
         return model;
+    // 읽기만 함 — 판 모양·구멍 계산을 한 번만. 부르는 쪽(3D 창)에만 있어 MCP 내보내기·입체도는 모서리 R 이 많은
+    //   하우징에서 1 분이 넘어도 끝나지 않았음 (2026-12-30)
+    PartPlacement::CacheScope cache(scene);
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     QHash<QString, int> nameCount;
     QHash<QString, int> mergeCount;                     // 호스트 이름 → "_합침N" 번호 (회전체 배치 합치기도 같이 씀)
@@ -4665,7 +4729,7 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
             if (PartPlacement::onPlacedShaftDrawing(scene, it.key()))
                 continue;
             const int firstMesh = model.meshes.size();
-            appendRevolve(model, scene, it.key(), it.value(), nameCount);
+            appendRevolve(model, scene, it.key(), it.value(), nameCount, forView);
             if (forView)                                // 보기 창은 커터를 빼지 않으므로 여기서 깎음 (윤곽 안쪽만 남기기)
                 clipRevolveByOutlines(model, firstMesh, scene, it.key());
             for (int m = firstMesh; m < model.meshes.size(); ++m)

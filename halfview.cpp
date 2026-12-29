@@ -1102,6 +1102,7 @@ QSet<QGraphicsItem *> HalfView::hiddenOf(MyGraphicsScene *scene, const QStringLi
     QSet<QGraphicsItem *> go;
     if (!scene || viewIds.isEmpty())
         return go;
+    PartPlacement::CacheScope cache(scene);             // 읽기만 — 판 모양·구멍 계산을 한 번만 (ERASE 지연, 2026-12-30)
     const QList<RoundHalf> hs = roundHalves(scene);
     if (hs.isEmpty())
         return go;
