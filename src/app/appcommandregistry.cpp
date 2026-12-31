@@ -2021,7 +2021,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
 
   {
     CommandInfo info(QStringLiteral("tab.mech.bearing"), tr("기계 Tools"),
-                     tr(" 베어링 "), QString(":/icons/deepgroovebearing.png"), QString());
+                     tr(" 베어링 "), QString(":/icons/ballbearing.png"), QString());
     mgr->registerCommand(factory.createCommand("mech.bearing", ctx), info,
                          QString());
   }
@@ -2037,7 +2037,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // 평행축기어(스퍼/헬리컬): 설정창 → 피니언 중심 클릭 → 기어 방향 → 맞물림 배치 + 요목표
   {
     CommandInfo info(QStringLiteral("tab.mech.gear"), tr("기계 Tools"),
-                     tr("평행축기어"), QString(), QStringLiteral("gear"));
+                     tr("평행축기어"), QString(":/icons/spurgear.png"), QStringLiteral("gear"));
     mgr->registerCommand(factory.createCommand("mechtools.gear", ctx), info,
                          QStringLiteral("gear"));
   }
@@ -2045,7 +2045,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // V벨트 풀리: 설정창 → 풀리 중심 클릭 → 축 방향 → 단면 배치 + 단면 회전체 등록
   {
     CommandInfo info(QStringLiteral("tab.mech.pulley"), tr("기계 Tools"),
-                     tr("V벨트풀리"), QString(), QStringLiteral("pulley"));
+                     tr("V벨트풀리"), QString(":/icons/vpulley.png"), QStringLiteral("pulley"));
     mgr->registerCommand(factory.createCommand("mechtools.pulley", ctx), info,
                          QStringLiteral("pulley"));
   }
@@ -2053,7 +2053,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // 압축 코일 스프링 (표시 KS B 0005): 설정창 → 한 번 클릭 → 그림·치수·요목표
   {
     CommandInfo info(QStringLiteral("tab.mech.spring"), tr("기계 Tools"),
-                     tr(" 스프링 "), QString(), QStringLiteral("spring"));
+                     tr(" 스프링 "), QString(":/icons/coilspring.png"), QStringLiteral("spring"));
     mgr->registerCommand(factory.createCommand("mech.spring", ctx), info,
                          QStringLiteral("spring"));
   }
@@ -2061,7 +2061,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // C형 멈춤링 (KS B 1336): 설정창 → 부품 끝면 클릭 → 홈과 링 단면 → 측면도·부품도 위치 클릭
   {
     CommandInfo info(QStringLiteral("tab.mech.retainingring"), tr("기계 Tools"),
-                     tr("리테이닝링"), QString(), QStringLiteral("snapring"));
+                     tr("리테이닝링"), QString(":/icons/retainingring.png"), QStringLiteral("snapring"));
     mgr->registerCommand(factory.createCommand("mech.retainingring", ctx), info,
                          QStringLiteral("snapring"));
   }
@@ -2069,7 +2069,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   // 구조형강 (KS D 3502): 설정창 → 한 번 클릭 → 단면도·정면도·평면도
   {
     CommandInfo info(QStringLiteral("tab.mech.structuralsteel"), tr("기계 Tools"),
-                     tr("구조형강"), QString(), QStringLiteral("steel"));
+                     tr("구조형강"), QString(":/icons/structuralsteel.png"), QStringLiteral("steel"));
     mgr->registerCommand(factory.createCommand("mech.structuralsteel", ctx), info,
                          QStringLiteral("steel"));
   }

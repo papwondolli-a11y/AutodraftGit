@@ -229,5 +229,11 @@
         <file>icons/nut.png</file>
         <file>icons/washer.png</file>
         <file>icons/key.png</file>
+        <file>icons/spurgear.png</file>
+        <file>icons/vpulley.png</file>
+        <file>icons/coilspring.png</file>
+        <file>icons/retainingring.png</file>
+        <file>icons/structuralsteel.png</file>
+        <file>icons/ballbearing.png</file>
     </qresource>
 </RCC>
