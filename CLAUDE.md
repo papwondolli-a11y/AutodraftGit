@@ -40,14 +40,16 @@
 ### 4-1. 참고할 기존 코드
 | 만들려는 것 | 참고 파일 |
 |---|---|
-| 클릭 몇 번으로 도형 하나를 그리는 단순 툴 | `polygontool.h/.cpp` |
+| 클릭 몇 번으로 도형 하나를 그리는 단순 툴 | `src/tools/draw/polygontool.h/.cpp` |
 | 입력창에서 값을 받고 기준점을 클릭해 배치하는 툴 | `abstractboltplacementtool.*`, `bolttool.*`, `boltsetupdialog.*` |
 | 도형을 만들어 도면에 넣는 방법 | `polygontool.cpp`의 `finishPolygon` |
 | 마지막 입력값 기억 | `bolttool.cpp`의 `ToolDefaults` 사용부, `tooldefaults.h` |
 
 새 툴은 **가장 비슷한 기존 툴을 복사해 시작**하고, 이름과 형상 계산만 바꾼다.
+소스는 모두 `src/` 아래에 종류별로 있다(9절 폴더 지도). 파일을 못 찾으면 이름으로 검색한다.
 
 ### 4-2. 만들 파일 (이름은 소문자, 예: `plateholetool`)
+새 소스는 맨 위 폴더가 아니라 **비슷한 툴이 있는 `src/` 폴더**에 만든다(기계 툴은 `src/mech/...`, 건축 툴은 `src/arch/...`, 그리기 툴은 `src/tools/draw`).
 - `xxxdata.h` — 입력값을 담는 구조체(선택)
 - `xxxdialog.h/.cpp` — 입력창(QDialog). 확인 시 값 검증(범위, 도형이 겹치거나 판 밖으로 나가는지 등)과 경고
 - `xxxtool.h/.cpp` — 툴 본체(`AbstractTool`을 상속). 순서:
@@ -59,10 +61,10 @@
 - 아이콘 `icons/xxx.png` (256x256, 투명 배경, 검은 선)과 `icons.qrc`에 한 줄 추가
 
 ### 4-3. 반드시 등록할 곳 (하나라도 빠지면 버튼이 안 나오거나 빌드가 실패한다)
-1. **`AutoDraftGit.pro`** 의 `SOURCES`/`HEADERS`에 새 `.cpp`/`.h`를 모두 추가
+1. **`AutoDraftGit.pro`** 의 `SOURCES`/`HEADERS`에 새 `.cpp`/`.h`를 모두 추가. `src/mech/hole/xxxtool.cpp`처럼 **폴더째 경로**로 쓴다
 2. **`CMakeLists.txt`** 에도 같은 파일을 추가 (두 파일 모두 — 이 프로젝트의 규칙이다)
-3. **`appcommandregistry.cpp`**
-   - 맨 위에 `#include "xxxtool.h"`
+3. **`src/app/appcommandregistry.cpp`**
+   - 맨 위에 `#include "xxxtool.h"` (폴더 이름은 쓰지 않는다. `src/` 폴더들은 이미 찾는 경로에 들어 있다)
    - 명령 생성 함수: `static CommandBase *createXxxCommand(IAppContext *c) { return new ToolCommand<XxxTool>(c); }`
    - `factory.registerCommand("그룹.이름", createXxxCommand);`
    - 버튼 등록:
@@ -116,9 +118,20 @@
 ## 9. 폴더 지도
 | 위치 | 내용 |
 |---|---|
-| `*.cpp`, `*.h` (루트) | 모든 소스. 툴은 `...tool.*`, 입력창은 `...dialog.*` |
+| `src/` | 모든 소스. 툴은 `...tool.*`, 입력창은 `...dialog.*` |
+| `src/app` | 시작점(`main.cpp`)과 명령 등록 |
+| `src/core` | 공통 기반 |
+| `src/canvas` | 도면 화면 |
+| `src/items`, `src/entities` | 화면에 그려지는 객체, 객체의 자료 |
+| `src/tools/{base,draw,edit,dimension}` | 툴 공통, 그리기, 편집, 치수 |
+| `src/arch/{wall,opening,structure}` | 벽, 문·창, 계단·기둥 등 건축 툴 |
+| `src/mech/{common,fastener,bearing,drive,shaft,hole,steel}` | 기계 툴 |
+| `src/model3d/{part,view}` | 3D 부품과 3D 화면 |
+| `src/io` | 저장·읽기(CDB, DXF, DWG) |
+| `src/ui/{main,dialogs}` | 창과 설정창 |
+| `src/ai` | Claude 연동(프로그램 쪽) |
 | `AutoDraftGit.pro`, `CMakeLists.txt` | 빌드 정의(둘 다 유지) |
-| `appcommandregistry.cpp` | 모든 명령·메뉴·탭 버튼 등록 |
+| `src/app/appcommandregistry.cpp` | 모든 명령·메뉴·탭 버튼 등록 |
 | `icons/`, `icons.qrc` | 아이콘 |
 | `Data/`, `blocks/`, `frames/` | 실행에 필요한 데이터(기본값, 블록, 도면틀) |
 | `tools/` | DWG 변환기 실행 파일과 소스 |

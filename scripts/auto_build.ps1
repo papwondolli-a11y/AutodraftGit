@@ -47,7 +47,7 @@ $files = @()
 foreach ($pattern in '*.cpp', '*.h', '*.pro', '*.qrc', '*.rc') {
     $files += Get-ChildItem -Path $root -Filter $pattern -File
 }
-foreach ($dir in 'icons', 'help', 'translations') {
+foreach ($dir in 'src', 'icons', 'help', 'translations') {
     if (Test-Path (Join-Path $root $dir)) { $files += Get-ChildItem (Join-Path $root $dir) -Recurse -File }
 }
 $newest = ($files | Measure-Object LastWriteTime -Maximum).Maximum

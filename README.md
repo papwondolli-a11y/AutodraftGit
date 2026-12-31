@@ -14,12 +14,13 @@ Qt/C++ 기반 2D CAD. 기계·건축 도면 작업을 지원하며 DXF/DWG 입�
 ## 빌드
 - Qt Creator에서 `AutoDraftGit.pro`를 열어 빌드한다(qmake).
 - CMake: `cmake -B build -DQT_ROOT=<Qt 설치 경로>` (기본값 `C:/Qt/6.11.0/mingw_64`)
-- 새 `.cpp`/`.h`를 추가하면 **`AutoDraftGit.pro`와 `CMakeLists.txt` 양쪽에 등록**한다.
+- 새 `.cpp`/`.h`를 추가하면 **`AutoDraftGit.pro`와 `CMakeLists.txt` 양쪽에 등록**한다. 경로는 `src/mech/drive/geartool.cpp`처럼 폴더째 쓰고, 소스의 `#include`에는 파일 이름만 쓴다.
 - DWG 기능은 `tools/` 의 변환기 실행 파일이 필요하다. 빌드 방법은 `tools/README.md` 참고.
 
 ## 구성
+- `src/` : 모든 소스. 종류별 폴더로 나뉘어 있다(자세한 표는 [CLAUDE.md](CLAUDE.md) 9절)
 - `tools/` : DWG 변환기(`dwg2dxf.exe`, `dxf2dwg.exe`)와 그 소스. acadrust 기반
-- `acadrustimporter.*`, `dwgexporter.*` : 변환기를 호출하는 DWG 가져오기·저장 진입점
+- `src/io/acadrustimporter.*`, `src/io/dwgexporter.*` : 변환기를 호출하는 DWG 가져오기·저장 진입점
 - `Data/`, `blocks/`, `frames/`, `icons/`, `help/`, `translations/` : 실행에 필요한 리소스
 - `ai_bridge/` : MCP 서버(`autodraft_mcp.py`)와 기본 배치(`layouts/default_32.json`). Claude가 AutoDraft를 조작할 때 사용한다.
 
