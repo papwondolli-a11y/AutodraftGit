@@ -46,6 +46,8 @@ public:
     virtual void circle(const QPointF &c, double r, LineKind k) = 0;
     virtual void polyline(const QPolygonF &pts, bool closed, LineKind k) = 0;
     virtual void text(const QPointF &pos, const QString &s, double height) = 0;
+    // 원호 (각도 = 도, 반시계 +) — 기본: 짧은 선분으로 나눠 그린다 (미리보기용). 도면 출력기는 ArcItem 으로 만든다
+    virtual void arc(const QPointF &c, double r, double startDeg, double spanDeg, LineKind k);
     // 칸 가운데 정렬 글자 (기본: 글자 폭 어림)
     virtual void textCentered(const QPointF &center, const QString &s, double height)
     {

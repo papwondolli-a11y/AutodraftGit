@@ -3,6 +3,7 @@
 
 #include "gearcalc.h"
 #include "gearsection.h"
+#include "layerselectbox.h"
 
 #include <QDialog>
 
@@ -15,6 +16,7 @@ class QSpinBox;
 class QTabWidget;
 class QTextBrowser;
 class GearPreview;
+class LayerManager;
 
 // ─────────────────────────────────────────────────────────────────────────
 // GearDialog — "기계 Tools" 탭 "평행축기어" 설정창
@@ -24,7 +26,7 @@ class GearPreview;
 class GearDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit GearDialog(QWidget *parent = nullptr);
+    explicit GearDialog(LayerManager *mgr = nullptr, QWidget *parent = nullptr);
 
     void setInitial(const gear::PairSpec &s, const gear::SectionParams &sec1, const gear::SectionParams &sec2,
                     bool autoSection, bool place1, bool place2, bool dataTable,
@@ -45,6 +47,10 @@ public:
     bool                dimensions() const;
     double              dimGap() const;
     double              dimStep() const;
+
+    // 외형선·해칭·치수 레이어 (빈 이름 = 기본값)
+    void                setLayers(const DraftLayers &l);
+    DraftLayers         layers() const;
 
 private slots:
     void recalc();
@@ -75,6 +81,7 @@ private:
     QSpinBox       *m_partialTeeth;
     QCheckBox      *m_dims;
     QDoubleSpinBox *m_dimGap, *m_dimStep;
+    LayerSelectBox *m_layers;
     QTabWidget     *m_tabs;
     QTextBrowser   *m_info;
     GearPreview    *m_sectionPreview;

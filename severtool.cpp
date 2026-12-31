@@ -77,6 +77,13 @@ void SeverTool::mousePress(QPointF pos, Qt::MouseButton button) {
     if (m_currentState == State_SelectingFirstPoint) {
         QGraphicsItem *item = itemAtPos(pos);
         m_targetItem = dynamic_cast<CadItem *>(item);
+        // 끊을 수 없는 객체(블록·글자·치수 등)는 고르지 않는다 (예전에는 원래 객체만 지워졌음)
+        if (m_targetItem && !canBreak(m_targetItem->getEntityData())) {
+            m_targetItem = nullptr;
+            IAppContext *ctx = getContext();
+            if (ctx && ctx->commandDock())
+                ctx->commandDock()->logMessage(tr("선, 원, 호, 폴리선만 끊을 수 있습니다."), CommandDock::Warning);
+        }
 
         if (m_targetItem) {
             m_p1 = m_targetItem->getNearestSnap(MyVector(pos)).pos;
@@ -159,6 +166,14 @@ void SeverTool::clearOverlay() {
     if (m_scene) {
         m_scene->setGhostPath(QPainterPath(), false);
     }
+}
+
+// executeBreak 이 새 조각을 만들 수 있는 종류인가
+bool SeverTool::canBreak(const MyEntity *entity) {
+    if (!entity)
+        return false;
+    const EntityType t = entity->type();
+    return t == EntityType::Line || t == EntityType::Circle || t == EntityType::Arc || t == EntityType::Polyline;
 }
 
 void SeverTool::executeBreak() {
@@ -456,4 +471,14 @@ double SeverTool::getParam(const MyEntity *entity, const MyVector &pt) {
         }
     }
     return 0.0;
+}
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void SeverTool::onUndoApplied() {
+    if (!m_targetItem || m_targetItem->scene())
+        return;
+    m_targetItem = nullptr;
+    m_currentState = State_SelectingFirstPoint;
+    clearOverlay();
+    updatePrompt();
 }

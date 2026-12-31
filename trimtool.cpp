@@ -182,6 +182,7 @@ void TrimTool::activate(MyGraphicsScene *scene) {
     AbstractTool::activate(scene);
     m_currentState = State_SelectingCuttingEdges;
     m_cuttingEdges.clear();
+    m_replacedEdges.clear();
     m_selectAllMode = false;
     m_isBoxSelecting = false;
     m_isFenceSelecting = false;
@@ -208,6 +209,7 @@ void TrimTool::deactivate() {
         m_scene->clearSelection();
     }
     m_cuttingEdges.clear();
+    m_replacedEdges.clear();
     AbstractTool::deactivate();
 }
 
@@ -909,6 +911,7 @@ bool TrimTool::executeTrim(CadItem *targetItem,
         if (newItem) {
             if (CadItem *ci = dynamic_cast<CadItem *>(newItem)) {
                 ci->setLayerName(targetItem->layerName());
+                ci->copyColorFrom(targetItem);
                 // 트림 후 생성된 새 선분에 ML 태그 복원
                 if (LineItem *newLi = dynamic_cast<LineItem *>(ci)) {
                     if (LineItem *origLi = dynamic_cast<LineItem *>(targetItem)) {
@@ -942,6 +945,12 @@ bool TrimTool::executeTrim(CadItem *targetItem,
         m_cuttingEdges.erase(it);
         for (size_t i = 0; i < newlyCreatedItems.size(); ++i) {
             m_cuttingEdges.push_back(newlyCreatedItems[i]);
+        }
+        if (undoStack && !newlyCreatedItems.empty()) {
+            ReplacedEdge r;
+            r.original = targetItem;
+            r.piece = newlyCreatedItems.front();
+            m_replacedEdges.push_back(r);
         }
     }
 
@@ -1020,4 +1029,18 @@ double TrimTool::getParam(const MyEntity *entity, const MyVector &pt) {
         return bestParam;
     }
     return 0.0;
+}
+
+// 자르기를 취소하면 사라진 조각은 절단면에서 빼고, 되살아난 원래 객체를 절단면으로 되돌린다
+void TrimTool::onUndoApplied() {
+    dropRemovedItems(m_cuttingEdges);
+    // 나중에 자른 것부터 되짚는다 (조각을 또 자른 경우 순서대로 되돌아옴)
+    while (!m_replacedEdges.empty() && !m_replacedEdges.back().piece->scene()) {
+        CadItem *original = m_replacedEdges.back().original;
+        m_replacedEdges.pop_back();
+        if (original->scene() &&
+            std::find(m_cuttingEdges.begin(), m_cuttingEdges.end(), original) == m_cuttingEdges.end())
+            m_cuttingEdges.push_back(original);
+    }
+    clearHoverPreview();
 }

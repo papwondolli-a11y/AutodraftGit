@@ -257,6 +257,7 @@ bool OffsetBothTool::addShape(const OffsetBothGeometry::Shape &shape,
 
   // 원본과 같은 레이어에 넣는다
   item->setLayerName(source->layerName());
+  item->copyColorFrom(source);
   // 다중선 태그는 기존 옵셋과 같은 방식으로 복사 (독립 그룹으로 분리)
   QMap<QString, QString> groupRemap;
   MultilineTagUtil::copyTagsWithNewGroup(source, item, groupRemap);

@@ -403,7 +403,9 @@ QString partLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &partU
             return best;
     }
     for (QHash<QString, int>::const_iterator it = count.constBegin(); it != count.constEnd(); ++it)
-        if (it.value() > bestN && ctx->layerManager()->getLayer(it.key())) {
+        // 개수가 같으면 이름순 앞쪽 — QHash 는 도는 순서가 실행마다 달라 같은 도면도 레이어가 바뀌었음
+        if ((it.value() > bestN || (it.value() == bestN && !best.isEmpty() && it.key() < best)) &&
+            ctx->layerManager()->getLayer(it.key())) {
             best = it.key();
             bestN = it.value();
         }
@@ -2027,7 +2029,8 @@ int ProjectionView::regenerateAll(IAppContext *ctx, MyGraphicsScene *scene)
                 continue;
             const QPainterPath area = ExtrudeFeature::currentArea(scene, it.key());
             if (!area.isEmpty())
-                ExtrudeFeature::removeSameStandalone(scene, ctx->undoStack(), area, true);
+                ExtrudeFeature::removeSameStandalone(scene, ctx->undoStack(), area, true,
+                                                     QStringList{p.value(QStringLiteral("Host")).toString()});
         }
     }
     // 정리: 지운 단면 평면을 가리키는 모서리 R 기록 (예전 버전에서 단면 평면을 지워도 남았음, 2026-12-06)
@@ -2444,11 +2447,17 @@ void ProjectionView::updatePartHatch(IAppContext *ctx, MyGraphicsScene *scene, c
         if (h && h->data(MECH_DATA_PART_ID).toString() == partUuid)
             hatches << h;
     }
+    // V벨트 풀리: 피치선이 홈을 막아 홈까지 해칭되지 않게 경계에서 뺀다 (3D 단면과 같은 규칙)
+    QList<QLineF> pitchLines;
+    QList<QPainterPath> tagged;
+    QPointF ref;
+    if (RevolveProfile::taggedHatches(scene, partUuid, tagged, ref))
+        pitchLines = RevolveProfile::pulleyPitchLines(scene, partUuid, ref);
     for (int i = 0; i < hatches.size(); ++i) {
         HatchItem *old = hatches.at(i);
         const QPainterPath curPath = old->sceneTransform().map(old->geometryPath());
         // 단면 = 해칭이 덮는 선 영역 (이미 구멍을 뺀 해칭이어도 선 영역은 꽉 찬 모양)
-        QPainterPath newPath = RevolveProfile::hatchLineRegion(scene, curPath);
+        QPainterPath newPath = RevolveProfile::hatchLineRegion(scene, curPath, pitchLines);
         if (!holeArea.isEmpty())
             newPath = newPath.subtracted(holeArea);
         newPath.setFillRule(Qt::OddEvenFill);

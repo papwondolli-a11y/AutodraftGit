@@ -17,12 +17,7 @@ CircleItem::CircleItem(const MyVector &center, double radius,
 CircleItem::CircleItem(const MyCircle &circle, QGraphicsItem *parent)
     : CadItem(parent), m_data(circle) {
   m_pen = QPen(Qt::black, 0);
-  // 그립 5개 생성
-  for (int i = 0; i < 5; ++i) {
-    m_grips.append(new GripItem(i, this));
-  }
-  updateGrips();
-  setGripsVisible(false);
+  // 그립 5개는 선택해서 보일 때만 만든다 (setGripsVisible)
 }
 
 QRectF CircleItem::boundingRect() const {
@@ -152,6 +147,18 @@ void CircleItem::applyGripMove(int index, const MyVector &pos) {
   update();
 }
 
+bool CircleItem::copyShapeFrom(const CadItem *other) {
+    const CircleItem *o = dynamic_cast<const CircleItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    m_isShapeValid = false;
+    updateGrips();
+    update();
+    return true;
+}
+
 QPainterPath CircleItem::getGhostShape(int index, const MyVector &pos) const {
   QPainterPath path;
   MyVector tempC = m_data.center;
@@ -192,8 +199,19 @@ void CircleItem::updateGrips() {
 }
 
 void CircleItem::setGripsVisible(bool visible) {
+  // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+  if (!visible) {
+    qDeleteAll(m_grips);
+    m_grips.clear();
+    return;
+  }
+  if (m_grips.isEmpty()) {
+    for (int i = 0; i < 5; ++i)
+      m_grips.append(new GripItem(i, this));
+    updateGrips();
+  }
   for (auto grip : std::as_const(m_grips))
-    grip->setVisible(visible);
+    grip->setVisible(true);
 }
 
 void CircleItem::setCircle(const MyCircle &circle) {
@@ -258,6 +276,7 @@ QPainterPath CircleItem::getRotatedPath(const MyVector &base,
 CadItem *CircleItem::clone() const {
   auto *item = new CircleItem(m_data);
   item->setLayerName(layerName());
+  item->copyColorFrom(this);
   item->setPen(pen());
   return item;
 }
@@ -315,6 +334,7 @@ bool CircleItem::setProperty(const QString &key, const QVariant &value) {
   else
     return false;
 
+  m_isShapeValid = false; // 클릭 판정 모양도 새 크기·자리로 (예전엔 옛 자리가 클릭되고 옛 크기로 읽혔음)
   updateGrips();
   update();
   return true;

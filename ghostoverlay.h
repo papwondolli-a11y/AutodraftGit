@@ -38,10 +38,18 @@ public:
   // 초기화
   void clear();
 
+  // 이번 그리기가 이 창(임시 선 등)만 바뀌어서 생긴 것인가. 뷰포트를 그리기 직전에 뷰가 부른다.
+  //   region = 다시 그릴 영역, visible = 뷰포트에서 가려지지 않은 영역. 부르면 요청 기록은 비워진다.
+  bool takeOverlayOnlyPaint(const QRegion &region, const QRegion &visible);
+
 protected:
   void paintEvent(QPaintEvent *event) override;
 
 private:
+  // 다시 그리기 요청. update() 를 직접 부르지 말고 이것을 쓴다 (뷰가 임시 선만 바뀐 것을 알 수 있게)
+  void requestRepaint();
+  QRegion m_requested;   // 요청했고 아직 그려지지 않은 영역
+
   void drawSnapMarker(QPainter &painter, const QPointF &viewPos, SnapType type);
 
   // 고스트 라인 (씬 좌표계)

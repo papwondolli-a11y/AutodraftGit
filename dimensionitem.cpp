@@ -40,6 +40,7 @@ DimensionItem::~DimensionItem() {}
 CadItem *DimensionItem::clone() const {
   auto *item = new DimensionItem(m_data);
   item->setLayerName(layerName());
+  item->copyColorFrom(this);
   item->setPen(m_pen);
   return item;
 }
@@ -108,7 +109,7 @@ void DimensionItem::paint(QPainter *painter,
 
   // 1. 치수선용 펜 설정 (스타일의 레이어 반영)
   QPen linePen = basePen;
-  if (!style.dimLineLayer.isEmpty() && m_scene) {
+  if (!style.dimLineLayer.isEmpty() && m_scene && !hasOwnColor()) {
     LayerStyle ls = m_scene->getLayerStyle(style.dimLineLayer);
     linePen.setColor(withPrintColorRule(painter, ls.color, m_scene, style.dimLineLayer));
   }
@@ -195,7 +196,7 @@ void DimensionItem::paint(QPainter *painter,
 
     // 텍스트용 레이어 색성 적용
     QColor textColor = basePen.color();
-    if (!style.dimTextLayer.isEmpty() && m_scene) {
+    if (!style.dimTextLayer.isEmpty() && m_scene && !hasOwnColor()) {
       textColor = withPrintColorRule(painter, m_scene->getLayerStyle(style.dimTextLayer).color, m_scene, style.dimTextLayer);
     }
     painter->setPen(textColor);
@@ -329,7 +330,7 @@ void DimensionItem::paint(QPainter *painter,
     }
 
     QColor textColor = basePen.color();
-    if (!style.dimTextLayer.isEmpty() && m_scene) {
+    if (!style.dimTextLayer.isEmpty() && m_scene && !hasOwnColor()) {
       textColor = withPrintColorRule(painter, m_scene->getLayerStyle(style.dimTextLayer).color, m_scene, style.dimTextLayer);
     }
     painter->setPen(textColor);
@@ -449,7 +450,7 @@ void DimensionItem::paint(QPainter *painter,
     }
 
     QColor textColor = basePen.color();
-    if (!style.dimTextLayer.isEmpty() && m_scene) {
+    if (!style.dimTextLayer.isEmpty() && m_scene && !hasOwnColor()) {
       textColor = withPrintColorRule(painter, m_scene->getLayerStyle(style.dimTextLayer).color, m_scene, style.dimTextLayer);
     }
     painter->setPen(textColor);
@@ -1247,14 +1248,24 @@ QMap<QString, QVariant> DimensionItem::getProperties() const {
 }
 
 void DimensionItem::setGripsVisible(bool visible) {
-  if (m_startGrip)
-    m_startGrip->setVisible(visible);
-  if (m_endGrip)
-    m_endGrip->setVisible(visible);
-  if (m_dimLineGrip)
-    m_dimLineGrip->setVisible(visible);
-  if (m_end2Grip)
-    m_end2Grip->setVisible(visible);
+  // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+  if (!visible) {
+    delete m_startGrip;
+    delete m_endGrip;
+    delete m_dimLineGrip;
+    delete m_end2Grip;
+    m_startGrip = m_endGrip = m_dimLineGrip = m_end2Grip = nullptr;
+    return;
+  }
+  if (!m_startGrip) {
+    m_startGrip = new GripItem(0, this);
+    m_endGrip = new GripItem(1, this);
+    m_dimLineGrip = new GripItem(2, this);
+  }
+  m_startGrip->setVisible(true);
+  m_endGrip->setVisible(true);
+  m_dimLineGrip->setVisible(true);
+  updateGrips(); // 각도 치수의 둘째 끝 그립은 여기서 만든다
 }
 
 bool DimensionItem::setProperty(const QString &key, const QVariant &value) {
@@ -1296,11 +1307,7 @@ bool DimensionItem::setProperty(const QString &key, const QVariant &value) {
 
 void DimensionItem::updateGrips() {
   if (!m_startGrip)
-    m_startGrip = new GripItem(0, this);
-  if (!m_endGrip)
-    m_endGrip = new GripItem(1, this);
-  if (!m_dimLineGrip)
-    m_dimLineGrip = new GripItem(2, this);
+    return; // 보이는 중이 아니면 그립이 없음
 
   m_startGrip->updatePosition(m_data.start.toPointF());
   m_endGrip->updatePosition(m_data.end.toPointF());

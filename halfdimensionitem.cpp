@@ -1,4 +1,5 @@
 #include "halfdimensionitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "myline.h"
 #include "mygraphicsscene.h"
@@ -22,6 +23,7 @@ HalfDimensionItem::~HalfDimensionItem() {}
 CadItem *HalfDimensionItem::clone() const {
     auto *item = new HalfDimensionItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -201,6 +203,11 @@ void HalfDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
         double tCustom = MyMath::dotProduct(m_data.customTextPos - d1, dir);
         double tEnd = MyMath::dotProduct(dc - d1, dir);
 
+        // 글자가 정확히 가운데(dc)에 있으면 저장·계산 때 생기는 아주 작은 오차(1e-13 mm)로
+        // 판정이 뒤집혀, 다시 열 때마다 치수선 길이가 달라진다. 가운데에 있는 글자는
+        // 항상 "가운데를 넘은 것"으로 보아 치수선을 글자 끝까지 연장한다.
+        const double kCenterTolerance = 1e-3; // mm
+
         // 연장 길이 = 텍스트 절반 폭 + 여백 패딩
         double extensionLen = (totalW / 2.0) + (2.0 * finalScale);
 
@@ -209,7 +216,7 @@ void HalfDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
             lineStart = m_data.customTextPos - dir * extensionLen;
             lineEnd = dc;
             arrowDir1 = dir; // 화살표 방향을 바깥에서 안쪽으로 뒤집기
-        } else if (tCustom > tEnd) {
+        } else if (tCustom > tEnd - kCenterTolerance) {
             // 텍스트가 dc(끝점) 기준 오른쪽 바깥으로 빠짐 -> 오른쪽으로 선 연장
             lineStart = d1;
             lineEnd = m_data.customTextPos + dir * extensionLen;
@@ -234,11 +241,11 @@ void HalfDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
 
         MyVector extStart = p1 + extDir * extOffsetVal;
         MyVector extEnd = d1 + extDir * extExtendVal;
-        painter->drawLine(extStart.toPointF(), extEnd.toPointF());
+        HairlinePen::drawLine(painter, extStart.toPointF(), extEnd.toPointF());
     }
 
     // 5. 치수선(Dimension Line) 본체 및 화살표 그리기
-    painter->drawLine(lineStart.toPointF(), lineEnd.toPointF());
+    HairlinePen::drawLine(painter, lineStart.toPointF(), lineEnd.toPointF());
 
     if (!m_data.hideArrow1) {
         drawArrow(painter, d1, arrowDir1, style.arrowSize * finalScale, painter->pen().color(), style.arrowStyle);

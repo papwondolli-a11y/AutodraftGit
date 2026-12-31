@@ -5,6 +5,17 @@
 
 namespace gear {
 
+void IDrawingSink::arc(const QPointF &c, double r, double startDeg, double spanDeg, LineKind k)
+{
+    const int n = std::max(4, int(std::ceil(std::fabs(spanDeg) / 10.0)));
+    QPolygonF pts;
+    for (int i = 0; i <= n; ++i) {
+        const double a = deg2rad(startDeg + spanDeg * i / n);
+        pts << c + QPointF(r * std::cos(a), r * std::sin(a));
+    }
+    polyline(pts, false, k);
+}
+
 namespace {
 QPointF polarPt(double r, double a) { return QPointF(r * std::cos(a), r * std::sin(a)); }
 QString n3(double v) { return QString::number(v, 'f', 3); }

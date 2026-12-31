@@ -1,7 +1,11 @@
 #include "mygraphicsview.h"
+#include "sceneextents.h"
 #include "ghostoverlay.h"
+#include "canvasviewport.h"
 #include "thememanager.h"
+#include <QCoreApplication>
 #include <QCursor>
+#include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <QPaintEvent>
@@ -21,7 +25,7 @@ static bool useOpenGLViewport() {
 static QWidget *createViewportWidget() {
   if (useOpenGLViewport())
     return new QOpenGLWidget;
-  return new QWidget;
+  return new CanvasViewport;
 }
 
 MyGraphicsView::MyGraphicsView(QWidget *parent) : QGraphicsView(parent) {
@@ -38,7 +42,8 @@ MyGraphicsView::MyGraphicsView(QWidget *parent) : QGraphicsView(parent) {
   setRenderHint(QPainter::SmoothPixmapTransform);
   setAlignment(Qt::AlignCenter);
   // pan/zoom 잔상 문제를 피하기 위해 뷰포트는 항상 전체를 다시 그리게 한다.
-  // (고스트/스냅/선택 박스는 이 갱신과 무관한 별도 오버레이 위젯이 처리한다.)
+  // (고스트/스냅/선택 박스는 별도 오버레이 위젯이 그린다. 그것만 바뀌었을 때 도면을
+  //  다시 그리지 않으려면 도면 쪽 갱신이 언제나 "전체"여야 한다 — paintEvent 참고.)
   setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
   setCacheMode(QGraphicsView::CacheNone);
 
@@ -56,6 +61,10 @@ MyGraphicsView::MyGraphicsView(QWidget *parent) : QGraphicsView(parent) {
   // 오버레이 위젯. 뷰포트의 자식으로 얹어서 뷰 위에 항상 떠 있게 한다.
   m_ghostOverlay = new GhostOverlay(viewport());
   m_ghostOverlay->setGeometry(viewport()->rect());
+
+  m_refineTimer.setSingleShot(true);
+  m_refineTimer.setInterval(150);
+  connect(&m_refineTimer, &QTimer::timeout, this, &MyGraphicsView::refineView);
 
   // [핵심] 씬의 영역을 광활하게 고정하여 뷰의 자동 정렬이나 스크롤 제한에 의한
   // 좌표 밀림 방지. (DrawSubWindow가 씬 sceneRect를 0,0~10000으로 잡기 때문에,
@@ -189,6 +198,138 @@ void MyGraphicsView::resizeEvent(QResizeEvent *event) {
   this->viewport()->update();
 }
 
+// 도면 그리기.
+//   임시 선·스냅 표시·선택 박스는 뷰포트 위에 얹은 투명 창(GhostOverlay)이 그리는데, 투명한 창이 바뀌면
+//   Qt 는 그 밑의 뷰포트도 다시 그리라고 한다. 그래서 마우스가 움직일 때마다 도면 전체를 다시 그리게 된다.
+//   → 도면은 그림으로 보관해 두고, 투명 창만 바뀐 것이 확실하면 그 그림을 붙이기만 한다.
+//   조금이라도 확실하지 않으면(객체·확대·바탕색·창 크기가 바뀜, 가려졌다 드러남 등) 도면을 새로 그린다.
+void MyGraphicsView::paintEvent(QPaintEvent *event) {
+  CanvasViewport *canvas = qobject_cast<CanvasViewport *>(viewport());
+  if (!canvas || !scene()) { // OpenGL 뷰포트는 예전처럼 바로 그림
+    QGraphicsView::paintEvent(event);
+    return;
+  }
+
+  const bool overlayOnly =
+      m_ghostOverlay && m_ghostOverlay->takeOverlayOnlyPaint(event->region(), canvas->visibleRegion());
+  const bool moved = m_movingView && canvas->hasPicture() && paintMovedView(canvas);
+  if (!moved) {
+    const bool keepPreview = overlayOnly && m_showingPreview && canvas->hasPicture();
+    const bool keepPicture = overlayOnly && canvas->hasPicture() && viewportTransform() == m_pictureTransform;
+    if (!keepPreview && !keepPicture)
+      paintContent(canvas);
+  }
+
+  if (m_showingPreview) {
+    drawStretchedPicture(canvas);
+    return;
+  }
+  QPainter painter(canvas);
+  painter.drawPixmap(QPointF(0.0, 0.0), canvas->picture());
+}
+
+void MyGraphicsView::paintContent(CanvasViewport *canvas) {
+  QElapsedTimer clock;
+  clock.start();
+  // 일부만 드러난 경우에도 그림은 전체를 새로 그린다 (다음에 그대로 쓸 수 있게)
+  canvas->beginCapture();
+  QPaintEvent whole(canvas->rect());
+  QGraphicsView::paintEvent(&whole);
+  canvas->endCapture();
+  m_pictureTransform = viewportTransform();
+  m_contentPaintMs = clock.nsecsElapsed() / 1.0e6;
+  m_showingPreview = false;
+  m_shiftedPicture = false;
+  m_refineTimer.stop();
+  ++m_contentPaintCount;
+}
+
+// 큰 도면의 화면 이동·확대.
+//   이동: 보관한 그림을 밀고 새로 드러난 띠만 그린다. 놓으면 전체를 한 번 정확히 그린다.
+//   확대: 보관한 그림을 늘여서 먼저 보여 주고, 잠깐 멈추면 정확히 그린다.
+//   ⚠ 이동·확대와 도면 변경은 똑같이 "전체 다시 그리기"로 들어와 구별되지 않는다. 그래서 옮기기 전에
+//     밀린 그리기를 먼저 끝내고(beginViewMove), 옮긴 뒤 그 자리에서 바로 그린다(endViewMove).
+//     그 사이에 도면이 바뀔 틈이 없으므로 옛 도면이 남지 않는다.
+bool MyGraphicsView::beginViewMove() {
+  CanvasViewport *canvas = qobject_cast<CanvasViewport *>(viewport());
+  if (!canvas || !canvas->isVisible() || m_contentPaintMs < m_shiftFromMs)
+    return false;
+  QCoreApplication::sendPostedEvents(window(), QEvent::UpdateRequest);
+  return canvas->hasPicture() && (m_showingPreview || viewportTransform() == m_pictureTransform);
+}
+
+void MyGraphicsView::endViewMove() {
+  m_movingView = true;
+  viewport()->repaint();
+  m_movingView = false;
+}
+
+bool MyGraphicsView::paintMovedView(CanvasViewport *canvas) {
+  const QTransform now = viewportTransform();
+  const double dx = now.dx() - m_pictureTransform.dx();
+  const double dy = now.dy() - m_pictureTransform.dy();
+  const int ix = qRound(dx);
+  const int iy = qRound(dy);
+  const int step = canvas->shiftStep();
+  const bool sameZoom = qFuzzyCompare(now.m11(), m_pictureTransform.m11()) &&
+                        qFuzzyCompare(now.m22(), m_pictureTransform.m22());
+  const bool wholeSteps = step > 0 && ix % step == 0 && iy % step == 0 &&
+                          qAbs(dx - ix) < 0.01 && qAbs(dy - iy) < 0.01;
+
+  if (!m_showingPreview && sameZoom && wholeSteps) {
+    if (qAbs(ix) >= canvas->width() / 2 || qAbs(iy) >= canvas->height() / 2)
+      return false;                             // 거의 다 새로 그려야 하면 전체를 그림
+    if (ix != 0 || iy != 0) {
+      canvas->shiftPicture(ix, iy);
+      const QList<QRect> strips = canvas->uncoveredStrips(ix, iy);
+      for (int i = 0; i < strips.size(); ++i) {
+        canvas->beginStrip(strips.at(i));
+        QPaintEvent part(strips.at(i));
+        QGraphicsView::paintEvent(&part);
+        canvas->endStrip();
+      }
+    }
+    m_pictureTransform = now;
+    m_shiftedPicture = true;
+    return true;
+  }
+
+  // 늘인 그림이 너무 거칠어지면 그때는 새로 그림
+  const double zoom = qAbs(now.m11() / m_pictureTransform.m11());
+  if (m_contentPaintMs < m_previewFromMs || zoom > 3.0 || zoom < 1.0 / 3.0)
+    return false;
+  m_showingPreview = true;
+  m_refineTimer.start();
+  return true;
+}
+
+void MyGraphicsView::drawStretchedPicture(CanvasViewport *canvas) {
+  QPainter painter(canvas);
+  const QBrush ground = backgroundBrush().style() != Qt::NoBrush ? backgroundBrush() : scene()->backgroundBrush();
+  painter.fillRect(canvas->rect(), canvas->palette().color(canvas->backgroundRole()));
+  painter.fillRect(canvas->rect(), ground);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  painter.setTransform(m_pictureTransform.inverted() * viewportTransform(), true);
+  painter.drawPixmap(QPointF(0.0, 0.0), canvas->picture());
+}
+
+void MyGraphicsView::refineView() {
+  if (m_showingPreview)
+    viewport()->update();
+}
+
+void MyGraphicsView::setSlowPaintLimits(double shiftMs, double previewMs) {
+  m_shiftFromMs = shiftMs;
+  m_previewFromMs = previewMs;
+}
+
+void MyGraphicsView::hideEvent(QHideEvent *event) {
+  QGraphicsView::hideEvent(event);
+  // 안 보이는 창의 그림은 버림 (다시 보일 때 새로 그림)
+  if (CanvasViewport *canvas = qobject_cast<CanvasViewport *>(viewport()))
+    canvas->dropPicture();
+}
+
 void MyGraphicsView::focusInEvent(QFocusEvent *event) {
   QGraphicsView::focusInEvent(event);
   if (viewport() && viewport()->underMouse()) {
@@ -310,6 +451,14 @@ void MyGraphicsView::mouseMoveEvent(QMouseEvent *event) {
     QPointF viewDelta = event->localPos() - currentViewPos;
 #endif
 
+    const bool fast = beginViewMove();
+    CanvasViewport *canvas = qobject_cast<CanvasViewport *>(viewport());
+    if (fast && !m_showingPreview && canvas && canvas->shiftStep() > 1) {
+      // 화면 배율 125 % 등: 픽셀이 어긋나지 않는 거리만큼만 옮기고 나머지는 다음 움직임에 더한다
+      const int step = canvas->shiftStep();
+      viewDelta = QPointF(int(viewDelta.x() / step) * step, int(viewDelta.y() / step) * step);
+    }
+
     // 3. 뷰 공간 오차를 씬 공간 오차로 변환
     QPointF p0 = mapToScene(QPoint(0, 0));
     QPointF p1 = mapToScene(QPoint(viewDelta.x(), viewDelta.y()));
@@ -319,7 +468,10 @@ void MyGraphicsView::mouseMoveEvent(QMouseEvent *event) {
     translate(sceneDelta.x(), sceneDelta.y());
 
     // 즉시 리페인트 유도
-    viewport()->update();
+    if (fast)
+      endViewMove();
+    else
+      viewport()->update();
   }
 
   m_lastCursorScenePos = scenePos;
@@ -334,6 +486,8 @@ void MyGraphicsView::mouseReleaseEvent(QMouseEvent *event) {
   // [패닝 종료]
   if (event->button() == Qt::MiddleButton) {
     m_isPanning = false;
+    if (m_shiftedPicture)
+      viewport()->update(); // 끄는 동안 이어 붙인 그림을 한 번 정확히 새로 그림
     // 줌을 위해 다시 AnchorUnderMouse로 복구
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setCustomCrossCursor();
@@ -347,11 +501,14 @@ void MyGraphicsView::mouseReleaseEvent(QMouseEvent *event) {
 
 void MyGraphicsView::wheelEvent(QWheelEvent *event) {
   const double scaleFactor = 1.15;
+  const bool fast = beginViewMove();
   if (event->angleDelta().y() > 0) {
     scale(scaleFactor, scaleFactor);
   } else {
     scale(1.0 / scaleFactor, 1.0 / scaleFactor);
   }
+  if (fast)
+    endViewMove();
 
   // [핵심] 줌 이후에도 툴(SelectBox 등)이 즉시 반응하도록 강제로 MouseMove
   // 이벤트 유도 position()을 사용하여 줌 후의 정확한 씬 좌표 계산 보장
@@ -372,7 +529,7 @@ void MyGraphicsView::wheelEvent(QWheelEvent *event) {
 void MyGraphicsView::zoomAll() {
   if (!scene())
     return;
-  QRectF rect = scene()->itemsBoundingRect();
+  QRectF rect = SceneExtents::itemsRect(scene());
   if (rect.isNull() || !rect.isValid() || rect.isEmpty()) {
     // [수정] 빈 도면일 때 원점(0,0)이 화면 중앙이 아닌 좌측 하단에 위치하도록
     // 기본 A3 작업 영역(-20, -20, 440, 317)으로 맞춤

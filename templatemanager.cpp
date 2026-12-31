@@ -127,7 +127,9 @@ bool TemplateManager::openTemplateForEdit(IAppContext *ctx,
 
     // asTemplate=true : 편집 세션이 사용자 테마를 갈아엎거나 최근 파일을
     // 어지럽히지 않게 한다. 씬 설정값 자체는 파일에 저장된 그대로 전부 복원된다.
-    if (!ctx->fileManager()->loadDrawing(templatePath, window->scene(), true)) {
+    // 일부만 읽힌 템플릿은 편집하지 않는다 (저장하면 원래 파일을 덮어쓰므로)
+    if (!ctx->fileManager()->loadDrawing(templatePath, window->scene(), true) ||
+        ctx->fileManager()->lastLoadPartial()) {
         window->close();
         return false;
     }

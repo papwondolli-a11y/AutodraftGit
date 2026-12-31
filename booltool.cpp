@@ -4111,6 +4111,15 @@ QString BoolMenu::rememberedLayer(IAppContext *ctx, MyGraphicsScene *scene, cons
     return l;
 }
 
+void BoolMenu::renameRememberedLayer(MyGraphicsScene *scene, const QString &oldName, const QString &newName)
+{
+    if (!scene)
+        return;
+    for (QHash<QString, QString>::iterator it = g_layerMemo.begin(); it != g_layerMemo.end(); ++it)
+        if (it.value() == oldName && scene->symbolRegistry()->hasSymbol(it.key()))
+            it.value() = newName;
+}
+
 void BoolMenu::refreshOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a)
 {
     if (!ctx || !scene || !ExtrudeFeature::sketchHidden(scene, a))

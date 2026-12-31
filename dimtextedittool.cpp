@@ -1,6 +1,6 @@
 #include "dimtextedittool.h"
 #include "appcontext.h"
-#include "cadcommands.h"
+#include "gripeditcommand.h"
 #include "commanddock.h"
 #include "iappcontext.h"
 #include "mygraphicsscene.h"
@@ -63,83 +63,14 @@ void DimTextEditTool::mousePress(QPointF pos, Qt::MouseButton button) {
         initialData.fitShowValues = props.value("FitShowValues").toBool();
         initialData.tolPrecision = props.value("TolPrecision").toInt();
         initialData.tolUseAngle  = props.value("TolUseAngle").toBool();
-        initialData.syncGeometry = true; // 기본값: 치수선 연동 ON
 
         // 모달 다이얼로그 띄우기
         DimTextEditDialog dlg(initialData);
+        // 비교 기준은 대화상자가 처음 보여 준 값이다. 대화상자는 공차를 소수 3자리로 반올림하고
+        // 한계치 유형은 "없음"으로 보여 주므로, 원래 값과 비교하면 손대지 않은 항목도 바뀐 것이 된다.
+        const DimTextEditData shownData = dlg.getData();
         if (dlg.exec() == QDialog::Accepted) {
-            DimTextEditData resultData = dlg.getData();
-
-            IAppContext *ctx = getContext();
-            if (ctx && ctx->undoStack()) {
-                ctx->undoStack()->beginMacro(tr("Edit Dimension Text"));
-
-                // 공통 텍스트/공차 속성 변경
-                // [수정] "Content"(합쳐진 문자열)가 아니라 "RawValue"(순수 본문값)를 old값으로 써야
-                // undo 시에도 머리말/꼬리말 중복 표기 없이 정확히 되돌아간다.
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "Content",      props.value("RawValue"),      resultData.content));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "Prefix",       props.value("Prefix"),       resultData.prefix));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "Suffix",       props.value("Suffix"),       resultData.suffix));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "TolType",      props.value("TolType"),      resultData.tolType));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "TolUpper",     props.value("TolUpper"),     resultData.tolUpper));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "TolLower",     props.value("TolLower"),     resultData.tolLower));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "FitCode",      props.value("FitCode"),      resultData.fitCode));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "FitShowValues", props.value("FitShowValues"), resultData.fitShowValues));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "TolPrecision", props.value("TolPrecision"), resultData.tolPrecision));
-                ctx->undoStack()->push(new ChangePropertyCommand(dim, "TolUseAngle",  props.value("TolUseAngle"),  resultData.tolUseAngle));
-
-                // [신규] 치수선 연동: 본문 값이 유효한 숫자이면 geometry도 갱신
-                if (resultData.syncGeometry && !resultData.content.isEmpty()) {
-                    bool ok = false;
-                    double newVal = resultData.content.toDouble(&ok);
-                    if (ok && newVal > 0.0) {
-                        // geometry 변경을 Undo 가능하게 하기 위해 좌표를 직접 기록
-                        QVariant oldEndX = props.value("EndX");
-                        QVariant oldEndY = props.value("EndY");
-                        QVariant oldEnd2X = props.value("End2X");
-                        QVariant oldEnd2Y = props.value("End2Y");
-
-                        // 실제 변환 수행 (임시로 적용 후 새 좌표 읽기)
-                        dim->applyMeasurementValue(newVal);
-
-                        QMap<QString, QVariant> newProps = dim->getProperties();
-                        // geometry를 되돌릴 수 있도록 이전/이후 좌표를 undo 스택에 등록
-                        ctx->undoStack()->push(new ChangePropertyCommand(dim, "EndX",  oldEndX,  newProps.value("EndX")));
-                        ctx->undoStack()->push(new ChangePropertyCommand(dim, "EndY",  oldEndY,  newProps.value("EndY")));
-                        if (props.value("DimType").toString() == "Angular") {
-                            ctx->undoStack()->push(new ChangePropertyCommand(dim, "End2X", oldEnd2X, newProps.value("End2X")));
-                            ctx->undoStack()->push(new ChangePropertyCommand(dim, "End2Y", oldEnd2Y, newProps.value("End2Y")));
-                        }
-                        // Content는 geometry 연동 시 자동 측정값 사용 (m_data.text 비움)
-                        // → Content 속성은 이미 위에서 resultData.content로 설정했으나,
-                        //   geometry 연동 모드에서는 자동 계산이 더 정확하므로 text를 비움
-                        dim->setProperty("Content", QString(""));
-                    }
-                }
-
-                ctx->undoStack()->endMacro();
-            } else {
-                // UndoStack 없는 경우 직접 적용
-                dim->setProperty("Content",      resultData.content);
-                dim->setProperty("Prefix",       resultData.prefix);
-                dim->setProperty("Suffix",       resultData.suffix);
-                dim->setProperty("TolType",      resultData.tolType);
-                dim->setProperty("TolUpper",     resultData.tolUpper);
-                dim->setProperty("TolLower",     resultData.tolLower);
-                dim->setProperty("FitCode",      resultData.fitCode);
-                dim->setProperty("FitShowValues", resultData.fitShowValues);
-                dim->setProperty("TolPrecision", resultData.tolPrecision);
-                dim->setProperty("TolUseAngle",  resultData.tolUseAngle);
-
-                if (resultData.syncGeometry && !resultData.content.isEmpty()) {
-                    bool ok = false;
-                    double newVal = resultData.content.toDouble(&ok);
-                    if (ok && newVal > 0.0) {
-                        dim->applyMeasurementValue(newVal);
-                        dim->setProperty("Content", QString(""));
-                    }
-                }
-            }
+            applyEdit(dim, shownData, dlg.getData());
         }
 
         // 편집 완료 후 다음 객체 선택을 위해 프롬프트 유지
@@ -148,6 +79,60 @@ void DimTextEditTool::mousePress(QPointF pos, Qt::MouseButton button) {
         }
     }
 
+}
+
+bool DimTextEditTool::applyEdit(BaseDimensionItem *dim, const DimTextEditData &before,
+                                const DimTextEditData &after) {
+    if (!dim)
+        return false;
+
+    // 사용자가 실제로 바꾼 항목만 적용한다. 예전에는 확인만 눌러도 모든 항목을 다시 써서,
+    // 자동 측정값이 고정 글자가 되고 형상을 바꿔도 숫자가 따라오지 않았다.
+    const bool contentChanged = after.content != before.content;
+    const bool affixChanged = after.prefix != before.prefix || after.suffix != before.suffix;
+    // 끼워맞춤을 새로 고른 때는 대화상자에 보인 자릿수를 그대로 쓴다 (사용자가 2자리로 낮췄을 수 있음)
+    const int fit = static_cast<int>(ToleranceType::FitCode);
+    const bool precisionChanged = after.tolPrecision != before.tolPrecision ||
+                                  (after.tolType == fit && before.tolType != fit);
+
+    const bool tolChanged = after.tolType != before.tolType || after.tolUpper != before.tolUpper ||
+                            after.tolLower != before.tolLower || after.fitCode != before.fitCode ||
+                            after.fitShowValues != before.fitShowValues ||
+                            after.tolUseAngle != before.tolUseAngle;
+
+    if (!contentChanged && !affixChanged && !precisionChanged && !tolChanged)
+        return false;
+
+    // 편집 전 치수 전체를 보관해 되돌린다 ("스타일 따름" 자릿수, 자동 측정 상태까지 그대로 돌아온다)
+    GripEditCommand *command = new GripEditCommand(QList<CadItem *>() << dim);
+    command->setText(tr("Edit Dimension Text"));
+
+    if (contentChanged)
+        dim->setProperty("Content", after.content); // 비우면 자동 측정값
+    if (affixChanged) {
+        dim->setProperty("Prefix", after.prefix);
+        dim->setProperty("Suffix", after.suffix);
+    }
+    const int oldPrecision = dim->data().tolPrecision; // -1 이면 스타일 따름
+    if (tolChanged) {
+        dim->setProperty("TolUpper", after.tolUpper);
+        dim->setProperty("TolLower", after.tolLower);
+        dim->setProperty("FitCode", after.fitCode);
+        dim->setProperty("FitShowValues", after.fitShowValues);
+        dim->setProperty("TolUseAngle", after.tolUseAngle);
+        // 위 항목들이 공차 유형을 저절로 켤 수 있으므로 유형은 마지막에 정한다
+        dim->setProperty("TolType", after.tolType);
+    }
+    // 공차값을 넣으면 자릿수가 저절로 늘어나므로, 대화상자에 보인 대로 되돌려 놓는다
+    dim->setProperty("TolPrecision", precisionChanged ? after.tolPrecision : oldPrecision);
+
+    command->captureAfter();
+    IAppContext *ctx = getContext();
+    if (ctx && ctx->undoStack())
+        ctx->undoStack()->push(command);
+    else
+        delete command;
+    return true;
 }
 
 void DimTextEditTool::mouseMove(QPointF pos) { Q_UNUSED(pos); }

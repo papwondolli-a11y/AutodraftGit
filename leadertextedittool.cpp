@@ -207,3 +207,12 @@ void LeaderTextEditTool::updatePos() {
         }
     }
 }
+
+// 고른 객체가 실행 취소로 사라지면 편집을 그만둔다
+void LeaderTextEditTool::onUndoApplied() {
+    if (!m_targetItem || m_targetItem->scene())
+        return;
+    m_targetItem->setTextHidden(false); // 다시 실행(Ctrl+Y)으로 돌아올 때 보이게
+    m_targetItem = nullptr;
+    emit toolFinished();
+}

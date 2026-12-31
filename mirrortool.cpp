@@ -1,4 +1,7 @@
 #include "mirrortool.h"
+#include "openingfollow.h"
+#include "holesectionfollow.h"
+#include "projectionview.h"
 #include "extrudefeature.h"
 #include "holesymlink.h"
 #include "blockitem.h"
@@ -320,6 +323,18 @@ void MirrorTool::finishMirror(bool eraseSource) {
     }
 
     ctx->undoStack()->beginMacro(tr("Mirror"));
+    // 원본을 뒤집는 대칭: 통째로 고른 문·창은 놓인 자리 기록도 함께
+    if (eraseSource)
+        OpeningFollow::mirrored(m_scene,
+                                OpeningFollow::wholeOpenings(
+                                    m_scene, QList<CadItem *>(m_selectedItems.begin(), m_selectedItems.end())),
+                                m_mirrorP1, m_mirrorP2, ctx->undoStack());
+    // 구멍 단면의 자리 표시도
+    QList<QGraphicsItem *> sections;
+    if (eraseSource)
+        sections = HoleSectionFollow::wholeSections(
+            m_scene, QList<CadItem *>(m_selectedItems.begin(), m_selectedItems.end()));
+    HoleSectionFollow::mirrored(sections, m_mirrorP1, m_mirrorP2, ctx->undoStack());
 
     // 복사본의 다중선 그룹 ID 재매핑 — 원본과 같은 ID 공유 방지
     QMap<QString, QString> gidRemap;
@@ -348,7 +363,7 @@ void MirrorTool::finishMirror(bool eraseSource) {
 
             clone->setLayerName(item->layerName());
             if (!dynamic_cast<BlockItem *>(clone)) {
-                clone->setPen(item->pen());
+                clone->copyColorFrom(item); clone->setPen(item->pen());
             }
             ctx->undoStack()->push(new AddEntityCommand(m_scene, clone));
             copiedPairs.append(qMakePair(static_cast<QGraphicsItem *>(item), static_cast<QGraphicsItem *>(clone)));
@@ -368,8 +383,21 @@ void MirrorTool::finishMirror(bool eraseSource) {
 
     HoleSymLink::finishCopies(ctx, m_scene, copiedPairs);   // 복사한 구멍의 대칭 짝·투상도 (2026-12-28)
 
+    if (!sections.isEmpty())
+        ProjectionView::syncHoleLinks(ctx, m_scene);
     ctx->undoStack()->endMacro();
 
     m_scene->clearSelection();
     emit toolFinished();
+}
+
+// 고른 객체가 실행 취소로 사라지면 선택 목록에서 뺀다
+void MirrorTool::onUndoApplied() {
+    if (!dropRemovedItems(m_selectedItems))
+        return;
+    clearOverlay();
+    // 남은 객체가 없는데 이미 고르기 단계를 지났으면 할 일이 없으므로 끝낸다
+    if (m_selectedItems.empty() && m_currentState != State_SelectingObjects &&
+        m_currentState != State_SelectingObjects_SecondCorner)
+        emit toolFinished();
 }

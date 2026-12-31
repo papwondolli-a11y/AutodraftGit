@@ -1,4 +1,5 @@
 #include "CadPicker.h"
+#include "scenelookup.h"
 #include "caditem.h"
 #include "hatchitem.h"
 #include "basedimensionitem.h" // 치수 객체 헤더 추가
@@ -80,7 +81,7 @@ CadItem* CadPicker::pick(const QPointF& pos, double tolerance) const
     QRectF searchRect(pos.x() - tolerance, pos.y() - tolerance,
                       tolerance * 2, tolerance * 2);
     QList<QGraphicsItem*> candidates =
-        m_scene->items(searchRect, Qt::IntersectsItemBoundingRect);
+        SceneLookup::itemsIn(m_scene, searchRect, Qt::IntersectsItemBoundingRect);
 
     if (candidates.isEmpty()) return nullptr;
 

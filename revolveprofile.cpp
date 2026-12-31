@@ -1,4 +1,5 @@
 #include "revolveprofile.h"
+#include "cadcommands.h"
 
 #include "advancedboundaryfinder.h"
 #include "caditem.h"
@@ -299,24 +300,76 @@ bool RevolveProfile::taggedHatches(MyGraphicsScene *scene, const QString &uuid, 
     return true;
 }
 
+QPointF RevolveProfile::axisOrigin(const SymbolInfo &info, const QPointF &ref)
+{
+    const QMap<QString, QVariant> &p = info.props;
+    QPointF o(p.value(QStringLiteral("ox")).toDouble(), p.value(QStringLiteral("oy")).toDouble());
+    if (p.contains(QStringLiteral("refX")) && p.contains(QStringLiteral("refY")))
+        o += ref - QPointF(p.value(QStringLiteral("refX")).toDouble(), p.value(QStringLiteral("refY")).toDouble());
+    return o;
+}
+
+namespace {
+double filledArea(const QPainterPath &p)
+{
+    double sum = 0.0;
+    const QList<QPolygonF> polys = p.simplified().toSubpathPolygons();
+    for (int i = 0; i < polys.size(); ++i) {
+        const QPolygonF &g = polys.at(i);
+        for (int k = 0; k < g.size(); ++k)
+            sum += g.at(k).x() * g.at((k + 1) % g.size()).y() - g.at((k + 1) % g.size()).x() * g.at(k).y();
+    }
+    return std::fabs(sum) * 0.5;                        // 구멍 고리는 방향이 반대라 저절로 빠짐
+}
+
+// 단면을 회전축 한쪽(위)으로 모음 — 위 반만 그린 것과 아래 반만 그린 것도 같은 부품으로 보게
+QPainterPath foldedSection(const QList<QPainterPath> &paths, const QPointF &o, double ang)
+{
+    QPainterPath all;
+    for (int i = 0; i < paths.size(); ++i) {
+        QPainterPath p = paths.at(i);
+        p.setFillRule(Qt::OddEvenFill);
+        all = all.isEmpty() ? p : all.united(p);
+    }
+    if (all.isEmpty())
+        return all;
+    QTransform t;                                       // 축을 X 축으로 (도면 → 축 기준)
+    t.rotateRadians(-ang);
+    t.translate(-o.x(), -o.y());
+    const QPainterPath q = t.map(all);
+    const QRectF b = q.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0);
+    const double h = std::max(std::fabs(b.top()), std::fabs(b.bottom())) + 1.0;
+    QPainterPath up, lo;
+    up.addRect(QRectF(b.left(), 0.0, b.width(), h));
+    lo.addRect(QRectF(b.left(), -h, b.width(), h));
+    return q.intersected(up).united(QTransform::fromScale(1.0, -1.0).map(q.intersected(lo)));
+}
+} // namespace
+
 QString RevolveProfile::findExisting(MyGraphicsScene *scene, const QList<QGraphicsItem *> &hatches,
-                                     const QPointF &a0, const QPointF &a1, const QRectF &extraBox)
+                                     const QPointF &a0, const QPointF &a1, const QPainterPath &area)
 {
     if (!scene)
         return QString();
     SceneSymbolRegistry *reg = scene->symbolRegistry();
-    QRectF sel = extraBox;
+    QList<QPainterPath> picked;
+    if (!area.isEmpty())
+        picked << area;
     for (int i = 0; i < hatches.size(); ++i) {
         const QString id = hatches.at(i)->data(MECH_DATA_PART_ID).toString();
         if (!id.isEmpty() && reg->hasSymbol(id) && reg->symbolInfo(id).type == QLatin1String("MechRevolve"))
             return id;
         const HatchItem *h = dynamic_cast<const HatchItem *>(hatches.at(i));
-        if (h) {
-            const QRectF b = h->sceneTransform().map(h->geometryPath()).boundingRect();
-            sel = sel.isNull() ? b : sel.united(b);
-        }
+        if (h)
+            picked << h->sceneTransform().map(h->geometryPath());
     }
     const double ang = std::atan2(a1.y() - a0.y(), a1.x() - a0.x());
+    const QPainterPath sel = foldedSection(picked, a0, ang);
+    const double selArea = filledArea(sel);
+    if (selArea < 1e-9)
+        return QString();
+    QString best;
+    double bestShare = 0.5;                             // 작은 쪽 넓이의 절반은 겹쳐야 같은 부품
     const QMap<QString, SymbolInfo> &all = reg->allSymbols();
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         if (it.value().type != QLatin1String("MechRevolve"))
@@ -326,21 +379,24 @@ QString RevolveProfile::findExisting(MyGraphicsScene *scene, const QList<QGraphi
         if (!partPaths(scene, it.key(), paths, ref))
             continue;
         const QMap<QString, QVariant> &pr = it.value().props;
-        const QPointF o(pr.value(QStringLiteral("ox")).toDouble() + ref.x() - pr.value(QStringLiteral("refX")).toDouble(),
-                        pr.value(QStringLiteral("oy")).toDouble() + ref.y() - pr.value(QStringLiteral("refY")).toDouble());
+        const QPointF o = axisOrigin(it.value(), ref);
         const double b = qDegreesToRadians(pr.value(QStringLiteral("angleDeg")).toDouble());
         if (std::fabs(std::sin(ang - b)) > 1e-6)
             continue;                                         // 축 방향이 다름
         const double dist = std::fabs(-(a0.x() - o.x()) * std::sin(b) + (a0.y() - o.y()) * std::cos(b));
         if (dist > 0.01)
             continue;                                         // 같은 축선이 아님
-        QRectF box;
-        for (int k = 0; k < paths.size(); ++k)
-            box = box.isNull() ? paths.at(k).boundingRect() : box.united(paths.at(k).boundingRect());
-        if (box.adjusted(-0.01, -0.01, 0.01, 0.01).intersects(sel))
-            return it.key();
+        const QPainterPath old = foldedSection(paths, a0, ang);
+        const double oldArea = filledArea(old);
+        if (oldArea < 1e-9 || !old.boundingRect().intersects(sel.boundingRect()))
+            continue;
+        const double share = filledArea(old.intersected(sel)) / std::min(oldArea, selArea);
+        if (share >= bestShare) {
+            bestShare = share;
+            best = it.key();
+        }
     }
-    return QString();
+    return best;
 }
 
 QString RevolveProfile::registerRevolve(MyGraphicsScene *scene, QUndoStack *undo,
@@ -402,12 +458,15 @@ QString RevolveProfile::registerRevolve(MyGraphicsScene *scene, QUndoStack *undo
             undo->push(new UpdateRegistryCommand(reg, existingUuid, oldInfo, info));
         else
             reg->registerSymbol(existingUuid, info);
+        // 부품 표시 옮기기도 실행 취소에 담음 (예전엔 되돌려도 옛 해칭의 표시가 돌아오지 않아 회전체가 사라졌음)
+        ItemDataCommand *tags = new ItemDataCommand();
         const QList<QGraphicsItem *> items = scene->items();
         for (int i = 0; i < items.size(); ++i)
             if (items.at(i)->data(MECH_DATA_PART_ID).toString() == existingUuid && !hatches.contains(items.at(i)))
-                items.at(i)->setData(MECH_DATA_PART_ID, QVariant());
+                tags->add(items.at(i), MECH_DATA_PART_ID, QVariant());
         for (int i = 0; i < hatches.size(); ++i)
-            hatches.at(i)->setData(MECH_DATA_PART_ID, existingUuid);
+            tags->add(hatches.at(i), MECH_DATA_PART_ID, existingUuid);
+        ItemDataCommand::apply(tags, undo);
         return existingUuid;
     }
 
@@ -604,7 +663,47 @@ QList<QPointF> insidePicks(const QPainterPath &path, double minSize)
 }
 } // namespace
 
-QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath)
+namespace {
+// 선 객체의 두 끝이 모두 목록의 어느 한 직선(무한 연장) 위에 있는가
+bool liesOnLines(const CadItem *ci, const QList<QLineF> &lines)
+{
+    const MyEntity *en = lines.isEmpty() ? nullptr : ci->getEntityData();
+    if (!en || en->type() != EntityType::Line)
+        return false;
+    const MyLine *l = static_cast<const MyLine *>(en);
+    const QPointF p1 = ci->sceneTransform().map(QPointF(l->start.x, l->start.y));
+    const QPointF p2 = ci->sceneTransform().map(QPointF(l->end.x, l->end.y));
+    const double tol = 1e-3;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QLineF &b = lines.at(i);
+        const QPointF n = QPointF(-b.dy(), b.dx()) / b.length();
+        if (std::fabs(QPointF::dotProduct(p1 - b.p1(), n)) < tol && std::fabs(QPointF::dotProduct(p2 - b.p1(), n)) < tol)
+            return true;
+    }
+    return false;
+}
+} // namespace
+
+QList<QLineF> RevolveProfile::pulleyPitchLines(MyGraphicsScene *scene, const QString &uuid, const QPointF &ref)
+{
+    QList<QLineF> out;
+    if (!scene || !scene->symbolRegistry()->hasSymbol(uuid))
+        return out;
+    const QMap<QString, QVariant> pr = scene->symbolRegistry()->symbolInfo(uuid).props;
+    const double rp = pr.value(QStringLiteral("GearPitchDia")).toDouble() / 2.0;
+    if (rp <= 0.0 || pr.value(QStringLiteral("PulleyType")).toString().isEmpty())
+        return out;
+    // 등록 때 축 시작점 + 그 뒤로 해칭이 옮겨진 만큼
+    const QPointF a0(pr.value(QStringLiteral("ox")).toDouble() + ref.x() - pr.value(QStringLiteral("refX")).toDouble(),
+                     pr.value(QStringLiteral("oy")).toDouble() + ref.y() - pr.value(QStringLiteral("refY")).toDouble());
+    const double ang = qDegreesToRadians(pr.value(QStringLiteral("angleDeg")).toDouble());
+    const QPointF u(std::cos(ang), std::sin(ang)), n(-std::sin(ang), std::cos(ang));
+    out << QLineF(a0 + n * rp, a0 + n * rp + u * 100.0) << QLineF(a0 - n * rp, a0 - n * rp + u * 100.0);
+    return out;
+}
+
+QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath,
+                                             const QList<QLineF> &ignoreLines)
 {
     if (!scene || hatchPath.isEmpty())
         return hatchPath;
@@ -614,13 +713,13 @@ QPainterPath RevolveProfile::hatchLineRegion(MyGraphicsScene *scene, const QPain
         return hatchWithHoles(scene, hatchPath);
     // 단면을 가로지르는 중심선은 경계가 아님 — 단면이 둘로 쪼개져 선 영역을 못 쓰고, 구멍을 지운 뒤에도
     //   해칭의 구멍 자리가 메워지지 않았음 (2026-12-27, 사용자 보고)
-    QPainterPath region = areaRegion(scene, hb, picks, false, true, false, QStringList(), true);
+    QPainterPath region = areaRegion(scene, hb, picks, false, true, false, QStringList(), true, ignoreLines);
     // 다른 선이 단면을 쪼갰으면(중심선 레이어 설정이 없거나 다른 레이어의 선) 아직 안 덮인 해칭 조각도 찾아 합침
     for (int round = 0; round < 6 && !region.isEmpty(); ++round) {
         const QList<QPointF> more = insidePicks(hatchPath.subtracted(region), 0.2);
         if (more.isEmpty())
             break;
-        const QPainterPath add = areaRegion(scene, hb, more, false, true, false, QStringList(), true);
+        const QPainterPath add = areaRegion(scene, hb, more, false, true, false, QStringList(), true, ignoreLines);
         if (add.isEmpty() || insidePicks(add.subtracted(region), 0.2).isEmpty())
             break;                                      // 더 찾아지는 공간이 없음
         region = region.united(add);
@@ -759,7 +858,8 @@ bool sketchRemains(MyGraphicsScene *scene, const QPainterPath &region)
 
 QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
                                         bool includeViewLines, bool excludeHoleSections, bool excludeHoles,
-                                        const QStringList &excludeViewIds, bool excludeCenterLines)
+                                        const QStringList &excludeViewIds, bool excludeCenterLines,
+                                        const QList<QLineF> &ignoreLines)
 {
     // 중심선 레이어 (비어 있으면 빼지 않음)
     const QString centerLayer = excludeCenterLines ? DrawingSettingsCommand::s_centerLineLayer : QString();
@@ -804,6 +904,8 @@ QPainterPath RevolveProfile::areaRegion(MyGraphicsScene *scene, const QRectF &bo
             continue;
         // 중심선 레이어의 선 — 공간을 가로질러 쪼개지 않게 (도면틀 설정에서 정한 레이어)
         if (!centerLayer.isEmpty() && ci->layerName() == centerLayer)
+            continue;
+        if (liesOnLines(ci, ignoreLines))
             continue;
         // 글자·치수·지시선·기하공차·표면거칠기 같은 주석은 부품 모양이 아님 (사용자 보고 2026-12-04:
         //   판 안에 써 넣은 글자 "A"·"B" 의 글꼴 윤곽이 판의 섬(구멍 고리)으로 잡혀, 측면도에 글자 꼭짓점마다 숨은선이 생겼음)
@@ -1059,7 +1161,7 @@ bool RevolveProfile::computePartPaths(MyGraphicsScene *scene, const QString &uui
         if (!taggedHatches(scene, uuid, paths, ref))
             return false;
         for (int i = 0; i < paths.size(); ++i)
-            paths[i] = hatchLineRegion(scene, paths.at(i));
+            paths[i] = hatchLineRegion(scene, paths.at(i), pulleyPitchLines(scene, uuid, ref));
         // 해칭 없이 더하는 단면 (기어 잇부분 등) — 해칭 기준점을 따라 옮긴다
         const QString extra = info.props.value(QStringLiteral("ExtraRegion")).toString();
         if (!extra.isEmpty()) {
@@ -1213,10 +1315,12 @@ QString RevolveProfile::registerRevolveArea(MyGraphicsScene *scene, QUndoStack *
         else
             reg->registerSymbol(existingUuid, info);
         // 해칭 방식이었다면 옛 해칭 태그를 뗀다
+        ItemDataCommand *tags = new ItemDataCommand();
         const QList<QGraphicsItem *> items = scene->items();
         for (int i = 0; i < items.size(); ++i)
             if (items.at(i)->data(MECH_DATA_PART_ID).toString() == existingUuid)
-                items.at(i)->setData(MECH_DATA_PART_ID, QVariant());
+                tags->add(items.at(i), MECH_DATA_PART_ID, QVariant());
+        ItemDataCommand::apply(tags, undo);
         return existingUuid;
     }
     const QString uuid = MechPartTag::registerPart(scene, undo, nullptr, QStringLiteral("MechRevolve"), namePrefix,

@@ -234,6 +234,12 @@ public:
     };
     static bool pathFilletOf(MyGraphicsScene *scene, const QString &plate, const FaceView &view, const QPointF &vertex,
                              bool all, PathFillet &out, QString *why = nullptr);
+    // 모서리 R·C 를 넣을 때의 판 크기 (가로·세로·앞뒤 Z) 를 기록에 남김 — 나중에 판 크기를 바꾸면 filletPlace 가 비교
+    static void stampFilletSize(const ExtrudeInfo &plate, QMap<QString, QVariant> &pr);
+    // 곧은 모서리 R·C 기록의 지금 자리: 등록 뒤 판 크기가 바뀌었으면 그 모서리를 따라 고친 값.
+    //   s·z = 꼭짓점 (정면 R 은 판 기준점에서 잰 x·y), w0·w1 = 모서리 길이 구간
+    static void filletPlace(MyGraphicsScene *scene, const QString &plateUuid, const ExtrudeInfo &plate,
+                            const QMap<QString, QVariant> &pr, double &s, double &z, double &w0, double &w1);
     // 모서리 R 기록(EdgeFillet) → 돌기·파내기 단면 (resolve 가 부름)
     static bool filletSection(MyGraphicsScene *scene, const QString &plateUuid, const QMap<QString, QVariant> &pr,
                               ExtrudeInfo &info);

@@ -15,6 +15,7 @@ public:
 
     void activate(MyGraphicsScene *scene) override;
     void deactivate() override;
+    void onUndoApplied() override; // 취소돼 사라진 객체를 놓음
 
     bool processCommand(const QString &command) override;
 

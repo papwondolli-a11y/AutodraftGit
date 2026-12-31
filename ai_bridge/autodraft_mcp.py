@@ -1458,6 +1458,15 @@ def handle_call(name, arguments):
     return result
 
 
+def safe_call(name, arguments):
+    """handle_call 을 부르되, 어떤 오류가 나도 서버는 계속 살아 있고 그 도구만 오류로 답한다."""
+    try:
+        return handle_call(name, arguments)
+    except Exception as exc:  # 잘못된 인자 하나 때문에 AutoDraft 도구 전체가 끊기지 않게
+        return tool_result({"ok": False, "error": "도구 '%s' 실행 중 오류가 났습니다: %s: %s"
+                            % (name, type(exc).__name__, exc)})
+
+
 _last_profile = None
 
 
@@ -1478,6 +1487,8 @@ def serve():
             msg = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(msg, dict):
+            continue
         method = msg.get("method")
         msg_id = msg.get("id")
         # 프로필 파일이 바뀌었으면 도구 목록이 바뀌었음을 알린다
@@ -1495,9 +1506,11 @@ def serve():
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": active_tools()}})
         elif method == "tools/call":
-            params = msg.get("params") or {}
+            params = msg.get("params")
+            if not isinstance(params, dict):
+                params = {}
             send({"jsonrpc": "2.0", "id": msg_id,
-                  "result": handle_call(params.get("name"), params.get("arguments") or {})})
+                  "result": safe_call(params.get("name"), params.get("arguments") or {})})
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
         elif msg_id is not None:  # 알 수 없는 요청

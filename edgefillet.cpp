@@ -136,14 +136,17 @@ QString EdgeFillet::apply(IAppContext *ctx, MyGraphicsScene *scene, const PlateV
     props[QStringLiteral("FilletR")] = r;
     props[QStringLiteral("FilletS")] = c.s;
     props[QStringLiteral("FilletZ")] = c.z;
-    if (c.front) {
-        // 정면 R: 판 기준점(a0)에서 잰 값으로 저장 — 판을 MOVE 로 옮겨도 R 이 따라감
+    {
         ExtrudeInfo pe;
         QPointF a0, ref;
         if (PlateView::frame(scene, c.plate, pe, a0, ref)) {
-            props[QStringLiteral("FilletS")] = c.s - a0.x();
-            props[QStringLiteral("FilletZ")] = c.z - a0.y();
-            props[QStringLiteral("FilletRel")] = true;
+            PlateView::stampFilletSize(pe, props);       // 판 크기를 바꿔도 그 모서리를 따라가게
+            if (c.front) {
+                // 정면 R: 판 기준점(a0)에서 잰 값으로 저장 — 판을 MOVE 로 옮겨도 R 이 따라감
+                props[QStringLiteral("FilletS")] = c.s - a0.x();
+                props[QStringLiteral("FilletZ")] = c.z - a0.y();
+                props[QStringLiteral("FilletRel")] = true;
+            }
         }
     }
     props[QStringLiteral("FilletDs")] = c.ds;
@@ -207,7 +210,9 @@ QStringList frontFilletsAt(MyGraphicsScene *scene, const QString &a, const QPoin
             QPointF a0, ref;
             if (!PlateView::frame(scene, host, pe, a0, ref))
                 continue;
-            at += a0;
+            double s = 0.0, z = 0.0, w0 = 0.0, w1 = 0.0;
+            PlateView::filletPlace(scene, host, pe, p, s, z, w0, w1);   // 판 크기를 바꾼 뒤면 지금 자리
+            at = a0 + QPointF(s, z);
         }
         if (QLineF(at, corner).length() < 0.05)
             out << it.key();
@@ -243,12 +248,18 @@ QStringList viewFilletsAt(MyGraphicsScene *scene, const QString &plate, const Pl
                 continue;
         } else if (p.value(QStringLiteral("ViewId")).toString() != c.viewId)
             continue;                                   // s·z 는 뷰 좌표라 같은 뷰끼리만 비교
-        if (std::fabs(p.value(QStringLiteral("FilletS")).toDouble() - c.s) > 0.05 ||
-            std::fabs(p.value(QStringLiteral("FilletZ")).toDouble() - c.z) > 0.05 ||
+        double fs = p.value(QStringLiteral("FilletS")).toDouble(), fz = p.value(QStringLiteral("FilletZ")).toDouble();
+        double w0 = p.value(QStringLiteral("FilletW0")).toDouble(), w1 = p.value(QStringLiteral("FilletW1")).toDouble();
+        if (!c.isLean() && p.contains(QStringLiteral("FilletPw"))) {
+            ExtrudeInfo pe;
+            QPointF a0, ref;
+            if (PlateView::frame(scene, host, pe, a0, ref))
+                PlateView::filletPlace(scene, host, pe, p, fs, fz, w0, w1);   // 판 크기를 바꾼 뒤면 지금 자리
+        }
+        if (std::fabs(fs - c.s) > 0.05 || std::fabs(fz - c.z) > 0.05 ||
             p.value(QStringLiteral("FilletDs")).toInt() != c.ds || p.value(QStringLiteral("FilletDz")).toInt() != c.dz ||
             p.value(QStringLiteral("Cut")).toBool() == c.concave)
             continue;                                   // 다른 꼭짓점·사분면, 또는 안쪽/바깥 종류가 다름
-        const double w0 = p.value(QStringLiteral("FilletW0")).toDouble(), w1 = p.value(QStringLiteral("FilletW1")).toDouble();
         if (w0 >= c.w1 - 0.05 || w1 <= c.w0 + 0.05)
             continue;                                   // 길이 구간이 겹치지 않음 (같은 꼭짓점의 다른 층 모서리)
         out << it.key();
@@ -1241,24 +1252,47 @@ int EdgeFillet::migrate(MyGraphicsScene *scene)
         return 0;
     SceneSymbolRegistry *reg = scene->symbolRegistry();
     const QMap<QString, SymbolInfo> all = reg->allSymbols();   // 복사 (도는 중에 고침)
-    int n = 0;
+    // 판 계산은 무거움(합친 판·파내기까지 풂) → 판마다 한 번만. R 마다 풀면 R 이 많은 도면은 여는 시간이 몇 배가 됨
+    struct HostFrame {
+        bool ok = false;
+        ExtrudeInfo info;
+        QPointF a0;
+    };
+    QMap<QString, HostFrame> frames;
+    QMap<QString, SymbolInfo> changed;                  // 고칠 기록 (판을 다 푼 뒤 한꺼번에 씀)
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         const QMap<QString, QVariant> &p = it.value().props;
-        if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("FilletFront")).toBool() ||
-            p.value(QStringLiteral("FilletRel")).toBool())
+        // 판 크기를 남기지 않은 옛 곧은 모서리 R·C: 지금 크기를 남김 — 이제부터 판 크기를 바꾸면 모서리를 따라감
+        const bool noSize = p.value(QStringLiteral("EdgeFillet")).toBool() && !p.contains(QStringLiteral("FilletPw")) &&
+                            !p.value(QStringLiteral("FilletPath")).toBool() && !p.value(QStringLiteral("FilletFree")).toBool();
+        const bool absolute = p.value(QStringLiteral("FilletFront")).toBool() && !p.value(QStringLiteral("FilletRel")).toBool();
+        if (it.value().type != QLatin1String("MechExtrude") || (!noSize && !absolute))
             continue;
-        ExtrudeInfo pe;
-        QPointF a0, ref;
-        if (!PlateView::frame(scene, p.value(QStringLiteral("Host")).toString(), pe, a0, ref))
+        const QString host = p.value(QStringLiteral("Host")).toString();
+        if (!frames.contains(host)) {
+            HostFrame f;
+            QPointF ref;
+            f.ok = PlateView::frame(scene, host, f.info, f.a0, ref);
+            frames.insert(host, f);
+        }
+        const HostFrame &hf = frames[host];
+        if (!hf.ok)
             continue;
+        const ExtrudeInfo &pe = hf.info;
+        const QPointF a0 = hf.a0;
         SymbolInfo si = it.value();
-        si.props[QStringLiteral("FilletS")] = p.value(QStringLiteral("FilletS")).toDouble() - a0.x();
-        si.props[QStringLiteral("FilletZ")] = p.value(QStringLiteral("FilletZ")).toDouble() - a0.y();
-        si.props[QStringLiteral("FilletRel")] = true;
-        reg->registerSymbol(it.key(), si);
-        ++n;
+        if (noSize)
+            PlateView::stampFilletSize(pe, si.props);
+        if (absolute) {
+            si.props[QStringLiteral("FilletS")] = p.value(QStringLiteral("FilletS")).toDouble() - a0.x();
+            si.props[QStringLiteral("FilletZ")] = p.value(QStringLiteral("FilletZ")).toDouble() - a0.y();
+            si.props[QStringLiteral("FilletRel")] = true;
+        }
+        changed.insert(it.key(), si);
     }
-    return n;
+    for (QMap<QString, SymbolInfo>::const_iterator it = changed.constBegin(); it != changed.constEnd(); ++it)
+        reg->registerSymbol(it.key(), it.value());
+    return int(changed.size());
 }
 
 namespace {

@@ -1,4 +1,7 @@
 #include "rotatetool.h"
+#include "openingfollow.h"
+#include "holesectionfollow.h"
+#include "projectionview.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -177,10 +180,21 @@ void RotateTool::finishRotate(double angle) {
     if (auto ctx = getContext()) {
         if (auto stack = ctx->undoStack()) {
             stack->beginMacro(tr("Rotate"));
+            // 통째로 돌리는 문·창은 놓인 자리 기록도 함께
+            OpeningFollow::rotated(m_scene,
+                                   OpeningFollow::wholeOpenings(
+                                       m_scene, QList<CadItem *>(m_selectedItems.begin(), m_selectedItems.end())),
+                                   m_basePoint, angle, stack);
+            // 구멍 단면의 자리 표시도
+            const QList<QGraphicsItem *> sections = HoleSectionFollow::wholeSections(
+                m_scene, QList<CadItem *>(m_selectedItems.begin(), m_selectedItems.end()));
+            HoleSectionFollow::rotated(sections, m_basePoint, angle, stack);
             for (size_t i = 0; i < m_selectedItems.size(); ++i) {
                 stack->push(
                     new RotateEntityCommand(m_selectedItems[i], m_basePoint, angle));
             }
+            if (!sections.isEmpty())
+                ProjectionView::syncHoleLinks(ctx, m_scene);
             stack->endMacro();
         }
     }
@@ -284,4 +298,15 @@ void RotateTool::updatePrompt() {
         // showInteractivePrompt를 사용하면 히스토리 로그와 프롬프트 업데이트가 동시에 수행됩니다.
         dock->showInteractivePrompt(promptMsg, QStringList());
     }
+}
+
+// 고른 객체가 실행 취소로 사라지면 선택 목록에서 뺀다
+void RotateTool::onUndoApplied() {
+    if (!dropRemovedItems(m_selectedItems))
+        return;
+    clearOverlay();
+    // 남은 객체가 없는데 이미 고르기 단계를 지났으면 할 일이 없으므로 끝낸다
+    if (m_selectedItems.empty() && m_currentState != State_SelectingObjects &&
+        m_currentState != State_SelectingObjects_SecondCorner)
+        emit toolFinished();
 }

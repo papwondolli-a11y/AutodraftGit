@@ -116,6 +116,8 @@ public:
     //   rememberedLayer = 기억한 레이어 (묶음 A 기준, 없으면 빈 값) — 원본 스케치 레이어를 못 찾았을 때만 씀
     static void rememberLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
     static QString rememberedLayer(IAppContext *ctx, MyGraphicsScene *scene, const QString &uuid);
+    //   레이어 이름이 바뀌면 기억한 이름도 바꿈 (이 도면의 부품만)
+    static void renameRememberedLayer(MyGraphicsScene *scene, const QString &oldName, const QString &newName);
     // 부품 합치기 직후: 단면이면 스케치선을 자동으로 끄고 단면 외형을 그린다 (사용자 요청 2026-11-28). 껐으면 true
     static bool autoSectionOutline(IAppContext *ctx, MyGraphicsScene *scene, const QString &a);
     // 스케치선을 끈 합친 부품 A 를 통째로 지움: 숨긴 스케치 선 + A·B 기록(투상도·붙은 돌기·파내기 포함). undo 매크로 안에서

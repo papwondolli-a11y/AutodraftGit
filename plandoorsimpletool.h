@@ -106,10 +106,6 @@ private:
                                     const QList<LineItem *> &extLeftItems = QList<LineItem *>(),
                                     const QList<LineItem *> &extRightItems = QList<LineItem *>(),
                                     double extLen = 0.0);
-    void      trimGeneralLines(const QList<LineItem *> &candidates,
-                               double ox, double oy, double c, double s2,
-                               double yLow, double yHigh,
-                               QUndoStack *stack);
 
     static double  s_h;
     static QString s_wallGroupId;

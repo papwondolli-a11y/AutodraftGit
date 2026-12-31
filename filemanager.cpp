@@ -1,4 +1,5 @@
 #include "filemanager.h"
+#include "sceneextents.h"
 #include "appcontext.h"
 #include "blockitem.h"
 #include "caditem.h"
@@ -15,6 +16,7 @@
 #include "linetypemanager.h"
 #include "mygraphicsscene.h"
 #include "polylineitem.h"
+#include "basedimensionitem.h"
 #include "textitem.h"
 #include "splineitem.h"
 #include "leaderitem.h"
@@ -28,6 +30,7 @@
 #include "mechpartdata.h"
 #include "projectionview.h"
 #include "partplacement.h"
+#include "drawingsettingscommand.h"
 #include "edgefillet.h"
 #include "scenesymbolregistry.h"
 #include "extrudetarget.h"
@@ -47,7 +50,10 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QThread>
 #include <QUuid>
+#include <filesystem>
+#include <system_error>
 
 FileManager::FileManager(IAppContext *ctx, QObject *parent)
     : QObject(parent), m_ctx(ctx) {}
@@ -126,18 +132,51 @@ bool FileManager::saveDrawing(const QString &filePath, MyGraphicsScene *scene) {
     if (!scene || !m_ctx)
         return false;
 
-    // [개선 1: Atomic Save] 원본 파일 손상 방지를 위해 임시 파일(.tmp)에 먼저 저장합니다.
-    QString tempFilePath = filePath + ".tmp";
+    // [Atomic Save] 임시 파일(.tmp)에 먼저 저장하고, 끝까지 성공했을 때만 원본과 바꾼다.
+    const QString tempFilePath = filePath + ".tmp";
+    const bool written = writeDrawing(tempFilePath, scene);
 
-    // 만약 이전 작업 중 생성된 임시 파일이 남아있다면 삭제
-    if (QFile::exists(tempFilePath)) {
+    // 실패로 나온 경우에도 연결을 닫아야 임시 파일이 잠기지 않는다
+    if (QSqlDatabase::contains("save_connection"))
+        QSqlDatabase::removeDatabase("save_connection");
+
+    if (!written) {
         QFile::remove(tempFilePath);
+        return false; // 원본은 건드리지 않았다
     }
 
-    // 원본이 아닌 '임시 파일' 경로로 DB를 초기화합니다.
-    if (!initDatabase(tempFilePath))
+    // 임시 파일을 원본 자리에 한 번에 바꿔 넣는다. 예전에는 원본을 지운 뒤 이름을 바꿔서,
+    // 그 사이에 실패하면 원본이 없어졌다. 이 함수는 실패하면 원본을 그대로 둔다.
+    // 백신·검색 색인이 방금 쓴 파일을 잠깐 잡고 있을 수 있어, 실패하면 최대 약 3초 동안 다시 시도한다.
+    const std::filesystem::path tempPath(tempFilePath.toStdWString());
+    const std::filesystem::path targetPath(filePath.toStdWString());
+    std::error_code error;
+    for (int attempt = 0; attempt < 60; ++attempt) {
+        std::filesystem::rename(tempPath, targetPath, error);
+        if (!error)
+            break;
+        QThread::msleep(50);
+    }
+    if (error) {
+        QFile::remove(tempFilePath);
+        return false;
+    }
+
+    addRecentFile(filePath);
+    return true;
+}
+
+// 도면을 dbPath 파일에 쓴다. 커밋까지 성공해야 true.
+bool FileManager::writeDrawing(const QString &dbPath, MyGraphicsScene *scene) {
+
+    // 만약 이전 작업 중 생성된 임시 파일이 남아있다면 삭제
+    if (QFile::exists(dbPath))
+        QFile::remove(dbPath);
+
+    if (!initDatabase(dbPath))
         return false;
 
+    bool committed = false;
     {
         QSqlDatabase db = QSqlDatabase::database("save_connection");
         if (!db.isOpen())
@@ -182,7 +221,8 @@ bool FileManager::saveDrawing(const QString &filePath, MyGraphicsScene *scene) {
         }
 
         // 2. 엔티티 저장 (C++11 Range-loop -> Index 기반 루프 변경)
-        QList<QGraphicsItem*> items = scene->items();
+        // 아래에 깔린 객체부터 적는다. 거꾸로 적으면 저장할 때마다 겹친 객체의 위아래가 뒤집힌다.
+        QList<QGraphicsItem*> items = scene->items(Qt::AscendingOrder);
         for (int i = 0; i < items.size(); ++i) {
             QGraphicsItem *item = items[i];
 
@@ -333,33 +373,31 @@ bool FileManager::saveDrawing(const QString &filePath, MyGraphicsScene *scene) {
         query.addBindValue(limitsDoc.toJson(QJsonDocument::Compact));
         query.exec();
 
-        db.commit();
+        // 디스크가 가득 찬 경우 등은 바로 이 커밋에서 실패하므로 결과를 반드시 확인한다
+        committed = db.commit();
         db.close();
     }
+    return committed;
+}
 
-    QSqlDatabase::removeDatabase("save_connection");
-
-    // [개선 1: Atomic Save 마무리] 임시 파일 저장이 완벽하게 완료되었으므로, 기존 파일을 덮어씌웁니다.
-    QFile originalFile(filePath);
-    if (originalFile.exists()) {
-        if (!originalFile.remove()) {
-  //          qDebug() << "FileManager: Failed to remove old original file!";
-            return false;
+// 이 파일이 AutoDraft 도면(필요한 표 3개를 가진 SQLite)인지 확인한다.
+// SQLite 는 파일을 여는 순간에는 형식을 검사하지 않으므로 표를 실제로 읽어 본다.
+bool FileManager::isDrawingFile(const QString &filePath) {
+    bool readable = false;
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "check_connection");
+        db.setDatabaseName(filePath);
+        if (db.open()) {
+            QSqlQuery query(db);
+            readable = query.exec("SELECT 1 FROM layers LIMIT 1")
+                       && query.exec("SELECT 1 FROM entities LIMIT 1")
+                       && query.exec("SELECT 1 FROM geometry LIMIT 1");
+            query.finish();
+            db.close();
         }
     }
-
-    // 임시 파일을 원본 파일명으로 변경
-    if (!QFile::rename(tempFilePath, filePath)) {
-  //      qDebug() << "FileManager: Failed to rename temp file to original path!";
-        return false;
-    }
-
-    // // [신규 추가] 저장이 완료되었으므로 Undo Stack을 Clean 상태로 만듭니다.
-    // if (m_ctx && m_ctx->undoStack()) {
-    //     m_ctx->undoStack()->setClean();
-    // }
-    addRecentFile(filePath);
-    return true;
+    QSqlDatabase::removeDatabase("check_connection");
+    return readable;
 }
 
 bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
@@ -372,6 +410,12 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
  //       qDebug() << "[FileManager] loadDrawing - File does not exist:" << filePath;
         return false;
     }
+
+    // 깨진 파일이나 다른 형식의 파일을 빈 도면으로 열지 않는다
+    // (빈 도면으로 열면 Ctrl+S 때 원래 파일을 덮어써 버렸다)
+    m_lastLoadPartial = false;
+    if (!isDrawingFile(filePath))
+        return false;
 
     {
         QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "load_connection");
@@ -422,6 +466,24 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
                 m_ctx->layerManager()->editLayer(name, newLayer);
             } else {
                 m_ctx->layerManager()->addLayer(newLayer);
+            }
+        }
+
+        // 레이어 표를 읽다가 오류로 멈췄는지
+        if (layerQuery.lastError().isValid())
+            m_lastLoadPartial = true;
+
+        // 옛 파일의 치수 자릿수 판별용: 파일에 저장된 치수 스타일의 자릿수 (deserializeCadItem 참고)
+        m_loadStylePrecision = -1;
+        m_loadStyleTolPrecision = -1;
+        {
+            QSqlQuery styleQuery("SELECT value FROM file_metadata WHERE key = 'dimension_style'", db);
+            if (styleQuery.next()) {
+                const QJsonObject styleObj =
+                    QJsonDocument::fromJson(styleQuery.value(0).toByteArray()).object();
+                const DimensionStyle savedStyle = DimensionStyle::fromJson(styleObj);
+                m_loadStylePrecision = savedStyle.precision;
+                m_loadStyleTolPrecision = savedStyle.tolPrecision;
             }
         }
 
@@ -487,6 +549,12 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
             }
         }
  //       qDebug() << "[FileManager] Load complete. Items count:" << loadedCount;
+
+        // 객체를 읽다가 오류로 멈췄으면(중간이 깨진 파일) 호출한 쪽이 알 수 있게 표시한다
+        if (query.lastError().isValid())
+            m_lastLoadPartial = true;
+        m_loadStylePrecision = -1;
+        m_loadStyleTolPrecision = -1;
 
         QSqlQuery metaQuery("SELECT key, value FROM file_metadata WHERE key IN "
                             "('current_layer', 'text_layer', 'dimension_style', "
@@ -563,6 +631,9 @@ bool FileManager::loadDrawing(const QString &filePath, MyGraphicsScene *scene,
         // 방금 불러온 이 도면의 값으로 TwoLineTool 전역 정적을 즉시 동기화한다
         //   (Setup 명령이 도구 활성화 전에 호출돼도 올바른 값을 보이도록).
         TwoLineTool::loadDocDefaults(scene);
+        // 이 도면만의 중심선 레이어가 있으면 그것으로 (없으면 전체 설정)
+        if (m_ctx->activeScene() == scene)
+            DrawingSettingsCommand::syncCenterLineLayer(scene);
         // 숨긴 투상도(3D 기계용 > 투상도 숨기기) 안의 구멍은 화면에서 숨김 (보이기 상태는 파일에 없어 다시 계산)
         ProjectionView::applyConcealedHoles(scene);
         // 안보이기 한 배치 부품(3D 기계용 > 배치된 부품 안보이기)의 선은 화면에서 숨김
@@ -601,7 +672,7 @@ QByteArray FileManager::capturePreview(MyGraphicsScene *scene) {
     }
 
 //    qDebug() << "FileManager: capturePreview - Calculating itemsBoundingRect...";
-    QRectF targetRect = scene->itemsBoundingRect();
+    QRectF targetRect = SceneExtents::itemsRect(scene);
     // qDebug() << "FileManager: capturePreview - targetRect (Block BBox):"
     //          << targetRect << "Aspect Ratio:"
     //          << (targetRect.height() != 0
@@ -1038,6 +1109,9 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
         propObj.insert(it.key(), QJsonValue::fromVariant(it.value()));
     }
     propObj.insert("color", pen.color().name());
+    // 색을 레이어가 아닌 곳에서 가져오는 객체만 표시한다 (없으면 레이어 색을 따름)
+    if (item->colorMode() == CadItem::ColorMode::Own) propObj.insert("colorMode", "own");
+    else if (item->colorMode() == CadItem::ColorMode::ByBlock) propObj.insert("colorMode", "block");
     propObj.insert("weight", pen.widthF());
     propObj.insert("Type", type);
 
@@ -1208,6 +1282,16 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
         if (props["DimType"].toString() == "Angular") {
             out << props["End2X"].toDouble() - offset.x()
                 << props["End2Y"].toDouble() - offset.y();
+        }
+
+        // getProperties() 의 자릿수는 "스타일 따름(-1)"도 실제 값으로 바꿔 준다.
+        // 그대로 읽으면 다시 연 도면의 치수가 스타일 변경을 따르지 않으므로 따로 표시한다.
+        const BaseDimensionItem *dimItem = dynamic_cast<const BaseDimensionItem *>(item);
+        if (dimItem) {
+            propObj.insert("PrecisionByStyle", dimItem->data().precision < 0);
+            propObj.insert("TolPrecisionByStyle", dimItem->data().tolPrecision < 0);
+            if (dimItem->data().dimScaleOverride > 0.0)
+                propObj.insert("DimScaleOverride", dimItem->data().dimScaleOverride);
         }
 
         // [수정] 원본 텍스트(m_data.text)를 우선적으로 저장하여 '자동 치수' 상태 유지
@@ -1385,6 +1469,58 @@ void FileManager::serializeCadItem(CadItem *item, QDataStream &out,
     }
 }
 
+// 두 점 목록이 허용 오차 안에서 같은지
+static bool samePoints(const std::vector<MyVector> &a, const std::vector<MyVector> &b) {
+    if (a.size() != b.size())
+        return false;
+    const double tolerance = 1e-6; // OVERKILL 이 선을 비교할 때와 같은 값
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].distanceTo(b[i]) > tolerance)
+            return false;
+    }
+    return true;
+}
+
+// i 번째 곡률 (목록이 짧으면 0 = 직선)
+static double bulgeAt(const MyPolyline &p, size_t i) {
+    return i < p.bulges.size() ? p.bulges[i] : 0.0;
+}
+
+bool FileManager::isSameGeometry(CadItem *a, CadItem *b) {
+    if (!a || !b)
+        return false;
+
+    // 폴리라인·스플라인: 좌표를 허용 오차로 비교 (옮겼다 되돌린 복사본의 아주 작은 오차는 같은 것으로 봄)
+    const PolylineItem *pa = dynamic_cast<const PolylineItem *>(a);
+    const PolylineItem *pb = dynamic_cast<const PolylineItem *>(b);
+    if (pa && pb) {
+        const MyPolyline x = pa->getPolyline(), y = pb->getPolyline();
+        if (x.isClosed != y.isClosed || !samePoints(x.vertices, y.vertices))
+            return false;
+        for (size_t i = 0; i < x.vertices.size(); ++i) {
+            if (std::abs(bulgeAt(x, i) - bulgeAt(y, i)) > 1e-6)
+                return false;
+        }
+        return true;
+    }
+    const MySpline *sa = dynamic_cast<const MySpline *>(a->getEntityData());
+    const MySpline *sb = dynamic_cast<const MySpline *>(b->getEntityData());
+    if (sa && sb)
+        return sa->degree == sb->degree && sa->isClosed == sb->isClosed
+               && samePoints(sa->controlPoints, sb->controlPoints);
+
+    // 그 밖(해치·타원·지시선·기하공차·거칠기 등): 파일에 저장되는 도형 데이터가 똑같아야 같은 객체
+    QByteArray dataA, dataB;
+    QJsonObject propsA, propsB;
+    {
+        QDataStream outA(&dataA, QIODevice::WriteOnly);
+        QDataStream outB(&dataB, QIODevice::WriteOnly);
+        serializeCadItem(a, outA, propsA);
+        serializeCadItem(b, outB, propsB);
+    }
+    return dataA == dataB;
+}
+
 // ─────────────────────────────────────────────────────────
 // 공통 역직렬화 함수 (이곳에서 JSON 파싱과 팩토리 호출을 담당합니다)
 // ─────────────────────────────────────────────────────────
@@ -1490,7 +1626,10 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
         double rotation = propObj["rotation"].toDouble();
         QColor textColor = pen.color();
 
-        QFont font(fontFamily, fontSize);
+        QFont font(fontFamily);
+        // QFont 생성자는 크기를 정수로 받아 3.5 가 3 이 된다. 소수점까지 그대로 넣는다.
+        if (fontSize > 0.0)
+            font.setPointSizeF(fontSize);
         // 서식(없으면 꺼짐) — 이전 버전 파일 호환
         font.setBold(propObj["fontBold"].toBool(false));
         font.setItalic(propObj["fontItalic"].toBool(false));
@@ -1576,6 +1715,11 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
         else if (dimTypeStr == "HalfDimension") data.dimensionType = DimensionType::HalfDimension;
         else data.dimensionType = DimensionType::Linear;
 
+        // 예전 치수문자 편집이 각도 치수에 잘못 넣은 안내 글자는 지워서 실제 각도가 나오게 한다
+        if (data.dimensionType == DimensionType::Angular &&
+            data.text == QString::fromUtf8("Angular 계산 생략용"))
+            data.text.clear();
+
         // [추가] 구버전 파일 호환성: 접두어가 없는 Radial/Diametric에 기본값 부여
         data.prefix = propObj["Prefix"].toString();
         // [수정] R/Ø 기호는 BaseDimensionItem::calculateTextLayout 이 측정값 앞에 자동으로
@@ -1602,6 +1746,28 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
         data.fitCode = propObj["FitCode"].toString(); // [신규] 끼워맞춤 등급기호
         data.fitShowValues = propObj["FitShowValues"].toBool(); // [신규] 숫자 상/하한 병기 여부
         data.tolPrecision = propObj["TolPrecision"].toInt();
+        if (propObj["TolPrecisionByStyle"].toBool())
+            data.tolPrecision = -1; // 스타일을 따르는 공차 자릿수
+        else if (!propObj.contains("TolPrecisionByStyle") && data.tolType == ToleranceType::FitCode &&
+                 data.tolPrecision == m_loadStyleTolPrecision)
+            data.tolPrecision = -1; // 표시가 없는 옛 파일: 스타일과 같으면 따로 정하지 않은 끼워맞춤으로 본다
+
+        // 자릿수: 새 파일은 "스타일 따름" 표시를 보고, 표시가 없는 옛 파일은
+        // 그 파일의 치수 스타일과 다를 때만 사용자가 따로 정한 값으로 본다.
+        if (propObj.contains("Precision")) {
+            const int savedPrecision = propObj["Precision"].toInt();
+            if (propObj.contains("PrecisionByStyle"))
+                data.precision = propObj["PrecisionByStyle"].toBool() ? -1 : savedPrecision;
+            else if (m_loadStylePrecision >= 0 && savedPrecision != m_loadStylePrecision)
+                data.precision = savedPrecision;
+        }
+        data.suppressTrailingZeros = propObj["SuppressZero"].toBool();
+        data.suppressTrailingZerosTol = propObj["SuppressTolZero"].toBool();
+        data.tolUseAngle = propObj["TolUseAngle"].toBool();
+        data.flipArrow1 = propObj["FlipArrow1"].toBool();
+        data.flipArrow2 = propObj["FlipArrow2"].toBool();
+        data.useLeader = propObj["UseLeader"].toBool();
+        data.dimScaleOverride = propObj["DimScaleOverride"].toDouble(); // 가져온 치수의 개별 축척
 
         data.hideExt1 = propObj["HideExt1"].toBool();
         data.hideExt2 = propObj["HideExt2"].toBool();
@@ -1865,6 +2031,19 @@ CadItem *FileManager::deserializeCadItem(const QString &type,
             if (!drLabel.isEmpty()) newItem->setData(DETAIL_REGION_LABEL, drLabel);
         }
         CadItem *ci = dynamic_cast<CadItem *>(newItem);
+        // 객체에 직접 준 색 / 블록을 따르는 색 복원 (옛 파일에는 colorMode 가 없음 = 레이어 색)
+        const QString colorMode = propObj["colorMode"].toString();
+        const QColor savedColor(propObj["color"].toString());
+        if (ci && savedColor.isValid()) {
+            if (colorMode == QLatin1String("own")) {
+                ci->setOwnColor(savedColor);
+            } else if (colorMode == QLatin1String("block")) {
+                ci->setColorByBlock();
+                QPen blockColorPen = ci->pen();
+                blockColorPen.setColor(savedColor);
+                ci->setPen(blockColorPen);
+            }
+        }
         return ci;
     }
     return nullptr;

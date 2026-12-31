@@ -35,12 +35,8 @@ void DimTextEditDialog::setupUi() {
     textLayout->addWidget(m_prefixCombo, 1);
     textLayout->addWidget(new QLabel(tr("본문:")));
     textLayout->addWidget(m_contentEdit, 2);
-    // [신규] 치수선 연동 체크박스 (본문 바로 뒤)
-    m_syncGeomCheck = new QCheckBox(tr("연동"), this);
-    m_syncGeomCheck->setChecked(true);
-    m_syncGeomCheck->setToolTip(tr("체크 시: 본문 숫자값에 맞게 치수선 길이/각도도 자동 변경됩니다.\n"
-                                    "해제 시: 치수 문자만 변경되고 치수선 geometry는 유지됩니다."));
-    textLayout->addWidget(m_syncGeomCheck);
+    m_contentEdit->setToolTip(tr("비워 두면 실제 측정값이 자동으로 표시됩니다.\n"
+                                 "숫자나 글자를 직접 쓰면 그대로 고정됩니다."));
     textLayout->addWidget(new QLabel(tr("꼬리말:")));
     textLayout->addWidget(m_suffixEdit, 1);
     mainLayout->addWidget(textGroup);
@@ -132,6 +128,8 @@ void DimTextEditDialog::setupUi() {
     connect(m_radioSym, &QRadioButton::toggled, this, &DimTextEditDialog::onTolTypeChanged);
     connect(m_radioDev, &QRadioButton::toggled, this, &DimTextEditDialog::onTolTypeChanged);
     connect(m_radioFit, &QRadioButton::toggled, this, &DimTextEditDialog::onTolTypeChanged);
+    // clicked 는 사용자가 누를 때만 나온다 (저장된 자릿수를 불러올 때는 건드리지 않는다)
+    connect(m_radioFit, &QRadioButton::clicked, this, &DimTextEditDialog::onFitRadioClicked);
     connect(m_prefixCombo, QOverload<int>::of(&QComboBox::activated), this, &DimTextEditDialog::onPrefixIndexChanged);
     connect(m_fitCodeCombo, &QComboBox::currentTextChanged, this, &DimTextEditDialog::onFitCodeTextChanged);
 }
@@ -147,7 +145,6 @@ void DimTextEditDialog::loadData(const DimTextEditData &data) {
     m_devLower->setValue(data.tolLower);
 
     m_tolAngleCheck->setChecked(data.tolUseAngle);
-    m_syncGeomCheck->setChecked(data.syncGeometry);
     m_fitCodeCombo->setCurrentText(data.fitCode);
     m_fitShowValuesCheck->setChecked(data.fitShowValues);
 
@@ -171,6 +168,12 @@ void DimTextEditDialog::onTolTypeChanged() {
 
     // [신규] 각도 체크박스는 대칭 모드일 때만 활성화 (또는 원하시면 편차 모드도 포함 가능)
     m_tolAngleCheck->setEnabled(isSym);
+}
+
+void DimTextEditDialog::onFitRadioClicked() {
+    // 끼워맞춤 공차는 천분의 1mm 단위라 2자리로는 값이 반올림된다
+    if (m_tolPrecision->value() < 3)
+        m_tolPrecision->setValue(3);
 }
 
 void DimTextEditDialog::onFitCodeTextChanged(const QString &text) {
@@ -200,7 +203,6 @@ DimTextEditData DimTextEditDialog::getData() const {
     data.tolPrecision = m_tolPrecision->value();
 
     data.tolUseAngle = m_tolAngleCheck->isChecked();
-    data.syncGeometry = m_syncGeomCheck->isChecked();
 
     if (m_radioSym->isChecked()) {
         data.tolType = 1;

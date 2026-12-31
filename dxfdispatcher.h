@@ -20,6 +20,8 @@ public:
     ~DxfDispatcher();
 
     // 임포트 시 타입 문자열에 맞는 핸들러 호출
+    // 이 종류의 DXF 객체를 읽을 수 있는가
+    bool canRestore(const QString& type) const;
     CadItem* restore(const QString& type, const DxfEntityData& data, EntityFactory& factory, MyGraphicsScene* scene, 
                      const QMap<QString, DxfDimStyle>& dimStyles,
                      const QMap<QString, QList<CadItem*>>& blocks);

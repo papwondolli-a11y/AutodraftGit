@@ -1,6 +1,7 @@
 #ifndef REVOLVEPROFILE_H
 #define REVOLVEPROFILE_H
 
+#include <QLineF>
 #include <QList>
 #include <QMap>
 #include <QPainterPath>
@@ -12,6 +13,7 @@
 class CadItem;
 class QGraphicsItem;
 class QUndoStack;
+struct SymbolInfo;
 class MyGraphicsScene;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,9 +74,10 @@ public:
                                    QString *error);
 
     // 고를 해칭·축에 해당하는 기존 회전체: 고른 해칭에 이미 태그가 있거나,
-    //   같은 회전축 위에서 기존 회전체 해칭과 영역이 겹치면 그 UUID (없으면 빈 문자열)
+    //   같은 회전축 위에서 기존 회전체 단면과 넓이가 절반 이상 겹치면 그 UUID (없으면 빈 문자열)
+    //   — 끝면만 맞닿은 이웃 부품, 축에 끼운 슬리브는 다른 부품. area = 영역 방식으로 고른 공간
     static QString findExisting(MyGraphicsScene *scene, const QList<QGraphicsItem *> &hatches, const QPointF &a0,
-                                const QPointF &a1, const QRectF &extraBox = QRectF());
+                                const QPointF &a1, const QPainterPath &area = QPainterPath());
 
     // 같은 UUID 로 태그된 해칭들의 현재 경로와 기준점(경계 사각 왼쪽 아래)
     static bool taggedHatches(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths,
@@ -89,19 +92,28 @@ public:
     //   excludeViewIds = 이 뷰 UUID(MECH_VIEW_ID)의 선은 경계에서 뺌 (판 정면에 그린 자기 숨은선이 공간을 쪼개지 않게)
     //   excludeCenterLines = 도면틀 설정의 중심선 레이어(DrawingSettingsCommand::s_centerLineLayer) 선은 경계에서 뺌
     //     (돌출·파내기: 공간을 가로지르는 중심선이 공간을 쪼개지 않게. 회전체 단면은 축선이 경계일 수 있어 쓰지 않음)
+    //   ignoreLines = 이 직선(무한히 연장) 위에 놓인 선은 레이어와 상관없이 경계에서 뺌 (V벨트 풀리 피치선)
     static QPainterPath areaRegion(MyGraphicsScene *scene, const QRectF &box, const QList<QPointF> &picks,
                                    bool includeViewLines = false, bool excludeHoleSections = false,
                                    bool excludeHoles = false, const QStringList &excludeViewIds = QStringList(),
-                                   bool excludeCenterLines = false);
+                                   bool excludeCenterLines = false,
+                                   const QList<QLineF> &ignoreLines = QList<QLineF>());
     // 해치 방식 부품의 단면 = 해칭이 덮고 있는 "선" 영역 (해칭 안쪽 점을 둘러싼 닫힌 공간).
     //   해칭은 표시용이 되어 구멍 자리를 빼도 3D 단면은 그대로. 선으로 못 찾거나 해칭과 크게 다르면 해칭 모양 그대로.
-    static QPainterPath hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath);
+    static QPainterPath hatchLineRegion(MyGraphicsScene *scene, const QPainterPath &hatchPath,
+                                        const QList<QLineF> &ignoreLines = QList<QLineF>());
+    // V벨트 풀리 부품의 피치선 자리 (축 위·아래로 호칭지름 절반). 풀리가 아니면 빈 목록. ref = 지금 해칭 기준점
+    //   피치선은 홈을 가로지르므로 경계로 잡히면 홈 아래쪽이 닫혀 3D·투상도에서 홈이 메워진다
+    static QList<QLineF> pulleyPitchLines(MyGraphicsScene *scene, const QString &uuid, const QPointF &ref);
     static QString registerRevolveArea(MyGraphicsScene *scene, QUndoStack *undo, const QRectF &box,
                                        const QList<QPointF> &picks, const QPainterPath &region, const QPointF &a0,
                                        const QPointF &a1, const QString &namePrefix,
                                        const QMap<QString, QString> &fits, int side, const QString &existingUuid,
                                        QString *error);
 
+    // 회전축 시작점의 지금 자리. 해칭 방식 회전체는 옮겨도 기록(ox·oy)이 그대로이므로
+    //   기준점이 옮겨진 만큼(ref = partPaths 가 준 지금 기준점) 더한다
+    static QPointF axisOrigin(const SymbolInfo &info, const QPointF &ref);
     // 회전체 부품의 현재 단면 경로 (해칭 방식 = 태그된 해칭, 영역 방식 = 다시 찾은 공간)와 기준점
     static bool partPaths(MyGraphicsScene *scene, const QString &uuid, QList<QPainterPath> &paths, QPointF &ref);
     // 해칭 방식 회전체 중 item 이 단면의 외형선(경계에 겹쳐 놓인 선·호)인 부품들의 UUID (2026-12-27).

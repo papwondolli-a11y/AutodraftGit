@@ -375,7 +375,7 @@ void RevolveBodyTool::finishAxis(const QPointF &a0in, const QPointF &a1in)
     for (int i = 0; i < m_hatches.size(); ++i)
         items << m_hatches.at(i);
     const QString existing =
-        RevolveProfile::findExisting(m_scene, items, a0, a1, m_area ? m_region.boundingRect() : QRectF());
+        RevolveProfile::findExisting(m_scene, items, a0, a1, m_area ? m_region : QPainterPath());
     QString defName = tr("회전체");
     QMap<QString, QString> initFits;
     if (!existing.isEmpty()) {
@@ -411,4 +411,12 @@ void RevolveBodyTool::finishAxis(const QPointF &a0in, const QPointF &a1in)
                 tr(" — 3D 기계용 > 부품 3D 보기([새로고침])로 확인하세요."),
             CommandDock::Info);
     cancelTool();
+}
+
+// 고른 객체가 실행 취소로 사라지면 해치 목록에서 빼고, 남은 것이 없으면 해치부터 다시 고른다
+void RevolveBodyTool::onUndoApplied() {
+    if (dropRemovedItems(m_hatches) && m_hatches.isEmpty() && !m_area && m_state != PickHatch) {
+        m_state = PickHatch;
+        showPrompt();
+    }
 }

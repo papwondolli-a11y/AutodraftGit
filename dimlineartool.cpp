@@ -1,4 +1,5 @@
 #include "dimlineartool.h"
+#include <cmath>
 #include "lineardimensionitem.h"
 #include "cadcommands.h"
 #include "commanddock.h"
@@ -64,7 +65,9 @@ void DimLinearTool::mousePress(QPointF pos, Qt::MouseButton button) {
 
     QPointF snappedPos = pos;
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitStartPoint) ? m_data.start.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitStartPoint && m_state != WaitDimLinePoint) ? m_data.start.toPointF() : QPointF();
         snappedPos = ctx->snapManager()->snapPoint(pos, m_scene, base).snappedPos;
     }
 
@@ -106,7 +109,9 @@ void DimLinearTool::mouseMove(QPointF pos) {
     SnapType snapType = SnapType::None;
 
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitStartPoint) ? m_data.start.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitStartPoint && m_state != WaitDimLinePoint) ? m_data.start.toPointF() : QPointF();
         SnapManager::SnapResult result = ctx->snapManager()->snapPoint(pos, m_scene, base);
         finalPos = result.snappedPos;
         snapType = result.type;
@@ -161,7 +166,15 @@ bool DimLinearTool::processCommand(const QString &command) {
     QPointF resultPos;
     bool isOrtho = (ctx->snapManager() && ctx->snapManager()->isOrtho());
 
-    if (ctx->parser()->parseCoordinate(cmd, base, m_currentMousePos, isOrtho, resultPos)) {
+    // 치수선 위치에서 숫자만 입력하면 "첫 점에서 치수선까지의 높이" 이므로,
+    // 마우스가 옆으로 멀리 있어도 치수선에 수직인 방향으로 잰다
+    QPointF mousePos = m_currentMousePos;
+    if (m_state == WaitDimLinePoint) {
+        const bool vertical = std::abs(decideAngle(m_currentMousePos) - 90.0) < 1e-6;
+        mousePos = vertical ? QPointF(m_currentMousePos.x(), base.y()) : QPointF(base.x(), m_currentMousePos.y());
+    }
+
+    if (ctx->parser()->parseCoordinate(cmd, base, mousePos, isOrtho, resultPos)) {
         mousePress(resultPos, Qt::LeftButton);
         return true;
     }

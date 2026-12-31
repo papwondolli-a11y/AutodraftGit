@@ -16,6 +16,8 @@ public:
     QList<SnapPoint> getSnapPoints() const override;
     QList<QPointF> getGripPoints() const override;
     void applyGripMove(int index, const MyVector &pos) override;
+    // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+    bool copyShapeFrom(const CadItem *other) override;
     SnapPoint getNearestSnap(const MyVector &pos) const override;
     const MyEntity *getEntityData() const override { return &m_data; }
 
@@ -24,9 +26,6 @@ public:
     void rotate(const MyVector &base, double angle) override;
     void scale(const MyVector &base, double scaleFactor) override;
     void stretch(const QList<int> &indices, const MyVector &delta) override;
-
-    // 본문 숫자값을 치수선 geometry에 적용 (각 타입에 맞게 end/end2 좌표 실제 갱신)
-    bool applyMeasurementValue(double newValue);
 
     // 치수 스타일 변경(setDimensionStyle) 시 외부에서 캐시를 무효화하는 메서드
     void invalidateBoundingRect() {
@@ -40,6 +39,8 @@ public:
     QMap<QString, QVariant> getProperties() const override;
 
     const MyDimension &data() const { return m_data; }
+    // 화면에 실제로 쓰는 공차 소수 자릿수 (직접 정하지 않았으면 스타일 값, 끼워맞춤은 최소 3자리)
+    int effectiveTolPrecision(const DimensionStyle &style) const;
 
     // =========================================================================
     // [신규 추가] 화살표 숨김/표시 명시적 제어 함수
@@ -62,6 +63,11 @@ protected:
 
     // [Phase 5] 도면 길이 단위(mm/inch) — 씬이 없으면 Mm.
     LinearUnit sceneLinearUnit() const;
+    // 회전·대칭 때 재는 방향(fixedAngle)도 함께 돌리기 위한 도우미
+    void beginTurn();
+    void setTurnedAngle(double angleDeg);
+    // 각도 치수의 측정값(도)
+    double angularMeasurement() const;
     // 길이형 치수 "표시 숫자"에 곱할 단위 배율. mm→1.0, inch→1/25.4.
     //   각도 치수(DimensionType::Angular)는 항상 1.0. 화살표/보조선 등 기하에는
     //   적용하지 않는다 — measStr / 공차 / 한계치 문자열에만 곱한다.

@@ -52,7 +52,9 @@ void AngularDimensionTool::mousePress(QPointF pos, Qt::MouseButton button) {
 
     QPointF snappedPos = pos;
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitVertex) ? m_data.start.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitVertex && m_state != WaitDimLinePoint) ? m_data.start.toPointF() : QPointF();
         snappedPos = ctx->snapManager()->snapPoint(pos, m_scene, base).snappedPos;
     }
 
@@ -95,7 +97,9 @@ void AngularDimensionTool::mouseMove(QPointF pos) {
     SnapType snapType = SnapType::None;
 
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitVertex) ? m_data.start.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitVertex && m_state != WaitDimLinePoint) ? m_data.start.toPointF() : QPointF();
         SnapManager::SnapResult result = ctx->snapManager()->snapPoint(pos, m_scene, base);
         finalPos = result.snappedPos;
         snapType = result.type;

@@ -242,3 +242,15 @@ void AngularDimensionToolA::updateGhostPreview() {
     AngularDimensionItem ghost(m_data);
     m_scene->setGhostPath(ghost.geometryPath(), true, Qt::yellow, 1.0);
 }
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다
+void AngularDimensionToolA::onUndoApplied() {
+    const bool lost1 = m_line1 && !m_line1->scene();
+    const bool lost2 = m_line2 && !m_line2->scene();
+    if (!lost1 && !lost2)
+        return;
+    cancelDrawing();
+    IAppContext *ctx = getContext();
+    if (ctx && ctx->commandDock())
+        ctx->commandDock()->showInteractivePrompt(tr(" 첫번째 선을 선택 하세요 (종료 : 스페이스)  : "), {});
+}

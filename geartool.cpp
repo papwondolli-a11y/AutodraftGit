@@ -78,11 +78,16 @@ void GearTool::activate(MyGraphicsScene *scene)
 
     IAppContext *ctx = getContext();
     QWidget *parentWidget = (ctx && ctx->mdiArea()) ? ctx->mdiArea()->window() : nullptr;
-    GearDialog dlg(parentWidget);
+    GearDialog dlg(ctx ? ctx->layerManager() : nullptr, parentWidget);
     dlg.setInitial(s, getSection(gd, "G1", 12.0), getSection(gd, "G2", 20.0), gd.getBool("AutoSection", true),
                    gd.getBool("Place1", true), gd.getBool("Place2", true), gd.getBool("DataTable", true), tbl,
                    gd.getInt("SideTeeth", 0), gd.getInt("PartialTeeth", kPartialTeeth));
     dlg.setDimensionOptions(gd.getBool("Dims", false), gd.getDouble("DimGap", 8.0), gd.getDouble("DimStep", 7.0));
+    DraftLayers layers;
+    layers.outline = gd.getString("OutlineLayer", QString());
+    layers.hatch   = gd.getString("HatchLayer", QString());
+    layers.dim     = gd.getString("DimLayer", QString());
+    dlg.setLayers(layers);
     if (dlg.exec() != QDialog::Accepted) {
         cancelActivation();
         return;
@@ -105,20 +110,17 @@ void GearTool::activate(MyGraphicsScene *scene)
     m_dims    = dlg.dimensions();
     m_dimGap  = dlg.dimGap() * scale;
     m_dimStep = dlg.dimStep() * scale;
-    // 치수 레이어: 치수 스타일의 치수선 레이어 → 없으면 현재 레이어 (축 도구와 같은 우선순위)
-    m_dimLayer = scene ? scene->dimensionStyle().dimLineLayer : QString();
-    if (m_dimLayer.isEmpty() || !ctx || !ctx->layerManager() || !ctx->layerManager()->getLayer(m_dimLayer))
-        m_dimLayer = currentLayerName();
-
-    // 해칭 레이어: 해치 명령의 마지막 레이어 → 없으면 현재 레이어 (베어링 툴과 같은 규칙)
-    m_hatchLayer = ToolDefaults("Hatch", scene).getString(QStringLiteral("Layer"), QString());
-    if (m_hatchLayer.isEmpty() || !ctx || !ctx->layerManager() || !ctx->layerManager()->getLayer(m_hatchLayer))
-        m_hatchLayer = currentLayerName();
+    // 레이어: 설정창에서 고른 것 → 없으면 외형선 = 현재 레이어, 해칭 = 해치 명령의 마지막 레이어,
+    //         치수 = 치수 스타일의 치수선 레이어 (DraftLayers::resolved 가 정한다)
+    layers = dlg.layers();
+    const DraftLayers use = layers.resolved(ctx ? ctx->layerManager() : nullptr, scene, currentLayerName());
+    m_dimLayer   = use.dim;
+    m_hatchLayer = use.hatch;
 
     m_length            = m_res.aw;
     m_twoPointMode      = false;
-    m_outlineLayerName  = QString();   // 현재 레이어
-    m_threadLayerName   = QString();
+    m_outlineLayerName  = use.outline;
+    m_threadLayerName   = use.outline;   // 가는 선도 외형선과 같은 레이어
     m_centerlineEnabled = true;
     m_sideViewEnabled   = false;
 
@@ -143,6 +145,9 @@ void GearTool::activate(MyGraphicsScene *scene)
     gd.put("Dims", m_dims);
     gd.put("DimGap", dlg.dimGap());
     gd.put("DimStep", dlg.dimStep());
+    gd.put("OutlineLayer", layers.outline);
+    gd.put("HatchLayer", layers.hatch);
+    gd.put("DimLayer", layers.dim);
 
     if (!m_place1 && !m_place2) {
         if (ctx && ctx->commandDock())

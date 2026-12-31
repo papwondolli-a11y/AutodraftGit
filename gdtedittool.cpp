@@ -100,7 +100,7 @@ void GdtEditTool::editGdtItem(GdtItem *item) {
         // 새 데이터로 객체 생성 및 속성 복사
         GdtItem *newItem = new GdtItem(newData);
         newItem->setLayerName(item->layerName());
-        newItem->setPen(item->pen());
+        newItem->copyColorFrom(item); newItem->setPen(item->pen());
         newItem->setParentItem(item->parentItem());
 
         // 매크로를 이용해 이전 객체 제거 및 새 객체 삽입 (Undo/Redo 지원)
@@ -150,7 +150,7 @@ void GdtEditTool::editDatumItem(DatumItem *item) {
         // 새 데이텀 객체 생성 및 속성 복사
         DatumItem *newItem = new DatumItem(newData);
         newItem->setLayerName(item->layerName());
-        newItem->setPen(item->pen());
+        newItem->copyColorFrom(item); newItem->setPen(item->pen());
         newItem->setParentItem(item->parentItem());
 
         // 교체 로직

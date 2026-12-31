@@ -493,7 +493,7 @@ void AreaCornerJoinTool::doAreaJoin(const QRectF &rect)
                         // 원래 가로선을 P1 ~ ptNear1 로 축소 (p2를 ptNear1로 변경)
                         // 새 가로선 nl을 ptNear2 ~ P2 로 생성
                         LineItem *nl = new LineItem(MyVector(ptNear2), MyVector(P2));
-                        nl->setPen(cross->pen());
+                        nl->copyColorFrom(cross); nl->setPen(cross->pen());
                         nl->setLayerName(cross->layerName());
                         nl->setData(ML_DATA_GROUP_ID, cross->data(ML_DATA_GROUP_ID));
                         nl->setData(ML_DATA_ROLE,     cross->data(ML_DATA_ROLE));
@@ -526,7 +526,7 @@ void AreaCornerJoinTool::doAreaJoin(const QRectF &rect)
                         constexpr double eps = 1e-2;
                         if (tMin >= -eps && tMax <= 1.0 + eps) {
                             LineItem *nl = new LineItem(MyVector(ptMax), MyVector(qCross.p2()));
-                            nl->setPen(cross->pen());
+                            nl->copyColorFrom(cross); nl->setPen(cross->pen());
                             nl->setLayerName(cross->layerName());
                             nl->setData(ML_DATA_GROUP_ID, cross->data(ML_DATA_GROUP_ID));
                             nl->setData(ML_DATA_ROLE,     cross->data(ML_DATA_ROLE));
@@ -557,7 +557,7 @@ void AreaCornerJoinTool::doAreaJoin(const QRectF &rect)
                         constexpr double eps = 1e-2;
                         if (tMin >= -eps && tMax <= 1.0 + eps) {
                             LineItem *nl = new LineItem(MyVector(ptMax), MyVector(qCross.p2()));
-                            nl->setPen(cross->pen());
+                            nl->copyColorFrom(cross); nl->setPen(cross->pen());
                             nl->setLayerName(cross->layerName());
                             nl->setData(ML_DATA_GROUP_ID, cross->data(ML_DATA_GROUP_ID));
                             nl->setData(ML_DATA_ROLE,     cross->data(ML_DATA_ROLE));

@@ -61,7 +61,7 @@ void GearDialog::makeSectionInputs(SectionInputs &in, double bore)
     connect(in.place,    &QCheckBox::toggled,           this, &GearDialog::recalc);
 }
 
-GearDialog::GearDialog(QWidget *parent) : QDialog(parent)
+GearDialog::GearDialog(LayerManager *mgr, QWidget *parent) : QDialog(parent)
 {
     setWindowTitle(tr("평행축 기어 (스퍼 / 헬리컬) — 단면 배치"));
 
@@ -178,6 +178,9 @@ GearDialog::GearDialog(QWidget *parent) : QDialog(parent)
         ->setToolTip(tr("측면도 위쪽에 입력한 개수만큼 이를 그리고 나머지는 이끝원으로 둡니다."));
     onSideTeethChanged();
 
+    // ── 레이어 (공용 상자: 외형선·해칭·치수) ──
+    m_layers = new LayerSelectBox(mgr, this);
+
     // ── 치수선 (축 도구와 같은 배치: 지름은 단면 옆, 길이는 단면 위/아래) ──
     QGroupBox *dimBox = new QGroupBox(tr("치수선"), this);
     QFormLayout *fd = new QFormLayout(dimBox);
@@ -218,7 +221,11 @@ GearDialog::GearDialog(QWidget *parent) : QDialog(parent)
     left->addStretch(1);
     QVBoxLayout *right = new QVBoxLayout;
     right->addWidget(m_tabs, 1);
-    right->addWidget(m_info);
+    // 왼쪽 열은 이미 길어서 레이어 상자는 결과표 옆에 둔다 (창 높이가 늘지 않게)
+    QHBoxLayout *infoRow = new QHBoxLayout;
+    infoRow->addWidget(m_info, 1);
+    infoRow->addWidget(m_layers, 0, Qt::AlignTop);
+    right->addLayout(infoRow);
 
     QLabel *hint = new QLabel(tr("측면도(이끝원·피치원·키홈·이 모양)는 배치 후 메뉴 <b>3D 기계용 &gt; 투상도 만들기</b>로 만듭니다."), this);
     QDialogButtonBox *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -337,10 +344,14 @@ bool GearDialog::dimensions() const { return m_dims->isChecked(); }
 double GearDialog::dimGap() const { return m_dimGap->value(); }
 double GearDialog::dimStep() const { return m_dimStep->value(); }
 
+void GearDialog::setLayers(const DraftLayers &l) { m_layers->setLayers(l); }
+DraftLayers GearDialog::layers() const { return m_layers->layers(); }
+
 void GearDialog::onDimensionsToggled(bool on)
 {
     m_dimGap->setEnabled(on);
     m_dimStep->setEnabled(on);
+    m_layers->setDimEnabled(on);   // 치수를 넣지 않으면 치수 레이어도 쓰지 않는다
 }
 
 // 이 개수 입력은 "일부 표시"일 때만

@@ -1,4 +1,5 @@
 #include "snapmanager.h"
+#include "scenelookup.h"
 #include "caditem.h"  // CadItem::Type 등을 위해 필요
 #include "myentity.h" // 교차점 계산을 위해 필요
 #include <QDebug>
@@ -126,7 +127,7 @@ SnapManager::SnapResult SnapManager::findObjectSnap(const QPointF &pos,
     QRectF searchRect(pos.x() - actualDist, pos.y() - actualDist, actualDist * 2,
                       actualDist * 2);
 
-    QList<QGraphicsItem *> items = scene->items(searchRect);
+    QList<QGraphicsItem *> items = SceneLookup::itemsIn(scene, searchRect);
 
     // [1] 단일 객체 검사
     // C++11 range-loop detach 경고 방지를 위해 철저히 인덱스 기반 루프 사용

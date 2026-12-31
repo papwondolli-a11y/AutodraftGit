@@ -278,3 +278,10 @@ void DimSplitTool::execute() {
     m_target = nullptr; // 삭제되었을 수 있으므로 finishTool 의 오버레이 정리 전에 해제
     finishTool();
 }
+
+// 고른 객체가 실행 취소로 사라지면 도구를 끝낸다
+void DimSplitTool::onUndoApplied() {
+    if (!m_target || m_target->scene())
+        return;
+    finishTool();
+}

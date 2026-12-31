@@ -1,10 +1,15 @@
 #include "surfacefinishitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "iappcontext.h"
 #include "layermanager.h"
 #include "layer.h"
 #include "sceneprinter.h"
+#include "circleitem.h"
+#include "hatchitem.h"
+#include "polylineitem.h"
+#include "textitem.h"
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 #include <QPainterPathStroker>
@@ -330,7 +335,8 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
                 // 매니저에서 새로 읽어오므로, ScenePrinter가 아이템의 pen()만 임시로 바꿔치기
                 // 하는 방식으로는 영향을 줄 수 없었다 (그래서 흑백 인쇄 시 거칠기 기호만
                 // 원래 밝은 색 그대로 나와 흐리게 보였다).
-                pen.setColor(ScenePrinter::resolvePrintColorForPaint(painter, layer->color(), lm, targetLayer));
+                if (!hasOwnColor()) // 직접 준 색은 m_pen 에 이미 들어 있다
+                    pen.setColor(ScenePrinter::resolvePrintColorForPaint(painter, layer->color(), lm, targetLayer));
                 if (showWeight) {
                     pen.setCosmetic(false);
                     pen.setWidthF(layer->weight());
@@ -346,6 +352,8 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
     };
 
     QPen linePen = resolvePen(m_data.symbolLayer);
+    if (!showWeight)
+        HairlinePen::apply(linePen, painter->transform()); // 선·원과 같은 굵기
     QPen textPen = resolvePen(m_data.textLayer);
 
     double finalScale = getScale();
@@ -358,7 +366,7 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
 
         QPolygonF poly;
         for (const MyVector &v : adjPoints) poly << v.toPointF();
-        painter->drawPolyline(poly);
+        HairlinePen::drawPolyline(painter, poly);
 
         MyVector p1 = adjPoints[0];
         MyVector p2 = adjPoints[1];
@@ -393,7 +401,7 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
 
     painter->setPen(linePen);
     painter->setBrush(Qt::NoBrush); // 구기호(▽)도 채우지 않고 외곽선만 표시
-    painter->drawPath(localGlyphPath());
+    HairlinePen::drawPath(painter, localGlyphPath());
 
     // 값 텍스트
     QString line1 = displayLine1();
@@ -403,32 +411,7 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
     }
 
     if (!line1.isEmpty() || !line2.isEmpty()) {
-        QFont f = painter->font();
-        QString family = m_data.fontName.isEmpty() ? style.fontFamily : m_data.fontName;
-        if (family.toLower().endsWith(".ttf") || family.toLower().endsWith(".shx")) {
-            family = family.left(family.lastIndexOf('.'));
-        }
-        if (!family.isEmpty()) {
-            QStringList families;
-            families << family;
-            if (family.contains(QString::fromUtf8("돋움"))) families << "Dotum" << QString::fromUtf8("돋움") << QString::fromUtf8("돋움체");
-            if (family.contains(QString::fromUtf8("굴림"))) families << "Gulim" << QString::fromUtf8("굴림") << QString::fromUtf8("굴림체");
-            if (family.contains(QString::fromUtf8("맑은"))) families << "Malgun Gothic" << QString::fromUtf8("맑은 고딕");
-
-            bool found = false;
-            for (const QString &fam : families) {
-                f.setFamily(fam);
-                QFontInfo info(f);
-                if (info.family().toLower().contains(fam.toLower()) ||
-                    info.family().toLower().contains("dotum") ||
-                    info.family().toLower().contains("gulim")) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) f.setFamily("Arial");
-        }
-
+        QFont f = valueFont(painter->font(), style.fontFamily);
         double th_px = unitSize();
         f.setPixelSize(qMax(1, qRound(th_px)));
         painter->setFont(f);
@@ -486,8 +469,125 @@ void SurfaceFinishItem::paint(QPainter *painter, const QStyleOptionGraphicsItem 
 CadItem *SurfaceFinishItem::clone() const {
     auto *item = new SurfaceFinishItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(m_pen);
     return item;
+}
+
+QFont SurfaceFinishItem::valueFont(const QFont &base, const QString &styleFamily) const {
+    QFont f = base;
+    QString family = m_data.fontName.isEmpty() ? styleFamily : m_data.fontName;
+    if (family.toLower().endsWith(".ttf") || family.toLower().endsWith(".shx")) {
+        family = family.left(family.lastIndexOf('.'));
+    }
+    if (!family.isEmpty()) {
+        QStringList families;
+        families << family;
+        if (family.contains(QString::fromUtf8("돋움"))) families << "Dotum" << QString::fromUtf8("돋움") << QString::fromUtf8("돋움체");
+        if (family.contains(QString::fromUtf8("굴림"))) families << "Gulim" << QString::fromUtf8("굴림") << QString::fromUtf8("굴림체");
+        if (family.contains(QString::fromUtf8("맑은"))) families << "Malgun Gothic" << QString::fromUtf8("맑은 고딕");
+
+        bool found = false;
+        for (const QString &fam : families) {
+            f.setFamily(fam);
+            QFontInfo info(f);
+            if (info.family().toLower().contains(fam.toLower()) ||
+                info.family().toLower().contains("dotum") ||
+                info.family().toLower().contains("gulim")) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) f.setFamily("Arial");
+    }
+    return f;
+}
+
+void SurfaceFinishItem::addPlain(QList<CadItem *> &shapes, CadItem *shape, const QString &layer) const {
+    // 없는 레이어를 적으면 다른 CAD 가 파일을 잘못 읽으므로 기호의 레이어로 돌린다
+    MyGraphicsScene *sc = dynamic_cast<MyGraphicsScene *>(scene());
+    LayerManager *layers = (sc && sc->context()) ? sc->context()->layerManager() : nullptr;
+    shape->setLayerName((!layer.isEmpty() && layers && layers->getLayer(layer)) ? layer : layerName());
+    shape->copyColorFrom(this);
+    shapes.append(shape);
+}
+
+void SurfaceFinishItem::addPlainText(QList<CadItem *> &shapes, const QString &text, QFont font, double px,
+                                     double centerDown) const {
+    if (text.isEmpty())
+        return;
+    const int pixels = qMax(1, qRound(px));
+    font.setPixelSize(pixels);
+    const QFontMetricsF fm(font);
+    // paint() 는 상자 가운데에 맞춰 그리고, 일반 글자는 밑선의 왼쪽 끝이 기준이다
+    const double left = isFlipped() ? -fm.horizontalAdvance(text) : 0.0;
+    const double baselineDown = centerDown + (fm.ascent() - fm.descent()) / 2.0;
+    MyText data;
+    data.text = text;
+    data.fontFamily = font.family();
+    data.fontSize = pixels * 72.0 / 96.0;       // 화면 점(px) → 글자 크기(pt)
+    data.rotation = getDrawRotation();
+    data.pos = MyVector(frameTransform().map(textAnchorPoint() + QPointF(left, -baselineDown)));
+    addPlain(shapes, new TextItem(data), m_data.textLayer);
+}
+
+QList<CadItem *> SurfaceFinishItem::plainShapes() const {
+    QList<CadItem *> shapes;
+    MyGraphicsScene *sc = dynamic_cast<MyGraphicsScene *>(scene());
+    const DimensionStyle style = sc ? sc->dimensionStyle() : DimensionStyle();
+    const QString &symbolLayer = m_data.symbolLayer;
+
+    // 지시선과 채운 화살표 (paint 와 같은 크기)
+    const QList<MyVector> leader = getAdjustedLeaderPoints();
+    if (leader.size() >= 2 && m_data.useLeader) {
+        addPlain(shapes, new PolylineItem(std::vector<MyVector>(leader.begin(), leader.end()), false), symbolLayer);
+        MyVector dir = leader[1] - leader[0];
+        if (dir.magnitude() > 1e-6) {
+            dir = dir.normalized();
+            double arrowSize = style.arrowSize * getScale();
+            if (arrowSize < 1e-6)
+                arrowSize = 2.5 * getScale();
+            const MyVector n(-dir.y, dir.x);
+            const MyVector back = leader[0] + dir * arrowSize;
+            QPolygonF arrow;
+            arrow << leader[0].toPointF() << (back + n * (arrowSize * 0.35)).toPointF()
+                  << (back - n * (arrowSize * 0.35)).toPointF();
+            QPainterPath area;
+            area.addPolygon(arrow);
+            area.closeSubpath();
+            addPlain(shapes, new HatchItem(area, Qt::SolidPattern), symbolLayer);
+        }
+    }
+
+    // 기호: 꺾은선마다 폴리라인 하나. 금지형의 원은 곡선이라 따로 만든다.
+    const QTransform frame = frameTransform();
+    const bool circle = (m_data.symbol == SurfaceFinishSymbol::MachiningProhibited);
+    const QPainterPath glyph = localGlyphPath();
+    std::vector<MyVector> points;
+    for (int i = 0; i <= glyph.elementCount(); ++i) {
+        const bool end = (i == glyph.elementCount());
+        if (end || glyph.elementAt(i).isMoveTo()) {
+            if (points.size() >= 2)
+                addPlain(shapes, new PolylineItem(points, false), symbolLayer);
+            points.clear();
+        }
+        if (end)
+            break;
+        const QPainterPath::Element e = glyph.elementAt(i);
+        if (e.isMoveTo() || e.isLineTo())
+            points.push_back(MyVector(frame.map(QPointF(e.x, e.y))));
+    }
+    if (circle)
+        addPlain(shapes, new CircleItem(MyVector(frame.map(circleCenter())), circleRadius()), symbolLayer);
+
+    // 값 문자 두 줄 (구기호는 문자 없음)
+    if (m_data.symbol != SurfaceFinishSymbol::LegacyGrade) {
+        const QFont font = valueFont(QFont(), style.fontFamily);
+        const double u = unitSize();
+        addPlainText(shapes, displayLine1(), font, u, 0.0);
+        addPlainText(shapes, m_data.productionMethod, font, u * 0.8, u * 1.075);
+    }
+    return shapes;
 }
 
 QList<SnapPoint> SurfaceFinishItem::getSnapPoints() const {
@@ -546,6 +646,16 @@ void SurfaceFinishItem::applyGripMove(int index, const MyVector &pos) {
             m_data.position = pos;
         }
     }
+}
+
+bool SurfaceFinishItem::copyShapeFrom(const CadItem *other) {
+    const SurfaceFinishItem *o = dynamic_cast<const SurfaceFinishItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    update();
+    return true;
 }
 
 QPainterPath SurfaceFinishItem::getGhostShape(int index, const MyVector &pos) const {
@@ -647,6 +757,13 @@ QMap<QString, QVariant> SurfaceFinishItem::getProperties() const {
     props["Rotation"]           = m_data.rotation;
     props["TextHeight"]         = m_data.textHeight;
     return props;
+}
+
+void SurfaceFinishItem::renameLayer(const QString &oldName, const QString &newName) {
+    CadItem::renameLayer(oldName, newName);
+    // 기호와 글자의 레이어가 따로 있다
+    if (m_data.symbolLayer == oldName) m_data.symbolLayer = newName;
+    if (m_data.textLayer == oldName)   m_data.textLayer = newName;
 }
 
 bool SurfaceFinishItem::setProperty(const QString &key, const QVariant &value) {

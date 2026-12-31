@@ -1,4 +1,5 @@
 #include "angulardimensionitem.h"
+#include "hairlinepen.h"
 #include "cadutils.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
@@ -23,6 +24,7 @@ AngularDimensionItem::~AngularDimensionItem() {}
 CadItem *AngularDimensionItem::clone() const {
     auto *item = new AngularDimensionItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -162,7 +164,7 @@ void AngularDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsIt
             if (radius > dist) {
                 MyVector s = pt + dir * extOffset;
                 MyVector e = vertex + dir * (radius + extExtend);
-                painter->drawLine(s.toPointF(), e.toPointF());
+                HairlinePen::drawLine(painter, s.toPointF(), e.toPointF());
             }
         };
 

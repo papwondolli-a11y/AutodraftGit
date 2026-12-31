@@ -95,6 +95,10 @@
 #include "washertool.h"
 #include "keytool.h"
 #include "geartool.h"
+#include "pulleytool.h"
+#include "retainingringtool.h"
+#include "steelsectiontool.h"
+#include "coilspringtool.h"
 #include "bearingpickerdialog.h"
 #include "polygontool.h"
 #include "angledlinetool.h"
@@ -158,6 +162,21 @@ static CommandBase *createWasherCommand(IAppContext *c) {
 
 static CommandBase *createGearCommand(IAppContext *c) {
   return new ToolCommand<GearTool>(c);
+}
+
+static CommandBase *createRetainingRingCommand(IAppContext *c) {
+  return new ToolCommand<RetainingRingTool>(c);
+}
+
+static CommandBase *createSteelSectionCommand(IAppContext *c) {
+  return new ToolCommand<SteelSectionTool>(c);
+}
+
+static CommandBase *createCoilSpringCommand(IAppContext *c) {
+  return new ToolCommand<CoilSpringTool>(c);
+}
+static CommandBase *createPulleyCommand(IAppContext *c) {
+  return new ToolCommand<PulleyTool>(c);
 }
 
 static CommandBase *createKeyCommand(IAppContext *c) {
@@ -400,6 +419,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mechtools.thrustbearing", createThrustBearingCommand);
   factory.registerCommand("mechtools.bearinginsert", createBearingInsertCommand);
   factory.registerCommand("mechtools.gear", createGearCommand);
+  factory.registerCommand("mechtools.pulley", createPulleyCommand);
   factory.registerCommand("draw.hatch", [](IAppContext *c) {
     return new ToolCommand<HatchTool>(c);
   });
@@ -568,15 +588,9 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mech.bearing", [](IAppContext *c) {
     return new BearingPickerCommand(c);
   });
-  factory.registerCommand("mech.spring", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("스프링"));
-  });
-  factory.registerCommand("mech.retainingring", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("리테이닝링"));
-  });
-  factory.registerCommand("mech.structuralsteel", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("구조형강"));
-  });
+  factory.registerCommand("mech.spring", createCoilSpringCommand);
+  factory.registerCommand("mech.retainingring", createRetainingRingCommand);
+  factory.registerCommand("mech.structuralsteel", createSteelSectionCommand);
 
   // 탭메뉴 dimension 명령어 등록
   // --------------------------------------------------------
@@ -2028,25 +2042,36 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                          QStringLiteral("gear"));
   }
 
+  // V벨트 풀리: 설정창 → 풀리 중심 클릭 → 축 방향 → 단면 배치 + 단면 회전체 등록
+  {
+    CommandInfo info(QStringLiteral("tab.mech.pulley"), tr("기계 Tools"),
+                     tr("V벨트풀리"), QString(), QStringLiteral("pulley"));
+    mgr->registerCommand(factory.createCommand("mechtools.pulley", ctx), info,
+                         QStringLiteral("pulley"));
+  }
+
+  // 압축 코일 스프링 (표시 KS B 0005): 설정창 → 한 번 클릭 → 그림·치수·요목표
   {
     CommandInfo info(QStringLiteral("tab.mech.spring"), tr("기계 Tools"),
-                     tr(" 스프링 "), QString(), QString());
+                     tr(" 스프링 "), QString(), QStringLiteral("spring"));
     mgr->registerCommand(factory.createCommand("mech.spring", ctx), info,
-                         QString());
+                         QStringLiteral("spring"));
   }
 
+  // C형 멈춤링 (KS B 1336): 설정창 → 부품 끝면 클릭 → 홈과 링 단면 → 측면도·부품도 위치 클릭
   {
     CommandInfo info(QStringLiteral("tab.mech.retainingring"), tr("기계 Tools"),
-                     tr("리테이닝링"), QString(), QString());
+                     tr("리테이닝링"), QString(), QStringLiteral("snapring"));
     mgr->registerCommand(factory.createCommand("mech.retainingring", ctx), info,
-                         QString());
+                         QStringLiteral("snapring"));
   }
 
+  // 구조형강 (KS D 3502): 설정창 → 한 번 클릭 → 단면도·정면도·평면도
   {
     CommandInfo info(QStringLiteral("tab.mech.structuralsteel"), tr("기계 Tools"),
-                     tr("구조형강"), QString(), QString());
+                     tr("구조형강"), QString(), QStringLiteral("steel"));
     mgr->registerCommand(factory.createCommand("mech.structuralsteel", ctx), info,
-                         QString());
+                         QStringLiteral("steel"));
   }
 
   // 메뉴 3D 기계용 — 해칭 단면 + 중심선 → 회전체 3D (하우징·커버 등)

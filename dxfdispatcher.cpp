@@ -57,6 +57,10 @@ CadItem* DxfDispatcher::restore(const QString& type, const DxfEntityData& data, 
     return nullptr;
 }
 
+bool DxfDispatcher::canRestore(const QString& type) const {
+    return m_importMap.contains(type);
+}
+
 void DxfDispatcher::exportDxf(QTextStream& out, CadItem* item, DxfManager* manager) {
     if (!item) return;
     // 익스포트 시에는 어떤 핸들러가 처리 가능한지 순차적으로 확인 (Strategy 패턴)

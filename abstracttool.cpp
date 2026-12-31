@@ -1,4 +1,5 @@
 #include "abstracttool.h"
+#include "scenelookup.h"
 #include "blockitem.h"
 #include "cadcommands.h"
 #include "caditem.h"
@@ -37,6 +38,14 @@ void AbstractTool::activate(MyGraphicsScene *scene) {
   m_picker.setScene(scene);  // CadPicker에 scene 주입
   // [핵심] 도구가 새로 시작될 때 명령어를 실행시킨 Enter/Space 키에 의해 즉시 종료되는 현상 방지
   blockEnterKeyTemporarily(250);
+}
+
+// activate 는 설정창을 띄우거나 그리던 상태를 지우는 도구가 많다.
+// 포커스가 돌아온 것만으로 다시 부르면 설정창이 두 번 뜨므로 여기서 거른다.
+void AbstractTool::resumeOnScene(MyGraphicsScene *scene) {
+  if (!scene || m_scene == scene)
+    return;
+  activate(scene);
 }
 
 void AbstractTool::deactivate() {
@@ -366,7 +375,7 @@ AbstractTool::topLevelCandidatesInRect(const QRectF &sceneRect) const {
     return tops;
 
   const QList<QGraphicsItem *> raw =
-      m_scene->items(sceneRect, Qt::IntersectsItemBoundingRect);
+      SceneLookup::itemsIn(m_scene, sceneRect, Qt::IntersectsItemBoundingRect);
 
   QSet<CadItem *> seen;
   seen.reserve(64);

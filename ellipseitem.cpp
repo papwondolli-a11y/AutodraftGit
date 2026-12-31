@@ -1,4 +1,5 @@
 #include "ellipseitem.h"
+#include "hairlinepen.h"
 #include "mygraphicsscene.h"
 #include "mymath.h"
 #include <QPainter>
@@ -171,6 +172,7 @@ EllipseItem::EllipseItem(const MyEllipse &ellipse, QGraphicsItem *parent)
 
 CadItem *EllipseItem::clone() const {
   EllipseItem *cloned = new EllipseItem(m_data);
+  cloned->copyColorFrom(this);
   cloned->setPen(pen());
   cloned->setLayerName(layerName());
   return cloned;
@@ -252,8 +254,7 @@ void EllipseItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *optio
   bool showWeight = myScene ? myScene->showLineWeight() : false;
 
   if (!showWeight) {
-    currentPen.setCosmetic(true);
-    currentPen.setWidthF(1.0);
+    HairlinePen::apply(currentPen, painter->transform()); // 선·원과 같은 굵기
   } else {
     currentPen.setCosmetic(false);
     qreal scale = qAbs(painter->transform().m11());
@@ -267,7 +268,7 @@ void EllipseItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *optio
     painter->save();
     QPen glowPen(QColor(0, 255, 255, 80));
     glowPen.setCosmetic(true);
-    glowPen.setWidthF(currentPen.widthF() + 4.0);
+    glowPen.setWidthF(HairlinePen::glowWidth(currentPen, painter->transform()));
     painter->setPen(glowPen);
     painter->drawPath(m_path);
 
@@ -319,6 +320,17 @@ QList<QPointF> EllipseItem::getGripPoints() const {
 void EllipseItem::applyGripMove(int index, const MyVector &pos) {
   applyGrip(m_data, index, pos);
   updatePath();
+}
+
+bool EllipseItem::copyShapeFrom(const CadItem *other) {
+    const EllipseItem *o = dynamic_cast<const EllipseItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    updatePath();
+    update();
+    return true;
 }
 
 QPainterPath EllipseItem::getGhostShape(int index, const MyVector &pos) const {

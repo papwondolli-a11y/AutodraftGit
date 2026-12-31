@@ -8,25 +8,52 @@ GhostOverlay::GhostOverlay(QWidget *parent) : QWidget(parent) {
   setAttribute(Qt::WA_NoSystemBackground);
 }
 
+// 도면(뷰포트)이 바뀌면 Qt 는 언제나 보이는 영역 "전체"를 다시 그리라고 한다(FullViewportUpdate).
+//   그래서 이 창은 보이는 영역에서 한 픽셀을 뺀 나머지만 요청한다. 그 픽셀까지 다시 그리라고 왔으면
+//   도면도 바뀐 것이고, 그 픽셀이 빠져 있으면 이 창만 바뀐 것이다.
+void GhostOverlay::requestRepaint() {
+  const QWidget *vp = parentWidget();
+  const QRegion visible = vp ? vp->visibleRegion() : QRegion();
+  if (visible.isEmpty()) {
+    update();                                   // 안 보이는 중: 다시 보일 때 도면부터 새로 그려짐
+    return;
+  }
+  const QRegion region = QRegion(rect()).subtracted(QRect(visible.begin()->topLeft(), QSize(1, 1)));
+  m_requested += region;
+  update(region);
+}
+
+bool GhostOverlay::takeOverlayOnlyPaint(const QRegion &region, const QRegion &visible) {
+  const bool mine = !m_requested.isEmpty() &&
+                    region.subtracted(m_requested).isEmpty() &&   // 요청하지 않은 곳은 없고
+                    !visible.subtracted(region).isEmpty();        // 보이는 영역 전체도 아님
+  m_requested = QRegion();
+  return mine;
+}
+
 void GhostOverlay::setGhostLine(const QLineF &sceneLine, bool visible,
                                 const QColor &color,
                                 const QVector<qreal> &dashPattern) {
+  if (!visible && !m_ghostLineVisible)
+    return;
   m_ghostSceneLine = sceneLine;
   m_ghostLineVisible = visible;
   m_ghostLineColor = color;
   m_ghostLineDashPattern = dashPattern;
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::setGhostPath(const QPainterPath &scenePath, bool visible,
                                 const QColor &color, double width,
                                 const QVector<qreal> &dashPattern) {
+  if (!visible && !m_ghostPathVisible)
+    return;
   m_ghostScenePath = scenePath;
   m_ghostPathVisible = visible;
   m_ghostPathColor = color;
   m_ghostPathWidth = width;
   m_ghostPathDashPattern = dashPattern;
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::setGhostPixmap(const QPixmap &pixmap, const QPointF &pos,
@@ -38,14 +65,16 @@ void GhostOverlay::setGhostPixmap(const QPixmap &pixmap, const QPointF &pos,
   m_ghostPixmapScale = scale;
   m_ghostPixmapRotation = rotation;
   m_ghostPixmapVisible = visible;
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::setSnapMarker(const QPointF &scenePos, SnapType type) {
+  if (type == SnapType::None && !m_snapVisible)
+    return;                                     // 표시가 없었고 지금도 없음
   m_snapScenePos = scenePos;
   m_snapType = type;
   m_snapVisible = (type != SnapType::None);
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::setSelectionRect(const QPointF &p1, const QPointF &p2,
@@ -54,7 +83,7 @@ void GhostOverlay::setSelectionRect(const QPointF &p1, const QPointF &p2,
   m_selectionP2 = p2;
   m_selectionMode = mode;
   raise(); // Ensure overlay is on top of other widgets/layers
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::setDashRect(const QPointF &p1, const QPointF &p2,
@@ -63,7 +92,7 @@ void GhostOverlay::setDashRect(const QPointF &p1, const QPointF &p2,
   m_dashP2 = p2;
   m_dashColor = color;
   m_dashRectVisible = true;
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::clear() {
@@ -74,7 +103,7 @@ void GhostOverlay::clear() {
   m_snapVisible = false;
   m_selectionMode = Mode_None;
   m_dashRectVisible = false;
-  update();
+  requestRepaint();
 }
 
 void GhostOverlay::paintEvent(QPaintEvent *event) {

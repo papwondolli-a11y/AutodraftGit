@@ -3,6 +3,7 @@
 
 #include "gearcalc.h"
 #include "gearprofile.h"
+#include "ksparallelkeyway.h"
 
 #include <QPainterPath>
 #include <QPointF>
@@ -26,11 +27,7 @@ struct SectionParams {
     double rimInnerDia = 0.0;   // 림 안지름 (웹형일 때)
 };
 
-struct KeywayDims {
-    double b  = 0.0;   // 키홈 폭
-    double t2 = 0.0;   // 보스 쪽 키홈 깊이
-    bool valid() const { return b > 0.0; }
-};
+using ::KeywayDims;   // 키홈 치수 (풀리와 공용)
 
 struct SectionShape {
     QPainterPath upper;      // 위쪽 단면 (키홈 포함)

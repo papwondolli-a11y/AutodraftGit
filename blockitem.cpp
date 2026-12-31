@@ -84,10 +84,7 @@ BlockItem::BlockItem(const QList<CadItem *> &items,
            QGraphicsItem::ItemContainsChildrenInShape);
   setAcceptHoverEvents(true);
 
-  // 삽입점 그립은 로컬 좌표 (0,0)에 위치하게 됨
-  m_insertionGrip = new GripItem(0, this);
-  m_insertionGrip->setPos(0, 0); 
-  m_insertionGrip->setVisible(false);
+  // 삽입점 그립(로컬 좌표 0,0)은 선택해서 보일 때만 만든다 (setGripsVisible)
 
   initBaseEntity();
 }
@@ -113,6 +110,7 @@ CadItem *BlockItem::clone() const {
   BlockItem *newItem = new BlockItem(clonedItems, m_insertionPoint, m_blockName,
                                      m_scaleX, m_scaleY, m_rotation);
   newItem->setLayerName(m_layerName);
+  newItem->copyColorFrom(this);
   newItem->setPen(m_pen);
   return newItem;
 }
@@ -262,6 +260,14 @@ void BlockItem::applyGripMove(int index, const MyVector &pos) {
     // Update grip position conceptually
     // In AutoCAD, moving the grip moves the block.
   }
+}
+
+bool BlockItem::copyShapeFrom(const CadItem *other) {
+    const BlockItem *o = dynamic_cast<const BlockItem *>(other);
+    if (!o)
+        return false;
+    move(o->m_insertionPoint - m_insertionPoint); // 블록 그립은 위치만 옮긴다
+    return true;
 }
 
 QPainterPath BlockItem::getGhostShape(int index, const MyVector &pos) const {
@@ -467,16 +473,44 @@ void BlockItem::setLayerName(const QString &name) {
   }
 }
 
+bool BlockItem::followsBlockLayer(const CadItem *child) const {
+  // 블록과 같은 레이어이거나 "0"/"Default" 레이어의 자식은 블록의 레이어를 따른다
+  return child->layerName() == m_layerName || child->layerName() == "0" ||
+         child->layerName() == "Default";
+}
+
 void BlockItem::setPen(const QPen &pen) {
   CadItem::setPen(pen);
-  // Propagate to children that match block's layer OR are on "0"/"Default"
   for (int i = 0; i < m_items.size(); ++i) {
     CadItem *item = m_items.at(i);
-    if (item && (item->layerName() == m_layerName || item->layerName() == "0" ||
-                 item->layerName() == "Default"))
+    if (!item)
+      continue;
+    // "블록 따름" 자식은 언제나 블록의 색을 받는다. "레이어 따름" 자식은 블록의 색도 레이어
+    // 색일 때만 받는다(블록에 직접 준 색은 레이어 따름 자식에게 번지지 않는다 — AutoCAD 와 같음).
+    if (item->colorMode() == ColorMode::ByBlock)
+      item->setPen(pen);
+    else if (item->colorMode() == ColorMode::ByLayer &&
+             colorMode() == ColorMode::ByLayer && followsBlockLayer(item))
       item->setPen(pen);
   }
   // 선 두께가 바뀌면 자식 shape()의 스트로크 폭도 달라지므로 캐시 무효화
+  invalidateGeometryCache();
+}
+
+void BlockItem::applyLayerPen(const QPen &layerPen) {
+  QPen blockPen = layerPen;
+  if (hasOwnColor())
+    blockPen.setColor(ownColor());
+  CadItem::setPen(blockPen);
+  for (int i = 0; i < m_items.size(); ++i) {
+    CadItem *item = m_items.at(i);
+    if (!item)
+      continue;
+    if (item->colorMode() == ColorMode::ByBlock)
+      item->setPen(blockPen);
+    else if (followsBlockLayer(item))
+      item->applyLayerPen(layerPen);
+  }
   invalidateGeometryCache();
 }
 
@@ -488,17 +522,24 @@ QVariant BlockItem::itemChange(GraphicsItemChange change,
     update(); // 자신도 다시 그려서 하이라이트 반영
 
     if (!isSel) {
-      if (m_insertionGrip) {
-        m_insertionGrip->setVisible(false);
-      }
+      setGripsVisible(false);
     }
   }
   return CadItem::itemChange(change, value);
 }
 
 void BlockItem::setGripsVisible(bool visible) {
-  if (m_insertionGrip)
-    m_insertionGrip->setVisible(visible);
+  // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+  if (!visible) {
+    delete m_insertionGrip;
+    m_insertionGrip = nullptr;
+    return;
+  }
+  if (!m_insertionGrip) {
+    m_insertionGrip = new GripItem(0, this);
+    updateGrips();
+  }
+  m_insertionGrip->setVisible(true);
 }
 
 void BlockItem::updateGrips() {

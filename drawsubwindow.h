@@ -32,6 +32,8 @@ public:
     void setContext(AppContext *ctx);
     void setDefaultTool(AbstractTool *tool);
     void resetToDefaultTool();
+    // 창이 다시 활성화될 때 현재 도구를 이 창의 씬에 이어 붙인다 (실행 중이면 그대로)
+    void resumeTool();
     void useDefaultTool() { resetToDefaultTool(); }
 
     // [신규] 새 도면 창을 최초로 열 때, MDI 서브윈도우가 최대화되어 실제
@@ -48,7 +50,9 @@ private slots:
     void onSelectionChanged();
     void flushSelectionChanged(); // 몰린 selectionChanged를 한 번만 처리
     void onLayerPropertyChanged(const QString &name);
+    void onLayerRenameRequested(const QString &oldName, const QString &newName); // 레이어 표에서 이름을 고침
     void onThemeChanged(ThemeManager::ThemeType type); // [신규] 람다 대체용 테마 슬롯
+    void onUndoIndexChanged(int index); // 실행 취소가 일어나면 쓰는 중인 도구에 알림
     void onInitialViewFitTimeout(); // [신규] scheduleInitialViewFit()의 지연 타이머 콜백
 
 protected:
@@ -66,6 +70,7 @@ private:
     LayerManager *m_layerManager;
     QUndoStack *m_undoStack;
     SelectionManager *m_selectionManager;
+    int m_lastUndoIndex = 0; // 직전 실행 취소 위치 (줄었으면 취소된 것)
     bool m_themeConnected = false; // setContext() 이중 호출 시 이중 connect 방지
     bool m_selectionUpdatePending = false; // flushSelectionChanged 예약 여부
 };

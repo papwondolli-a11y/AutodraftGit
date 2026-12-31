@@ -6,6 +6,8 @@
 #include "mygraphicsscene.h"
 #include "mymath.h"
 #include "entityfactory.h"
+#include "filemanager.h"
+#include "iappcontext.h"
 #include <QDebug>
 #include <QUndoCommand>
 #include <cmath>
@@ -299,6 +301,10 @@ void OverkillCommand::execute() {
                         }
                     }
                 }
+                // 속성표에는 좌표가 없는 종류(폴리라인·스플라인·해치 등)가 있어, 속성만 같으면
+                // 떨어진 곳의 다른 객체까지 지웠다 → 자리와 모양도 같아야 중복이다.
+                if (match)
+                    match = m_ctx->fileManager() && m_ctx->fileManager()->isSameGeometry(item1, item2);
             }
 
             if (match) {

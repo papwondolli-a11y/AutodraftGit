@@ -15,6 +15,7 @@
 #include "snapmanager.h"
 #include "tooldefaults.h"
 
+#include <QKeyEvent>
 #include <QDebug>
 #include <QLineF>
 #include <QUuid>
@@ -403,6 +404,17 @@ void TwoLineTool::onFinish()
     }
 }
 
+// Pick 의 박스 선택 중 ESC 는 박스만 취소하고 Pick 을 계속한다.
+//   (기본 처리는 onCancel 뒤에 도구를 끝내 버려, 만들어 둔 벽이 사라진다)
+void TwoLineTool::keyPress(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape && m_pickMode && m_pickBoxPending) {
+        onCancel();
+        return;
+    }
+    AbstractTool::keyPress(event);
+}
+
 void TwoLineTool::onCancel()
 {
     if (m_pickMode) {
@@ -607,8 +619,14 @@ QPen TwoLineTool::buildLayerPen(const QString &layerNameOverride) const
 
 void TwoLineTool::removeAllSegmentsFromScene()
 {
+    removePairsFromScene(m_segments);
+}
+
+// 아직 확정하지 않은 쌍의 선 7종을 모두 도면에서 지운다 (그리기·Pick 공용)
+void TwoLineTool::removePairsFromScene(QList<SegmentPair> &pairs)
+{
     if (!m_scene) return;
-    for (SegmentPair &sp : m_segments) {
+    for (SegmentPair &sp : pairs) {
         if (sp.left)        { m_scene->removeItem(sp.left);        delete sp.left;        sp.left        = nullptr; }
         if (sp.right)       { m_scene->removeItem(sp.right);       delete sp.right;       sp.right       = nullptr; }
         if (sp.center)      { m_scene->removeItem(sp.center);      delete sp.center;      sp.center      = nullptr; }
@@ -617,7 +635,7 @@ void TwoLineTool::removeAllSegmentsFromScene()
         if (sp.spaceLeft)   { m_scene->removeItem(sp.spaceLeft);   delete sp.spaceLeft;   sp.spaceLeft   = nullptr; }
         if (sp.spaceRight)  { m_scene->removeItem(sp.spaceRight);  delete sp.spaceRight;  sp.spaceRight  = nullptr; }
     }
-    m_segments.clear();
+    pairs.clear();
 }
 
 // ── 편심6-Line 전용 세그먼트 재생성 ──────────────────────────────────────────
@@ -1116,6 +1134,10 @@ void TwoLineTool::commitToUndoStack()
 void TwoLineTool::cancelDrawing()
 {
     removeAllSegmentsFromScene();
+    // Pick 도중 다른 명령을 시작해도 확정하지 않은 벽선이 남지 않게 (확정한 것은 목록이 이미 비어 있음)
+    removePairsFromScene(m_pickPairs);
+    m_pickMode       = false;
+    m_pickBoxPending = false;
     m_vertices.clear();
     m_isDrawing = false;
 
@@ -1395,15 +1417,8 @@ void TwoLineTool::exitPickMode(bool commit)
             ctx->commandDock()->setPrompt(" Command : ");
         }
     } else {
-        // 취소: 씬에서 임시 아이템 제거
-        if (m_scene) {
-            for (SegmentPair &sp : m_pickPairs) {
-                if (sp.left)   { m_scene->removeItem(sp.left);   delete sp.left; }
-                if (sp.right)  { m_scene->removeItem(sp.right);  delete sp.right; }
-                if (sp.center) { m_scene->removeItem(sp.center); delete sp.center; }
-            }
-        }
-        m_pickPairs.clear();
+        // 취소: 임시 벽선 제거 (몰타르·공간선 포함)
+        removePairsFromScene(m_pickPairs);
     }
 
     if (m_scene) m_scene->clearOverlay();

@@ -84,10 +84,7 @@ void SubWindowFloatController::detachSubWindow(DrawSubWindow *subWindow) {
     subWindow->view()->zoomAll();
   }
 
-  if (subWindow->scene() && subWindow->tool()) {
-    subWindow->tool()->activate(subWindow->scene());
-    subWindow->scene()->setTool(subWindow->tool());
-  }
+  subWindow->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
 
   // 7. 파괴 감지 시그널 연결 (멤버 함수 포인터 사용)
   connect(subWindow, &QObject::destroyed, this,
@@ -375,10 +372,7 @@ void SubWindowFloatController::handleSubWindowActivated(DrawSubWindow *subWindow
       if (m_appContext) {
         m_appContext->setLastActiveWindow(subWindow);
       }
-      if (subWindow->scene() && subWindow->tool()) {
-        subWindow->tool()->activate(subWindow->scene());
-        subWindow->scene()->setTool(subWindow->tool());
-      }
+      subWindow->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
       raiseFloatingWindows(subWindow);
       emit subWindowActivated(subWindow);
     }
@@ -409,10 +403,7 @@ void SubWindowFloatController::handleSubWindowActivated(DrawSubWindow *subWindow
         subWindow->widget()->show();
       }
 
-      if (subWindow->scene() && subWindow->tool()) {
-        subWindow->tool()->activate(subWindow->scene());
-        subWindow->scene()->setTool(subWindow->tool());
-      }
+      subWindow->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
       if (subWindow->view()) {
         subWindow->view()->show();
         subWindow->view()->setFocus();
@@ -450,10 +441,7 @@ bool SubWindowFloatController::eventFilter(QObject *watched, QEvent *event) {
         if (m_appContext) {
           m_appContext->setLastActiveWindow(target);
         }
-        if (target->scene() && target->tool()) {
-          target->tool()->activate(target->scene());
-          target->scene()->setTool(target->tool());
-        }
+        target->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
         emit subWindowActivated(target);
         m_isActivating = false;
       }

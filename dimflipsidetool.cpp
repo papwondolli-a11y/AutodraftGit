@@ -1,4 +1,5 @@
 #include "dimflipsidetool.h"
+#include "sceneextents.h"
 #include "basedimensionitem.h"
 #include "caditem.h"
 #include "cadcommands.h"
@@ -74,7 +75,7 @@ QPointF DimFlipSideTool::snapped(const QPointF &pos) const {
 
 double DimFlipSideTool::farthestExtent(const MyVector &p, const MyVector &direction) const {
     if (!m_scene) return -1.0;
-    const QRectF world = m_scene->itemsBoundingRect();
+    const QRectF world = SceneExtents::itemsRect(m_scene);
     const double reach = world.width() + world.height() + 1.0;
 
     // 정의점에서 대상물 안쪽으로 뻗는 가는 광선
@@ -195,7 +196,7 @@ bool touchesAny(const VertexSet &vs, const VertexSet &other, double tol) {
 
 bool DimFlipSideTool::oppositeByVertex(const MyVector &p, const MyVector &inward, MyVector &out) const {
     if (!m_scene) return false;
-    const QRectF world = m_scene->itemsBoundingRect();
+    const QRectF world = SceneExtents::itemsRect(m_scene);
     const double tol = qMax((world.width() + world.height()) * 1e-7, 1e-4);
 
     // 도형 엔티티의 꼭짓점 수집 (치수·기타 항목 제외)
@@ -366,5 +367,12 @@ void DimFlipSideTool::apply(double lineAbs) {
     if (ctx && ctx->commandDock()) {
         ctx->commandDock()->logMessage(tr("치수를 반대면으로 옮겼습니다."), CommandDock::Info);
     }
+    finishTool();
+}
+
+// 고른 객체가 실행 취소로 사라지면 도구를 끝낸다
+void DimFlipSideTool::onUndoApplied() {
+    if (!m_target || m_target->scene())
+        return;
     finishTool();
 }

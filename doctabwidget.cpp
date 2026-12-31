@@ -278,10 +278,7 @@ void DocTabWidget::activateDoc(QMdiSubWindow *subWindow) {
             subWindow->activateWindow();
         }
         if (drawSub) {
-            if (drawSub->scene() && drawSub->tool()) {
-                drawSub->tool()->activate(drawSub->scene());
-                drawSub->scene()->setTool(drawSub->tool());
-            }
+            drawSub->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
             if (drawSub->view()) {
                 drawSub->view()->setFocus();
                 drawSub->view()->setCustomCrossCursor();
@@ -340,10 +337,7 @@ void DocTabWidget::activateDoc(QMdiSubWindow *subWindow) {
     }
 
     if (drawSub) {
-        if (drawSub->scene() && drawSub->tool()) {
-            drawSub->tool()->activate(drawSub->scene());
-            drawSub->scene()->setTool(drawSub->tool());
-        }
+        drawSub->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
         if (drawSub->view()) {
             drawSub->view()->show();
             drawSub->view()->setFocus();
@@ -400,10 +394,7 @@ void DocTabWidget::onFinalActivateDocTimeout() {
 
     DrawSubWindow *drawSub = qobject_cast<DrawSubWindow *>(sub);
     if (drawSub) {
-        if (drawSub->scene() && drawSub->tool()) {
-            drawSub->tool()->activate(drawSub->scene());
-            drawSub->scene()->setTool(drawSub->tool());
-        }
+        drawSub->resumeTool(); // 실행 중인 도구는 다시 시작하지 않는다
         if (drawSub->view()) {
             drawSub->view()->show();
             if (drawSub->view()->viewport() && drawSub->view()->viewport()->underMouse()) {

@@ -1,4 +1,5 @@
 #include "hatchitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "hatchpatternmanager.h"
 #include "mygraphicsscene.h"
@@ -40,6 +41,7 @@ HatchItem::HatchItem(const QPainterPath &path, Qt::BrushStyle style, QGraphicsIt
 CadItem *HatchItem::clone() const {
     auto *item = new HatchItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(m_pen);
     return item;
 }
@@ -141,6 +143,18 @@ void HatchItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
                     else dashPattern << 0.5;
                 }
 
+                // 수평·수직 무늬 선은 화면 픽셀에 맞춰 또렷하게 그린다. 줄 간격이 화면에서 3px 보다
+                // 좁으면 간격이 들쭉날쭉해 보이므로 맞추지 않는다. 기운 무늬 선은 지금까지와 같다.
+                const bool axisLine = std::abs(cosA) < 1e-9 || std::abs(sinA) < 1e-9;
+                const qreal screenGap = std::abs(dy) * HairlinePen::scaleOf(painter->transform());
+                const bool snapLine = !showWeight && axisLine && screenGap >= 3.0;
+                if (snapLine)
+                    HairlinePen::apply(linePen, painter->transform());
+                else if (!showWeight) {
+                    linePen.setCosmetic(true);
+                    linePen.setWidthF(1.0);
+                }
+
                 bool hasDash = !dashPattern.isEmpty();
                 if (hasDash) {
                     if (dashPattern.size() % 2 != 0) dashPattern << dashPattern.last();
@@ -169,7 +183,10 @@ void HatchItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
                     }
 
                     painter->setPen(linePen);
-                    painter->drawLine(p1, p2);
+                    if (snapLine)
+                        HairlinePen::drawLine(painter, p1, p2);
+                    else
+                        painter->drawLine(p1, p2);
                 }
             }
         }

@@ -306,7 +306,7 @@ bool QuadMirrorTool::showDialogAndPrepareClones() {
       MultilineTagUtil::remapGroupId(clone, gidRemap);
     clone->setLayerName(item->layerName());
     if (!dynamic_cast<BlockItem *>(clone)) {
-      clone->setPen(item->pen());
+      clone->copyColorFrom(item); clone->setPen(item->pen());
     }
     m_pendingClones.push_back(clone);
   }
@@ -359,4 +359,10 @@ void QuadMirrorTool::discardPendingClones() {
     delete m_pendingClones[i];
   }
   m_pendingClones.clear();
+}
+
+// 고른 객체가 실행 취소로 사라지면 선택 목록에서 뺀다
+void QuadMirrorTool::onUndoApplied() {
+    // 배치 전 복제본(m_pendingClones)은 원래 도면 밖에 있으므로 건드리지 않는다
+    dropRemovedItems(m_selectedItems);
 }

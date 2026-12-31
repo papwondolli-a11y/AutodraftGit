@@ -251,3 +251,9 @@ void HatchTool::applyHatch(const QPainterPath &boundaryPath) {
     m_scene->update();
     emit toolFinished();
 }
+
+// 고른 객체가 실행 취소로 사라지면 경계 목록에서 뺀다
+void HatchTool::onUndoApplied() {
+    if (dropRemovedItems(m_selectedItems) && m_selectedItems.isEmpty() && m_currentState == PickingHatchPoint)
+        m_currentState = SelectingP1;
+}

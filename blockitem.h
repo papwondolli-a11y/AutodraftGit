@@ -9,11 +9,12 @@
 
 class GripItem;
 
+// 예전에는 '선' 이라고 답해, 선으로 알고 좌표를 읽는 곳이 엉뚱한 메모리를 읽었다.
 // Dummy Entity to satisfy CadItem's getEntityData requirement
 class BlockEntity : public MyEntity {
 public:
   BlockEntity() { layerId = 0; }
-  EntityType type() const override { return EntityType::Line; } // Dummy
+  EntityType type() const override { return EntityType::Block; }
   std::vector<MyVector> intersect(const MyEntity *other) const override {
     Q_UNUSED(other);
     return {};
@@ -44,6 +45,8 @@ public:
   QList<SnapPoint> getSnapPoints() const override;
   QList<QPointF> getGripPoints() const override;
   void applyGripMove(int index, const MyVector &pos) override;
+  // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+  bool copyShapeFrom(const CadItem *other) override;
   QPainterPath getGhostShape(int index, const MyVector &pos) const override;
   double distanceTo(const MyVector &pos) const override;
 
@@ -77,6 +80,7 @@ public:
 
   void setLayerName(const QString &name) override;
   void setPen(const QPen &pen) override;
+  void applyLayerPen(const QPen &layerPen) override;
 
   // Block 전용 Getter
   QList<CadItem *> getItems() const { return m_items; }
@@ -98,6 +102,7 @@ private:
   // 매 paint()·매 선택질의마다 재구성되어 도면을 여러 개 배치·선택하면 심각한
   // 저하를 유발했다. 자식 기하가 바뀔 때(mirror 등)만 무효화하고 캐시한다.
   void rebuildGeometryCacheIfNeeded() const;
+  bool followsBlockLayer(const CadItem *child) const; // 자식이 블록의 레이어를 따르는지
   void invalidateGeometryCache();
 
   mutable QPainterPath m_cachedGeometryPath;

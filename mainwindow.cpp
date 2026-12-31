@@ -30,6 +30,7 @@
 #include "inputmanager.h"
 #include "inserttool.h"
 #include "layermanager.h"
+#include "drawingsettingscommand.h"
 #include "layertableview.h"
 #include "layer3ddialog.h"
 #include "buildingmodel3d.h"
@@ -747,7 +748,8 @@ void MainWindow::onActionDxfImport() {
 
   DxfManager manager(this);
   if (manager.importFromDxf(filePath, dw->scene())) {
-      QMessageBox::information(this, tr("성공"), tr("DXF 파일을 성공적으로 불러왔습니다."));
+      QMessageBox::information(this, tr("성공"),
+          DxfManager::importDoneText(tr("DXF 파일을 성공적으로 불러왔습니다."), manager.skippedSummary()));
   } else {
       QMessageBox::warning(this, tr("실패"), tr("DXF 파일 불러오기에 실패했습니다."));
   }
@@ -854,27 +856,35 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    // 1. 닫을 창 목록 — 떼어낸(Floating) 창은 mdiArea 목록에 없으므로 따로 더한다.
+    QList<QPointer<QWidget>> windows;
+    if (m_floatController) {
+        const QList<DrawSubWindow *> detached = m_floatController->detachedWindows();
+        for (int i = 0; i < detached.size(); ++i)
+            windows.append(QPointer<QWidget>(detached.at(i)));
+    }
     if (mdiArea) {
-        // 1. 모든 서브윈도우에게 닫기 명령을 내립니다.
-        mdiArea->closeAllSubWindows();
+        const QList<QMdiSubWindow *> subs = mdiArea->subWindowList();
+        for (int i = 0; i < subs.size(); ++i)
+            windows.append(QPointer<QWidget>(subs.at(i)));
+    }
 
-        // 2. 닫기를 거부하고 화면에 여전히 살아남은(Visible) 창이 있는지 확인합니다.
-        QList<QMdiSubWindow *> subWindows = mdiArea->subWindowList();
-        bool hasUnclosedWindow = false;
+    // 2. 하나씩 닫고, 닫기를 거부한 창(저장 질문에 "취소", 저장 실패)이 있으면 종료를 멈춘다.
+    //    창이 보이는지(isVisible)로 판단하면 안 된다 — Home 화면이 앞에 있으면 도면 창이
+    //    모두 "안 보임"이라, 취소를 눌러도 프로그램이 꺼지고 변경 내용이 사라졌다.
+    for (int i = 0; i < windows.size(); ++i) {
+        QWidget *window = windows.at(i);
+        if (!window || window->close())
+            continue;
 
-        // C++11 detach 경고 방지를 위한 인덱스 기반 루프
-        for (int i = 0; i < subWindows.size(); ++i) {
-            if (subWindows[i]->isVisible()) {
-                hasUnclosedWindow = true;
-                break;
-            }
+        event->ignore();
+        // 거부한 도면을 사용자에게 보여 준다
+        QMdiSubWindow *sub = qobject_cast<QMdiSubWindow *>(window);
+        if (sub && mdiArea && mdiArea->subWindowList().contains(sub)) {
+            showWorkspace();
+            mdiArea->setActiveSubWindow(sub);
         }
-
-        // 3. 만약 단 하나라도 저장을 취소해서 창이 눈에 보인다면 메인 윈도우 종료를 취소합니다.
-        if (hasUnclosedWindow) {
-            event->ignore();
-            return;
-        }
+        return;
     }
 
     // 4. 거부한 창이 없다면(모두 저장했거나 무시했다면) 정상 종료합니다.
@@ -1049,6 +1059,8 @@ void MainWindow::updateSubWindowControls() {
     if (m_layerTableView) {
       m_layerTableView->setLayerManager(dw->layerManager());
     }
+    if (dw->scene())
+      DrawingSettingsCommand::syncCenterLineLayer(dw->scene()); // 레이어 이름을 바꾼 도면은 중심선 레이어가 다를 수 있다
     if (toptoolbar) {
       toptoolbar->updateLayerModel();
     }

@@ -636,7 +636,7 @@ void MultilineTCornerTool::doTJoin(LineItem *crossbar, const QPointF &clickA,
             // Case 1: 양쪽 모두 선분 내 → 분할 (교차선 하나가 줄기 폭 전체를 포함)
             if (QLineF(P_L, P_R).length() < 1e-6) continue;
             LineItem *nl = new LineItem(MyVector(ptMax), MyVector(qla.p2()));
-            nl->setPen(crossLine->pen());
+            nl->copyColorFrom(crossLine); nl->setPen(crossLine->pen());
             nl->setLayerName(crossLine->layerName());
             nl->setData(ML_DATA_GROUP_ID, crossLine->data(ML_DATA_GROUP_ID));
             nl->setData(ML_DATA_ROLE,     crossLine->data(ML_DATA_ROLE));
@@ -703,4 +703,14 @@ void MultilineTCornerCommand::execute()
 {
     if (!m_ctx) return;
     m_ctx->startTool(new MultilineTCornerTool());
+}
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void MultilineTCornerTool::onUndoApplied() {
+    if (!m_crossbar || m_crossbar->scene())
+        return;
+    resetState();
+    if (m_scene)
+        m_scene->clearOverlay();
+    showPrompt();
 }

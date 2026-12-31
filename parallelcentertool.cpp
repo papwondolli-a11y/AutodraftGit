@@ -481,3 +481,11 @@ void ParallelCenterTool::createCircularCenter(IAppContext *ctx, const CircularIn
 
     finishNewCenterItem(ctx, targetLayer, newItem);
 }
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void ParallelCenterTool::onUndoApplied() {
+    if (!m_firstItem || m_firstItem->scene())
+        return;
+    resetSelection();
+    updatePrompt();
+}

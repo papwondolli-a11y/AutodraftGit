@@ -1,4 +1,7 @@
 #include "scaletool.h"
+#include "openingfollow.h"
+#include "holesectionfollow.h"
+#include "projectionview.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -410,12 +413,28 @@ void ScaleTool::updateScaleGhost(const QPointF &currentPos) {
 }
 
 void ScaleTool::finishScale(double scaleFactor) {
+  // 배율 0 은 형상을 한 점으로 뭉개고 실행 취소로도 되돌릴 수 없다 → 막고 다시 입력받는다
+  if (MyMath::isZero(scaleFactor) || !std::isfinite(scaleFactor)) {
+    if (getContext() && getContext()->commandDock())
+      getContext()->commandDock()->logMessage(
+          tr("배율은 0이 될 수 없습니다. 다시 입력하세요."), CommandDock::Error);
+    updatePrompt();
+    return;
+  }
   if (auto ctx = getContext()) {
     if (auto stack = ctx->undoStack()) {
       stack->beginMacro(tr("Scale %1 items").arg(m_selectedItems.size()));
+      // 통째로 고른 문·창은 놓인 자리와 치수 기록도 함께
+      OpeningFollow::scaled(m_scene, OpeningFollow::wholeOpenings(m_scene, m_selectedItems), m_basePoint,
+                            scaleFactor, stack);
+      // 구멍 단면의 자리 표시와 두께도
+      const QList<QGraphicsItem *> sections = HoleSectionFollow::wholeSections(m_scene, m_selectedItems);
+      HoleSectionFollow::scaled(sections, m_basePoint, scaleFactor, stack);
       for (CadItem *item : std::as_const(m_selectedItems)) {
         stack->push(new ScaleEntityCommand(item, m_basePoint, scaleFactor));
       }
+      if (!sections.isEmpty())
+        ProjectionView::syncHoleLinks(ctx, m_scene);
       stack->endMacro();
     }
   }
@@ -424,4 +443,15 @@ void ScaleTool::finishScale(double scaleFactor) {
   }
   clearOverlay();
   emit toolFinished();
+}
+
+// 고른 객체가 실행 취소로 사라지면 선택 목록에서 뺀다
+void ScaleTool::onUndoApplied() {
+    if (!dropRemovedItems(m_selectedItems))
+        return;
+    clearOverlay();
+    // 남은 객체가 없는데 이미 고르기 단계를 지났으면 할 일이 없으므로 끝낸다
+    if (m_selectedItems.isEmpty() && m_currentState != State_SelectingObjects &&
+        m_currentState != State_SelectingObjects_SecondCorner)
+        emit toolFinished();
 }

@@ -1,4 +1,5 @@
 #include "basedimensionitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "cadutils.h"
@@ -26,6 +27,15 @@ static QColor withPrintColorRule(QPainter *painter, const QColor &screenColor,
     }
     LayerManager *lm = (scene && scene->context()) ? scene->context()->layerManager() : nullptr;
     return ScenePrinter::resolvePrintColor(screenColor, lm, layerName);
+}
+
+// 치수 글자용 글꼴. QFont(이름, 크기) 생성자는 크기를 정수로 잘라(3.5 → 3) 글자가 설정보다
+// 작게 그려지므로, 소수점까지 받는 setPointSizeF 를 쓴다. (글자 폭 계산과 같은 크기가 된다)
+static QFont dimensionFont(const QString &family, double size) {
+    QFont font(family);
+    if (size > 0.0)
+        font.setPointSizeF(size);
+    return font;
 }
 
 // 숫자 문자열을 앞쪽 기호·부호·정수부·소수부로 분해한다.
@@ -239,14 +249,13 @@ void BaseDimensionItem::setupDimPen(QPainter *painter, const DimensionStyle &sty
     bool showWeight = sc ? sc->showLineWeight() : false;
 
     QPen currentPen = pen();
-    if (!style.dimLineLayer.isEmpty() && sc) {
+    if (!style.dimLineLayer.isEmpty() && sc && !hasOwnColor()) { // 직접 준 색이 우선
         LayerStyle ls = sc->getLayerStyle(style.dimLineLayer);
         currentPen.setColor(withPrintColorRule(painter, ls.color, sc, style.dimLineLayer));
     }
 
     if (!showWeight) {
-        currentPen.setCosmetic(true);
-        currentPen.setWidthF(1.0);
+        HairlinePen::apply(currentPen, painter->transform()); // 선·원과 같은 굵기
     } else {
         currentPen.setCosmetic(false);
         qreal scale = qAbs(painter->transform().m11());
@@ -293,6 +302,18 @@ void BaseDimensionItem::applyGripMove(int index, const MyVector &pos) {
     update();
 }
 
+bool BaseDimensionItem::copyShapeFrom(const CadItem *other) {
+    const BaseDimensionItem *o = dynamic_cast<const BaseDimensionItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    m_isBoundingRectValid = false;
+    updateGrips();
+    update();
+    return true;
+}
+
 SnapPoint BaseDimensionItem::getNearestSnap(const MyVector &pos) const {
     QList<SnapPoint> snaps = getSnapPoints();
     if (snaps.isEmpty()) {
@@ -319,8 +340,38 @@ void BaseDimensionItem::move(const MyVector &delta) {
     m_isBoundingRectValid = false; updateGrips(); update();
 }
 
+void BaseDimensionItem::beginTurn() {
+    // 반치수는 고정 각도가 없으면 "가로·세로 중 긴 쪽" 으로 재므로, 돌리기 전에 지금 재는 방향을 고정한다.
+    // (그대로 돌리면 기울어진 상태에서 다른 쪽을 잰다)
+    if (m_data.dimensionType == DimensionType::HalfDimension && !m_data.useFixedAngle) {
+        const bool horizontal = std::abs(m_data.end.x - m_data.start.x) > std::abs(m_data.end.y - m_data.start.y);
+        m_data.useFixedAngle = true;
+        m_data.fixedAngle = horizontal ? 0.0 : 90.0;
+    }
+}
+
+void BaseDimensionItem::setTurnedAngle(double angleDeg) {
+    if (!m_data.useFixedAngle)
+        return;
+    // 재는 방향은 앞뒤 구분이 없으므로 0~180 으로 정리하고, 계산 오차는 정확한 0·90 으로 맞춘다
+    double a = std::fmod(angleDeg, 180.0);
+    if (a < 0.0)
+        a += 180.0;
+    if (std::abs(a) < 1e-9 || std::abs(a - 180.0) < 1e-9)
+        a = 0.0;
+    else if (std::abs(a - 90.0) < 1e-9)
+        a = 90.0;
+    m_data.fixedAngle = a;
+}
+
 void BaseDimensionItem::mirror(const MyVector &p1, const MyVector &p2) {
     prepareGeometryChange();
+    const MyVector axis = p2 - p1;
+    if (axis.magnitude() > 1e-9) {
+        // 재는 방향도 함께 대칭: 새 각도 = 2 × 대칭선 각도 - 원래 각도
+        beginTurn();
+        setTurnedAngle(2.0 * qRadiansToDegrees(qAtan2(axis.y, axis.x)) - m_data.fixedAngle);
+    }
     m_data.start = MyMath::reflectPoint(m_data.start, p1, p2);
     m_data.end = MyMath::reflectPoint(m_data.end, p1, p2);
     m_data.dimLine = MyMath::reflectPoint(m_data.dimLine, p1, p2);
@@ -333,6 +384,9 @@ void BaseDimensionItem::mirror(const MyVector &p1, const MyVector &p2) {
 
 void BaseDimensionItem::rotate(const MyVector &base, double angle) {
     prepareGeometryChange();
+    // 재는 방향도 함께 돌린다. 점만 돌리면 수평 100 치수가 90° 회전 뒤 0 으로 표시된다.
+    beginTurn();
+    setTurnedAngle(m_data.fixedAngle + angle);
     m_data.start = MyMath::rotatePoint(m_data.start, base, angle);
     m_data.end = MyMath::rotatePoint(m_data.end, base, angle);
     m_data.dimLine = MyMath::rotatePoint(m_data.dimLine, base, angle);
@@ -369,26 +423,31 @@ void BaseDimensionItem::stretch(const QList<int> &indices, const MyVector &delta
     m_isBoundingRectValid = false; updateGrips(); update();
 }
 
-bool BaseDimensionItem::applyMeasurementValue(double newValue) {
-    if (newValue <= 0.0) return false;
-    prepareGeometryChange();
-    // 원본 측정 로직 유지
-    m_isBoundingRectValid = false; updateGrips(); update(); return true;
-}
-
 void BaseDimensionItem::setGripsVisible(bool visible) {
     if (visible && !gripsEnabled()) return; // 추가 가드: 그립이 비활성화된 경우 표시 요청 무시
-    if (m_startGrip) m_startGrip->setVisible(visible);
-    if (m_endGrip) m_endGrip->setVisible(visible);
-    if (m_dimLineGrip) m_dimLineGrip->setVisible(visible);
-    if (m_end2Grip) m_end2Grip->setVisible(visible);
-    if (m_textGrip) m_textGrip->setVisible(visible);
+    // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+    if (!visible) {
+        delete m_startGrip;
+        delete m_endGrip;
+        delete m_dimLineGrip;
+        delete m_end2Grip;
+        delete m_textGrip;
+        m_startGrip = m_endGrip = m_dimLineGrip = m_end2Grip = m_textGrip = nullptr;
+        return;
+    }
+    if (!m_startGrip) {
+        m_startGrip = new GripItem(0, this);
+        m_endGrip = new GripItem(1, this);
+        m_dimLineGrip = new GripItem(2, this);
+    }
+    m_startGrip->setVisible(true);
+    m_endGrip->setVisible(true);
+    m_dimLineGrip->setVisible(true);
+    updateGrips(); // 각도 치수의 둘째 끝·옮긴 글자 그립은 여기서 만들고 보이기를 맞춤
 }
 
 void BaseDimensionItem::updateGrips() {
-    if (!m_startGrip) m_startGrip = new GripItem(0, this);
-    if (!m_endGrip) m_endGrip = new GripItem(1, this);
-    if (!m_dimLineGrip) m_dimLineGrip = new GripItem(2, this);
+    if (!m_startGrip) return;       // 보이는 중이 아니면 그립이 없음
 
     m_startGrip->updatePosition(m_data.start.toPointF());
     m_endGrip->updatePosition(m_data.end.toPointF());
@@ -417,6 +476,39 @@ QVariant BaseDimensionItem::itemChange(GraphicsItemChange change, const QVariant
         if (!value.toBool()) setGripsVisible(false);
     }
     return CadItem::itemChange(change, value);
+}
+
+int BaseDimensionItem::effectiveTolPrecision(const DimensionStyle &style) const {
+    if (m_data.tolPrecision >= 0)
+        return m_data.tolPrecision; // 이 치수에 직접 정한 자릿수는 그대로 존중
+
+    int precision = style.tolPrecision;
+    // [Phase 5] inch 도면이면 공차 최소 4자리로 올린다
+    if (m_data.dimensionType != DimensionType::Angular && sceneLinearUnit() == LinearUnit::Inch)
+        precision = qMax(precision, UnitConvert::defaultTolerancePrecision(LinearUnit::Inch));
+    // 끼워맞춤 공차표는 천분의 1mm 단위라 2자리로 반올림하면 값이 달라진다 (g6: -0.012 → -0.01)
+    if (m_data.tolType == ToleranceType::FitCode)
+        precision = qMax(precision, 3);
+    return precision;
+}
+
+double BaseDimensionItem::angularMeasurement() const {
+    // AngularDimensionItem::paint 와 같은 규칙: 두 변 사이 각 가운데 치수호가 지나가는 쪽을 잰다
+    const MyVector vertex = m_data.start;
+    const double ang1 = MyMath::normalizeAngle(
+        qRadiansToDegrees(qAtan2(m_data.end.y - vertex.y, m_data.end.x - vertex.x)));
+    const double ang2 = MyMath::normalizeAngle(
+        qRadiansToDegrees(qAtan2(m_data.end2.y - vertex.y, m_data.end2.x - vertex.x)));
+    const double angArc = MyMath::normalizeAngle(
+        qRadiansToDegrees(qAtan2(m_data.dimLine.y - vertex.y, m_data.dimLine.x - vertex.x)));
+
+    double span = ang2 - ang1;
+    if (span < 0.0) span += 360.0;
+    if (!MyMath::isAngleBetween(angArc, ang1, span)) {
+        span = ang1 - ang2;
+        if (span < 0.0) span += 360.0;
+    }
+    return span;
 }
 
 QMap<QString, QVariant> BaseDimensionItem::getProperties() const {
@@ -460,7 +552,7 @@ QMap<QString, QVariant> BaseDimensionItem::getProperties() const {
             }
             txt = QString::number(measurement * ms, 'f', prec);
         } else if (m_data.dimensionType == DimensionType::Angular) {
-            txt = QCoreApplication::translate("BaseDimensionItem", "Angular 계산 생략용"); // 원본 코드 유지
+            txt = QString::number(angularMeasurement(), 'f', prec) + QChar(0x00B0);
         } else if (m_data.dimensionType == DimensionType::Radial || m_data.dimensionType == DimensionType::Diametric) {
             double r = (m_data.end - m_data.start).magnitude();
             double measurement = (m_data.dimensionType == DimensionType::Diametric) ? r * 2.0 : r;
@@ -471,8 +563,16 @@ QMap<QString, QVariant> BaseDimensionItem::getProperties() const {
                 txt = "R" + QString::number(measurement, 'f', prec);
             }
         } else if (m_data.dimensionType == DimensionType::HalfDimension) {
-            bool isHoriz = std::abs(m_data.start.x - m_data.end.x) > std::abs(m_data.start.y - m_data.end.y);
-            double measurement = isHoriz ? std::abs(m_data.start.x - m_data.end.x) * 2.0 : std::abs(m_data.start.y - m_data.end.y) * 2.0;
+            double measurement = 0.0;
+            if (m_data.useFixedAngle) {
+                // 화면(HalfDimensionItem::paint)과 같이 고정된 방향으로 잰다
+                const double rad = qDegreesToRadians(m_data.fixedAngle);
+                measurement = 2.0 * std::abs(MyMath::dotProduct(m_data.end - m_data.start,
+                                                               MyVector(qCos(rad), qSin(rad))));
+            } else {
+                bool isHoriz = std::abs(m_data.start.x - m_data.end.x) > std::abs(m_data.start.y - m_data.end.y);
+                measurement = isHoriz ? std::abs(m_data.start.x - m_data.end.x) * 2.0 : std::abs(m_data.start.y - m_data.end.y) * 2.0;
+            }
             txt = QString::number(measurement * ms, 'f', prec);
         }
     }
@@ -496,7 +596,7 @@ QMap<QString, QVariant> BaseDimensionItem::getProperties() const {
     props["TolLower"] = m_data.tolLower;
     props["FitCode"] = m_data.fitCode; // [신규] 끼워맞춤 등급기호 (ex: "H7")
     props["FitShowValues"] = m_data.fitShowValues; // [신규] 숫자 상/하한 병기 여부
-    props["TolPrecision"] = (m_data.tolPrecision >= 0) ? m_data.tolPrecision : style.tolPrecision;
+    props["TolPrecision"] = effectiveTolPrecision(style);
     props["TolUseAngle"] = m_data.tolUseAngle;
     props["Precision"] = (m_data.precision >= 0) ? m_data.precision : style.precision;
     props["SuppressZero"] = m_data.suppressTrailingZeros;
@@ -688,11 +788,7 @@ void BaseDimensionItem::calculateTextLayout(double measurement, const QString &/
 
     int tType = static_cast<int>(m_data.tolType);
     // [핵심 수정] 공차 정밀도 또한 개별 값이 -1이면 전역 스타일을 상속
-    int tolPrec = (m_data.tolPrecision >= 0) ? m_data.tolPrecision : style.tolPrecision;
-    // [Phase 5] 상속 정밀도이고 inch 도면이면 공차 최소 4자리로 올린다(사용자 지정값은 존중).
-    if (m_data.tolPrecision < 0 && m_data.dimensionType != DimensionType::Angular &&
-        sceneLinearUnit() == LinearUnit::Inch)
-        tolPrec = qMax(tolPrec, UnitConvert::defaultTolerancePrecision(LinearUnit::Inch));
+    const int tolPrec = effectiveTolPrecision(style);
     QString degSign = (m_data.tolUseAngle || m_data.dimensionType == DimensionType::Angular) ? QString(QChar(0x00B0)) : QString("");
 
     // [신규] 끼워맞춤 공차는 표시 직전에 IT등급표를 조회해 상/하한을 매번 다시 계산한다.
@@ -704,7 +800,7 @@ void BaseDimensionItem::calculateTextLayout(double measurement, const QString &/
         FitToleranceResult fitResult = FitToleranceCalculator::calculate(measModel, m_data.fitCode);
         if (fitResult.valid) {
             effUpper = fitResult.upper;
-            effLower = fitResult.lower;
+            effLower = fitResult.lowerForDimension(); // 치수의 하한은 "빼는 양"
         }
     }
     // [Phase 5] 공차 표시값도 화면 단위로 환산 (tType 1/2 표기, tType 3 한계치 공통).
@@ -771,13 +867,13 @@ void BaseDimensionItem::drawDimensionText(QPainter *painter, double measurement,
     double mainW, tolW, totalW;
     calculateTextLayout(measurement, baseValueText, style, finalScale, mainText, upperText, lowerText, mainW, tolW, totalW);
 
-    QFont mainFont(style.fontFamily, style.textSize * finalScale);
-    QFont tolFont(style.fontFamily, style.toleranceSize * finalScale);
+    const QFont mainFont = dimensionFont(style.fontFamily, style.textSize * finalScale);
+    const QFont tolFont = dimensionFont(style.fontFamily, style.toleranceSize * finalScale);
     QFontMetricsF mainFm(mainFont);
     QFontMetricsF tolFm(tolFont);
 
     QColor textColor = pen().color();
-    if (!style.dimTextLayer.isEmpty() && sc) {
+    if (!style.dimTextLayer.isEmpty() && sc && !hasOwnColor()) {
         textColor = withPrintColorRule(painter, sc->getLayerStyle(style.dimTextLayer).color, sc, style.dimTextLayer);
     }
 
@@ -854,9 +950,9 @@ QPainterPath BaseDimensionItem::createTextBoundingPath(double measurement, const
     double mainW, tolW, totalW;
     calculateTextLayout(measurement, baseValueText, style, finalScale, mainText, upperText, lowerText, mainW, tolW, totalW);
 
-    QFont mainFont(style.fontFamily, style.textSize * finalScale);
+    const QFont mainFont = dimensionFont(style.fontFamily, style.textSize * finalScale);
     QFontMetricsF mainFm(mainFont);
-    QFont tolFont(style.fontFamily, style.toleranceSize * finalScale);
+    const QFont tolFont = dimensionFont(style.fontFamily, style.toleranceSize * finalScale);
     QFontMetricsF tolFm(tolFont);
 
     double baselineY = -style.textGap * finalScale - mainFm.descent();

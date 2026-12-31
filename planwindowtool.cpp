@@ -1,4 +1,5 @@
 #include "openingheights.h"
+#include "openingtrim.h"
 #include "planwindowtool.h"
 #include "planarchdata.h"
 #include "spacefinish.h"
@@ -840,7 +841,7 @@ QString PlanWindowTool::layerOfEntityAt(const QPointF &pos) const
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (int i = 0; i < allItems.size(); ++i) {
         LineItem *li = dynamic_cast<LineItem *>(allItems.at(i));
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
 
         const MyLine  ln = li->getLine();
@@ -1247,17 +1248,8 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
     QList<QGraphicsItem*> newEntities = buildGeometry(buildP, ctx);
 
     // 트림 후보 수집 (C++11 range-loop 제거, 인덱스 루프 사용)
-    QList<LineItem *> trimCandidates;
-    {
-        const QList<QGraphicsItem *> allItems = m_scene->items();
-        for (int i = 0; i < allItems.size(); ++i) {
-            LineItem *li = dynamic_cast<LineItem *>(allItems.at(i));
-            if (!li) continue;
-            if (!li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
-            if (!trimExcludeLyr.isEmpty() && li->layerName() == trimExcludeLyr) continue;
-            trimCandidates << li;
-        }
-    }
+    const QList<LineItem *> trimCandidates =
+        OpeningTrim::generalLines(m_scene, trimExcludeLyr);
 
     // ── 트림 Y 범위 결정 (props 저장 전에 계산) ──────────────────────────────
     double trimYLow, trimYHigh;
@@ -1333,7 +1325,8 @@ void PlanWindowTool::placeWindow(const QPointF &p1, double angleDeg, double V, b
     if (!s_useWallThickness && s_wallPositionMode != 0)
         addWallClosingLines(ox, oy, c, s2, wallNearLy, wallFarLy, flipY,
                             winUuid, ctx->undoStack());
-    trimGeneralLines(trimCandidates, ox, oy, c, s2, trimYLow, trimYHigh, ctx->undoStack());
+    OpeningTrim::trimGeneralLines(m_scene, trimCandidates, ox, oy, c, s2,
+                                  curW(), trimYLow, trimYHigh, ctx->undoStack());
 
     ctx->undoStack()->endMacro();
 
@@ -1365,7 +1358,7 @@ LineItem *PlanWindowTool::findNearestMultilineAt(const QPointF &pos)
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (int i = 0; i < allItems.size(); ++i) {
         LineItem *li = dynamic_cast<LineItem *>(allItems.at(i));
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
 
         const MyLine  ln  = li->getLine();
@@ -1406,7 +1399,7 @@ LineItem *PlanWindowTool::findNearestMLWithDir(
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (int i = 0; i < allItems.size(); ++i) {
         LineItem *li = dynamic_cast<LineItem *>(allItems.at(i));
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
 
@@ -1463,9 +1456,10 @@ void PlanWindowTool::trimWallInWindowOpening(
     // C++11 range-loop 대신 인덱스 기반 루프 사용
     for (int i = 0; i < sceneItems.size(); ++i) {
         LineItem *li = dynamic_cast<LineItem *>(sceneItems.at(i));
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != s_wallGroupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
+        if (!curTrimExcludeLayer().isEmpty() && li->layerName() == curTrimExcludeLayer()) continue; // 트림 제외 레이어
         // 방향 필터: 도어 방향(c,s2)에 평행한 세그먼트만 수집 (공유 그룹의 다른 벽 제외)
         const MyLine lnD = li->getLine();
         const double sdxD = lnD.end.x - lnD.start.x;
@@ -1512,7 +1506,7 @@ void PlanWindowTool::trimWallInWindowOpening(
 
         auto makeTag = [&](LineItem *nli) {
             nli->setLayerName(li->layerName());
-            nli->setPen(li->pen());
+            nli->copyColorFrom(li); nli->setPen(li->pen());
             nli->setData(ML_DATA_GROUP_ID, li->data(ML_DATA_GROUP_ID));
             nli->setData(ML_DATA_ROLE,     li->data(ML_DATA_ROLE));
             const double sp = li->data(ML_DATA_SPACING).toDouble();
@@ -1542,97 +1536,6 @@ void PlanWindowTool::trimWallInWindowOpening(
         else {
             const bool   isP1 = !swapped;
             const MyVector mv  = interp(cutR);
-            stack->push(new ExtendEntityCommand(
-                li,
-                QPointF(isP1 ? ln.start.x : ln.end.x,
-                        isP1 ? ln.start.y : ln.end.y),
-                QPointF(mv.x, mv.y), isP1));
-        }
-    }
-}
-
-// ── trimGeneralLines ─────────────────────────────────────────────────────────
-void PlanWindowTool::trimGeneralLines(
-    const QList<LineItem *> &candidates,
-    double ox, double oy, double c, double s2,
-    double yLow, double yHigh,
-    QUndoStack *stack)
-{
-    if (!m_scene || !stack || candidates.isEmpty())
-        return;
-
-    const double cutL = 0.0;
-    const double cutR = curW();
-    const double EPS  = 1e-6;
-    const double yTol = 10.0;
-
-    auto toLocal = [&](const MyVector &p) -> QPointF {
-        const double dx = p.x - ox, dy = p.y - oy;
-        return QPointF(dx * c + dy * s2, dy * c - dx * s2);
-    };
-    auto toWorld = [&](double lx, double ly) -> MyVector {
-        return MyVector(ox + lx * c - ly * s2, oy + lx * s2 + ly * c);
-    };
-
-    // C++11 range-loop 대신 인덱스 기반 루프 사용
-    for (int i = 0; i < candidates.size(); ++i) {
-        LineItem *li = candidates.at(i);
-        if (!li->scene())
-            continue;
-
-        const MyLine ln   = li->getLine();
-        QPointF      loc1 = toLocal(ln.start);
-        QPointF      loc2 = toLocal(ln.end);
-
-        bool swapped = false;
-        if (loc1.x() > loc2.x()) { qSwap(loc1, loc2); swapped = true; }
-
-        const double lx1 = loc1.x(), ly1 = loc1.y();
-        const double lx2 = loc2.x(), ly2 = loc2.y();
-
-        if (lx2 <= cutL + EPS || lx1 >= cutR - EPS)
-            continue;
-
-        // P1·P2 사이 Y 범위 밖의 선은 트림 제외
-        const double lyMin = std::min(ly1, ly2);
-        const double lyMax = std::max(ly1, ly2);
-        if (lyMax < yLow - yTol || lyMin > yHigh + yTol)
-            continue;
-
-        auto interp = [&](double cutX) -> MyVector {
-            const double span = lx2 - lx1;
-            const double t    = span > 1e-9 ? (cutX - lx1) / span : 0.0;
-            return toWorld(cutX, ly1 + t * (ly2 - ly1));
-        };
-
-        const MyVector wSmall = swapped ? ln.end   : ln.start;
-        const MyVector wLarge = swapped ? ln.start : ln.end;
-
-        auto copyAttr = [&](LineItem *nli) {
-            nli->setLayerName(li->layerName());
-            nli->setPen(li->pen());
-        };
-
-        if (lx1 >= cutL - EPS && lx2 <= cutR + EPS) {
-            stack->push(new RemoveEntityCommand(m_scene, li));
-        } else if (lx1 < cutL && lx2 > cutR) {
-            LineItem *lp = new LineItem(wSmall, interp(cutL));
-            LineItem *rp = new LineItem(interp(cutR), wLarge);
-            copyAttr(lp); copyAttr(rp);
-            stack->push(new RemoveEntityCommand(m_scene, li));
-            stack->push(new AddEntityCommand(m_scene, lp));
-            stack->push(new AddEntityCommand(m_scene, rp));
-        } else if (lx1 < cutL) {
-            const bool     isP1 = swapped;
-            const MyVector mv   = interp(cutL);
-            stack->push(new ExtendEntityCommand(
-                li,
-                QPointF(isP1 ? ln.start.x : ln.end.x,
-                        isP1 ? ln.start.y : ln.end.y),
-                QPointF(mv.x, mv.y), isP1));
-        } else {
-            const bool     isP1 = !swapped;
-            const MyVector mv   = interp(cutR);
             stack->push(new ExtendEntityCommand(
                 li,
                 QPointF(isP1 ? ln.start.x : ln.end.x,
@@ -1726,7 +1629,7 @@ bool PlanWindowTool::isMLCompatibleDirection(
     const QList<QGraphicsItem *> items = m_scene->items();
     for (QGraphicsItem *gi : items) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != groupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
         const MyLine ln = li->getLine();
@@ -1767,7 +1670,7 @@ double PlanWindowTool::computeWallPositionDelta(
     // C++11 range-loop 대신 인덱스 기반 루프 사용
     for (int i = 0; i < sceneItems.size(); ++i) {
         LineItem *li = dynamic_cast<LineItem *>(sceneItems.at(i));
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != s_wallGroupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
 

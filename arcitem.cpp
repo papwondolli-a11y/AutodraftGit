@@ -73,13 +73,7 @@ ArcItem::ArcItem(const MyVector &center, const MyVector &start,
 ArcItem::ArcItem(const MyArc &arc, QGraphicsItem *parent)
     : CadItem(parent), m_data(arc) {
   m_pen = QPen(Qt::black, 0);
-  m_centerGrip = new GripItem(0, this);
-  m_startGrip = new GripItem(1, this);
-  m_endGrip = new GripItem(2, this);
-
-  updateCache();
-  updateGrips();
-  setGripsVisible(false);
+  updateCache(); // 그립은 선택해서 보일 때만 만든다 (setGripsVisible)
 }
 
 // ---------------------------------------------------------
@@ -247,6 +241,18 @@ void ArcItem::applyGripMove(int index, const MyVector &pos) {
   update();
 }
 
+bool ArcItem::copyShapeFrom(const CadItem *other) {
+    const ArcItem *o = dynamic_cast<const ArcItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    m_isCacheValid = false;
+    updateGrips();
+    update();
+    return true;
+}
+
 QPainterPath ArcItem::getGhostShape(int index, const MyVector &pos) const {
   // 미리보기 (간소화: 데이터 복사 후 임시 수정)
   MyArc temp = m_data;
@@ -271,12 +277,23 @@ void ArcItem::updateCache() {
 }
 
 void ArcItem::setGripsVisible(bool visible) {
-  if (m_centerGrip)
-    m_centerGrip->setVisible(visible);
-  if (m_startGrip)
-    m_startGrip->setVisible(visible);
-  if (m_endGrip)
-    m_endGrip->setVisible(visible);
+  // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+  if (!visible) {
+    delete m_centerGrip;
+    delete m_startGrip;
+    delete m_endGrip;
+    m_centerGrip = m_startGrip = m_endGrip = nullptr;
+    return;
+  }
+  if (!m_centerGrip) {
+    m_centerGrip = new GripItem(0, this);
+    m_startGrip = new GripItem(1, this);
+    m_endGrip = new GripItem(2, this);
+    updateGrips();
+  }
+  m_centerGrip->setVisible(true);
+  m_startGrip->setVisible(true);
+  m_endGrip->setVisible(true);
 }
 
 QVariant ArcItem::itemChange(GraphicsItemChange change, const QVariant &value) {
@@ -337,6 +354,7 @@ QPainterPath ArcItem::getMovedPath(const MyVector &delta) const {
 CadItem *ArcItem::clone() const {
   auto *item = new ArcItem(m_data);
   item->setLayerName(layerName());
+  item->copyColorFrom(this);
   item->setPen(pen());
   return item;
 }
@@ -506,6 +524,7 @@ void ArcItem::stretch(const QList<int> &indices, const MyVector &delta) {
   }
 
   m_isCacheValid = false;
+  m_isShapeValid = false; // 클릭 판정 모양도 새 자리로
   updateGrips();
   update();
 }

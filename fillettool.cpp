@@ -195,6 +195,10 @@ void FilletTool::mousePress(QPointF pos, Qt::MouseButton button) {
     QGraphicsItem *item = itemAtPos(pos);
     CadItem *cadItem = dynamic_cast<CadItem *>(item);
 
+    // 데이텀은 모깎기 대상이 아니므로 눌러도 아무 일도 하지 않는다
+    if (cadItem && !cadItem->getEntityData())
+        return;
+
     if (cadItem) {
         if (m_currentState == State_WaitingForFirst) {
             m_firstItem = cadItem;
@@ -325,6 +329,8 @@ void FilletTool::clearOverlay() {
 void FilletTool::tryFillet(CadItem *item1, CadItem *item2, const QPointF &p1,
                            const QPointF &p2, bool trimLines) {
     if (!item1 || !item2 || item1 == item2) return;
+    // 데이텀처럼 선·원·호 자료가 없는 객체는 모깎기할 수 없다
+    if (!item1->getEntityData() || !item2->getEntityData()) return;
     // 판(돌출)의 측면도·평면도·보조 투상도 선 두 개 → 선을 자르지 않고 그 모서리에 R 기록
     //   (투상도 선은 다시 그릴 때마다 새로 만들어지므로 직접 자르면 R 이 사라짐 — 기록으로 넣으면 3D·Blender 까지 반영)
     {
@@ -429,15 +435,20 @@ void FilletTool::refreshRevolveHatches(IAppContext *ctx, MyGraphicsScene *scene,
         //   다듬은 반쪽이 좁아져 손대지 않은 반쪽이 쓰임. 다듬은 반쪽을 쓰도록 "Side" 를 그쪽으로 (실행 취소 묶음 안)
         const SymbolInfo info = reg->symbolInfo(uuids.at(i));
         const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
-        const QPointF a0(info.props.value(QStringLiteral("ox")).toDouble(), info.props.value(QStringLiteral("oy")).toDouble());
+        QList<QPainterPath> paths;
+        QPointF ref;
+        if (!RevolveProfile::partPaths(scene, uuids.at(i), paths, ref))
+            paths.clear();
+        // 축 자리는 옮긴 만큼 고친 값으로 (기록 그대로 쓰면 옮긴 회전체에서 다듬은 쪽을 거꾸로 봄)
+        const QPointF a0 = paths.isEmpty() ? QPointF(info.props.value(QStringLiteral("ox")).toDouble(),
+                                                     info.props.value(QStringLiteral("oy")).toDouble())
+                                           : RevolveProfile::axisOrigin(info, ref);
         const QPointF d = parts.value(uuids.at(i)) - a0;
         const double sAx = -std::sin(ang) * d.x() + std::cos(ang) * d.y();   // 축 왼쪽(+) = 위쪽 반
         //   상하 대칭이 켜져 있으면 두 반쪽을 같이 다듬으므로 그대로 둠
         //   고른 쪽에 단면이 정말 있을 때만 (한쪽만 그린 단면을 빈 쪽으로 바꾸면 회전체가 사라짐)
-        QList<QPainterPath> paths;
-        QPointF ref;
         bool hasUp = false, hasLo = false, same = true;
-        if (RevolveProfile::partPaths(scene, uuids.at(i), paths, ref))
+        if (!paths.isEmpty())
             RevolveProfile::sideInfo(paths, a0, a0 + QPointF(std::cos(ang), std::sin(ang)) * 100.0, hasUp, hasLo, same);
         if (std::fabs(sAx) > 1e-6 && (sAx > 0.0 ? hasUp : hasLo) && !RevolveSymmetry::isOn(scene, uuids.at(i), RevolveSymmetry::AxisY)) {
             const int side = sAx > 0.0 ? RevolveProfile::SideUpper : RevolveProfile::SideLower;
@@ -692,6 +703,7 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
             if (arc) {
                 if (CadItem *ci = dynamic_cast<CadItem *>(arc)) {
                     ci->setLayerName(item1->layerName());
+                    ci->copyColorFrom(item1);
                     QGraphicsItem *layerFolder = m_scene->getLayerRoot(item1->layerName());
                     ci->setParentItem(layerFolder);
 
@@ -749,6 +761,7 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
             if (arc) {
                 if (CadItem *ci = dynamic_cast<CadItem *>(arc)) {
                     ci->setLayerName(itemLine->layerName());
+                    ci->copyColorFrom(itemLine);
                     QGraphicsItem *layerFolder = m_scene->getLayerRoot(itemLine->layerName());
                     ci->setParentItem(layerFolder);
                     if (ci->scene() == m_scene) {
@@ -802,6 +815,7 @@ void FilletTool::executeFillet(CadItem *item1, CadItem *item2,
             if (arcEntity) {
                 if (CadItem *ci = dynamic_cast<CadItem *>(arcEntity)) {
                     ci->setLayerName(item1->layerName());
+                    ci->copyColorFrom(item1);
                     QGraphicsItem *layerFolder = m_scene->getLayerRoot(item1->layerName());
                     ci->setParentItem(layerFolder);
                     if (ci->scene() == m_scene) m_scene->removeItem(ci);
@@ -839,6 +853,11 @@ void FilletTool::updateHoverPreview(const QPointF &pos) {
 
     const MyEntity *e1 = m_firstItem->getEntityData();
     const MyEntity *e2 = cadItem->getEntityData();
+    // 데이텀처럼 선·원·호 자료가 없는 객체 위에서는 미리보기를 그리지 않는다
+    if (!e1 || !e2) {
+        clearHoverPreview();
+        return;
+    }
 
     bool isL1 = (e1->type() == EntityType::Line);
     bool isL2 = (e2->type() == EntityType::Line);
@@ -966,3 +985,14 @@ void FilletTool::clearHoverPreview() {
     }
 }
 
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void FilletTool::onUndoApplied() {
+    if (!m_firstItem || m_firstItem->scene())
+        return;
+    m_firstItem->setGripsEnabled(true);
+    m_firstItem = nullptr;
+    m_currentState = State_WaitingForFirst;
+    clearHoverPreview();
+    updatePrompt();
+}

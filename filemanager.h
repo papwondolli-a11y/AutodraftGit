@@ -52,10 +52,21 @@ public:
   // 일괄 출력 다이얼로그 등에서 즉석 미리보기를 만들 때도 재사용한다.
   QByteArray capturePreview(MyGraphicsScene *scene);
 
+  // 마지막 loadDrawing() 이 중간에 깨진 파일이라 읽을 수 있는 데까지만 열었는지
+  bool lastLoadPartial() const { return m_lastLoadPartial; }
+
+  // 두 객체가 같은 자리·같은 모양인지 (OVERKILL 중복 판정용, 저장되는 도형 데이터로 비교)
+  bool isSameGeometry(CadItem *a, CadItem *b);
+
 signals:
   void libraryChanged();
 
 private:
+  // 도면을 dbPath 파일에 쓴다 (커밋까지 성공해야 true)
+  bool writeDrawing(const QString &dbPath, MyGraphicsScene *scene);
+  // AutoDraft 도면 파일인지 확인
+  static bool isDrawingFile(const QString &filePath);
+
   // 데이터베이스 초기화 및 스케마 생성
   bool initDatabase(const QString &dbPath);
 
@@ -66,6 +77,9 @@ private:
                               QDataStream &in, const QPen &layerPen);
 
   IAppContext *m_ctx;
+  bool m_lastLoadPartial = false;  // lastLoadPartial() 참고
+  int m_loadStyleTolPrecision = -1; // 여는 중인 파일의 치수 스타일 공차 자릿수 (-1: 모름)
+  int m_loadStylePrecision = -1;   // 여는 중인 파일의 치수 스타일 자릿수 (-1: 모름)
 };
 
 #endif // FILEMANAGER_H

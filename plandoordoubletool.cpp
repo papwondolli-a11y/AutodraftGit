@@ -1,4 +1,5 @@
 #include "openingheights.h"
+#include "openingtrim.h"
 #include "plandoordoubletool.h"
 #include "plandoordoublesetupdialog.h"
 #include "planarchdata.h"
@@ -227,7 +228,7 @@ void PlanDoorDoubleTool::captureP1WallDirs(const QPointF &pos)
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (QGraphicsItem *gi : allItems) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
 
         const MyLine  ln  = li->getLine();
@@ -746,7 +747,7 @@ static MyVector doorDoubleInterp(double ox, double oy, double c, double s2,
 static void copyDoorDoubleLineAppearance(LineItem *dst, const LineItem *src)
 {
     dst->setLayerName(src->layerName());
-    dst->setPen(src->pen());
+    dst->copyColorFrom(src); dst->setPen(src->pen());
 }
 
 // 잘린 선분에 레이어·펜 + 다중선 태그(그룹ID·역할·간격)까지 복사 (makeTag 람다 대체)
@@ -1093,17 +1094,8 @@ void PlanDoorDoubleTool::placeDoor(
     QList<QGraphicsItem*> newItems = buildGeometry(buildP, ctx);
 
     // 트림 후보를 매크로 시작 전에 수집 (프레임 선이 후보에 포함되지 않도록)
-    QList<LineItem *> trimCandidates;
-    {
-        const QList<QGraphicsItem *> allItems = m_scene->items();
-        for (QGraphicsItem *gi : allItems) {
-            LineItem *li = dynamic_cast<LineItem *>(gi);
-            if (!li) continue;
-            if (!li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue; // ML: 별도 처리
-            if (!DoorLayerSettings::trimExcludeLayer().isEmpty() && li->layerName() == DoorLayerSettings::trimExcludeLayer()) continue;
-            trimCandidates << li;
-        }
-    }
+    const QList<LineItem *> trimCandidates =
+        OpeningTrim::generalLines(m_scene, DoorLayerSettings::trimExcludeLayer());
 
     // ── 그룹 UUID 태깅 + 레지스트리 등록 ─────────────────────────────────────
     const QString doorUuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -1167,7 +1159,8 @@ void PlanDoorDoubleTool::placeDoor(
             addWallClosingLines(ox, oy, c, s2, wallNearLy, wallFarLy, flipY,
                                 doorUuid, ctx->undoStack());
     }
-    trimGeneralLines(trimCandidates, ox, oy, c, s2, trimYLow, trimYHigh, ctx->undoStack());
+    OpeningTrim::trimGeneralLines(m_scene, trimCandidates, ox, oy, c, s2,
+                                  s_h1 + s_h2, trimYLow, trimYHigh, ctx->undoStack());
 
     ctx->undoStack()->endMacro();
 
@@ -1199,7 +1192,7 @@ LineItem *PlanDoorDoubleTool::findNearestMultilineAt(const QPointF &pos)
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (QGraphicsItem *gi : allItems) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
 
         const MyLine  ln  = li->getLine();
@@ -1241,7 +1234,7 @@ LineItem *PlanDoorDoubleTool::findNearestMLWithDir(
     const QList<QGraphicsItem *> allItems = m_scene->items();
     for (QGraphicsItem *gi : allItems) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString().isEmpty()) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
 
@@ -1291,7 +1284,7 @@ void PlanDoorDoubleTool::trimWallInDoorOpening(
     for (int i = 0; i < sceneItems.size(); ++i) {
         QGraphicsItem *gi = sceneItems[i];
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != s_wallGroupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
         if (!DoorLayerSettings::trimExcludeLayer().isEmpty() && li->layerName() == DoorLayerSettings::trimExcludeLayer()) continue; // 트림 제외 레이어
@@ -1354,80 +1347,6 @@ void PlanDoorDoubleTool::trimWallInDoorOpening(
                 QPointF(mv.x, mv.y), isP1));
         }
         else {
-            const bool     isP1 = !swapped;
-            const MyVector mv   = doorDoubleInterp(ox, oy, c, s2, lx1, ly1, lx2, ly2, cutR);
-            stack->push(new ExtendEntityCommand(
-                li,
-                QPointF(isP1 ? ln.start.x : ln.end.x,
-                        isP1 ? ln.start.y : ln.end.y),
-                QPointF(mv.x, mv.y), isP1));
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// trimGeneralLines
-// ─────────────────────────────────────────────────────────────────────────────
-void PlanDoorDoubleTool::trimGeneralLines(
-    const QList<LineItem *> &candidates,
-    double ox, double oy, double c, double s2,
-    double yLow, double yHigh,
-    QUndoStack *stack)
-{
-    if (!m_scene || !stack || candidates.isEmpty())
-        return;
-
-    const double cutL = 0.0;
-    const double cutR = s_h1 + s_h2;
-    const double EPS  = 1e-6;
-    const double yTol = 10.0;
-
-    for (LineItem *li : candidates) {
-        if (!li->scene())
-            continue;   // 이미 씬에서 제거된 경우
-
-        const MyLine ln   = li->getLine();
-        QPointF      loc1 = doorDoubleWorldToLocal(ox, oy, c, s2, ln.start);
-        QPointF      loc2 = doorDoubleWorldToLocal(ox, oy, c, s2, ln.end);
-
-        bool swapped = false;
-        if (loc1.x() > loc2.x()) { qSwap(loc1, loc2); swapped = true; }
-
-        const double lx1 = loc1.x(), ly1 = loc1.y();
-        const double lx2 = loc2.x(), ly2 = loc2.y();
-
-        if (lx2 <= cutL + EPS || lx1 >= cutR - EPS)
-            continue;
-
-        const double lyMin = std::min(ly1, ly2);
-        const double lyMax = std::max(ly1, ly2);
-        if (lyMax < yLow - yTol || lyMin > yHigh + yTol)
-            continue;
-
-        const MyVector wSmall = swapped ? ln.end   : ln.start;
-        const MyVector wLarge = swapped ? ln.start : ln.end;
-
-        if (lx1 >= cutL - EPS && lx2 <= cutR + EPS) {
-            stack->push(new RemoveEntityCommand(m_scene, li));
-        } else if (lx1 < cutL && lx2 > cutR) {
-            MyVector cutLv = doorDoubleInterp(ox, oy, c, s2, lx1, ly1, lx2, ly2, cutL);
-            MyVector cutRv = doorDoubleInterp(ox, oy, c, s2, lx1, ly1, lx2, ly2, cutR);
-            LineItem *lp = new LineItem(wSmall, cutLv);
-            LineItem *rp = new LineItem(cutRv, wLarge);
-            copyDoorDoubleLineAppearance(lp, li);
-            copyDoorDoubleLineAppearance(rp, li);
-            stack->push(new RemoveEntityCommand(m_scene, li));
-            stack->push(new AddEntityCommand(m_scene, lp));
-            stack->push(new AddEntityCommand(m_scene, rp));
-        } else if (lx1 < cutL) {
-            const bool     isP1 = swapped;
-            const MyVector mv   = doorDoubleInterp(ox, oy, c, s2, lx1, ly1, lx2, ly2, cutL);
-            stack->push(new ExtendEntityCommand(
-                li,
-                QPointF(isP1 ? ln.start.x : ln.end.x,
-                        isP1 ? ln.start.y : ln.end.y),
-                QPointF(mv.x, mv.y), isP1));
-        } else {
             const bool     isP1 = !swapped;
             const MyVector mv   = doorDoubleInterp(ox, oy, c, s2, lx1, ly1, lx2, ly2, cutR);
             stack->push(new ExtendEntityCommand(
@@ -1507,7 +1426,7 @@ bool PlanDoorDoubleTool::isMLCompatibleDirection(
     const QList<QGraphicsItem *> items = m_scene->items();
     for (QGraphicsItem *gi : items) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != groupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
         const MyLine ln = li->getLine();
@@ -1546,7 +1465,7 @@ double PlanDoorDoubleTool::computeWallPositionDelta(
     const QList<QGraphicsItem *> sceneItems = m_scene->items();
     for (QGraphicsItem *gi : sceneItems) {
         LineItem *li = dynamic_cast<LineItem *>(gi);
-        if (!li) continue;
+        if (!li || OpeningTrim::isInsideBlock(li)) continue;   // 블록 안 선은 벽이 아님
         if (li->data(ML_DATA_GROUP_ID).toString() != s_wallGroupId) continue;
         if (li->data(ML_DATA_ROLE).toString() == "center") continue;
 

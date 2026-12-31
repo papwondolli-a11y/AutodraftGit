@@ -22,6 +22,7 @@ LineItem::LineItem(const MyVector &start, const MyVector &end,QGraphicsItem *par
 CadItem *LineItem::clone() const {
     auto *item = new LineItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     // ML 태그 복사 (group ID 는 복사 측에서 재매핑)
     const QString gid = data(ML_DATA_GROUP_ID).toString();
@@ -36,13 +37,7 @@ CadItem *LineItem::clone() const {
 
 LineItem::LineItem(const MyLine &line, QGraphicsItem *parent)
     : CadItem(parent), m_data(line) {
-    // 그립 생성 (0:Start, 1:End, 2:Mid)
-    m_startGrip = new GripItem(0, this);
-    m_endGrip = new GripItem(1, this);
-    m_midGrip = new GripItem(2, this);
-
-    updateGrips();
-    setGripsVisible(false);
+    // 그립은 선택해서 보일 때만 만든다 (setGripsVisible)
 }
 
 QRectF LineItem::boundingRect() const {
@@ -100,14 +95,17 @@ void LineItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         dashPen.setCosmetic(true);
         dashPen.setWidthF(1.0);
         dashPen.setStyle(Qt::DashLine);
+        if (!showWeight)
+            HairlinePen::apply(dashPen, painter->transform());
         painter->setPen(dashPen);
-        painter->drawLine(QPointF(0, 0), localEnd);
+        HairlinePen::drawLine(painter, QPointF(0, 0), localEnd);
 
         painter->restore();
     }
 
     painter->setPen(currentPen);
-    painter->drawLine(QPointF(0, 0), localEnd);
+    // 수평·수직선은 화면 픽셀 한 줄에 맞춰 그린다(그리는 자리만 최대 반 픽셀)
+    HairlinePen::drawLine(painter, QPointF(0, 0), localEnd);
     painter->restore();
 }
 
@@ -177,6 +175,18 @@ void LineItem::applyGripMove(int index, const MyVector &pos) {
     update();
 }
 
+bool LineItem::copyShapeFrom(const CadItem *other) {
+    const LineItem *o = dynamic_cast<const LineItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    m_isShapeValid = false;
+    updateGrips();
+    update();
+    return true;
+}
+
 QPainterPath LineItem::getGhostShape(int index, const MyVector &pos) const {
     QPainterPath path;
     MyVector s = m_data.start;
@@ -228,12 +238,23 @@ void LineItem::updateGrips() {
 }
 
 void LineItem::setGripsVisible(bool visible) {
-    if (m_startGrip)
-        m_startGrip->setVisible(visible);
-    if (m_endGrip)
-        m_endGrip->setVisible(visible);
-    if (m_midGrip)
-        m_midGrip->setVisible(visible);
+    // 숨길 때는 지운다: 객체마다 그립을 달고 있으면 큰 도면에서 객체 찾기·열기가 느려짐
+    if (!visible) {
+        delete m_startGrip;
+        delete m_endGrip;
+        delete m_midGrip;
+        m_startGrip = m_endGrip = m_midGrip = nullptr;
+        return;
+    }
+    if (!m_startGrip) {
+        m_startGrip = new GripItem(0, this);
+        m_endGrip = new GripItem(1, this);
+        m_midGrip = new GripItem(2, this);
+        updateGrips();
+    }
+    m_startGrip->setVisible(true);
+    m_endGrip->setVisible(true);
+    m_midGrip->setVisible(true);
 }
 
 void LineItem::setLine(const MyLine &line) {

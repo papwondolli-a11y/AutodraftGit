@@ -51,6 +51,10 @@ public:
     // 전역 중심선 레이어 (빈 문자열 = 현재 레이어 사용)
     static QString s_centerLineLayer;
 
+    // 지금 도면에 맞는 중심선 레이어를 s_centerLineLayer 에 넣는다. 보통은 모든 도면이 같은 값을
+    // 쓰지만, 레이어 이름을 바꾼 도면은 그 도면만의 이름을 가진다 (도면창을 바꿀 때 부른다).
+    static void syncCenterLineLayer(MyGraphicsScene *scene);
+
 private:
     IAppContext *m_ctx;
 

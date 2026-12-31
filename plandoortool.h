@@ -77,7 +77,8 @@ public:
     static QList<QGraphicsItem*> buildGeometry(const DoorBuildParams &p, IAppContext *ctx);
 
     // 도어 삭제 시 트림된 벽선을 원래대로 복원 (좌·우 조각 병합)
-    static void restoreWallOpening(MyGraphicsScene *scene,
+    // 돌려주는 값 = 이어 붙인 벽선 수 (0 = 이 자리에 이을 벽이 없음)
+    static int restoreWallOpening(MyGraphicsScene *scene,
                                    const QString &wallGroupId,
                                    double ox, double oy, double c, double s2,
                                    double H,
@@ -144,10 +145,6 @@ private:
     void      addWallClosingLines(double ox, double oy, double c, double s2,
                                   double wallNearLy, double wallFarLy, bool flipY,
                                   const QString &doorUuid, QUndoStack *stack);
-    void      trimGeneralLines(const QList<LineItem *> &candidates,
-                               double ox, double oy, double c, double s2,
-                               double yLow, double yHigh,
-                               QUndoStack *stack);
 
     static double  s_h;
     static double  s_v;

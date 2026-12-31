@@ -20,6 +20,7 @@ public:
 
     void activate(MyGraphicsScene *scene) override;
     void deactivate() override;
+    void onUndoApplied() override; // 취소돼 사라진 객체를 놓음
 
     void mousePress(QPointF pos, Qt::MouseButton button) override;
     void mouseMove(QPointF pos) override;
@@ -55,6 +56,12 @@ private:
     bool m_isBoxSelecting;
     QPointF m_firstCorner;
     std::vector<CadItem *> m_cuttingEdges;
+    // 절단면이던 객체를 잘라 조각으로 바꾼 기록. 자르기를 취소하면 원래 객체를 절단면으로 되돌린다.
+    struct ReplacedEdge {
+        CadItem *original;
+        CadItem *piece;   // 새 조각 중 하나 (이것이 도면에서 빠지면 취소된 것)
+    };
+    std::vector<ReplacedEdge> m_replacedEdges;
     bool m_selectAllMode;
 
     // 가상 라인(Fence) 선택을 위한 멤버 변수

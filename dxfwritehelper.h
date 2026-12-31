@@ -26,4 +26,10 @@ inline void writeGC(QTextStream& out, int code, int val) {
     out << code << "\n" << val << "\n";
 }
 
+/// AutoDraft 가 저장한 지시선 표시. 다시 읽을 때 정점을 고치지 않게 한다 (LEADER 엔티티 끝에 쓴다).
+inline void writeLeaderAsIs(QTextStream& out) {
+    writeGC(out, 1001, QString("AUTODRAFT"));
+    writeGC(out, 1000, QString("LEADER_AS_IS"));
+}
+
 #endif // DXFWRITEHELPER_H

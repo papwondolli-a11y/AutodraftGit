@@ -1,4 +1,5 @@
 #include "radialdimensionitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "polylineitem.h"
@@ -21,6 +22,7 @@ RadialDimensionItem::~RadialDimensionItem() {}
 CadItem *RadialDimensionItem::clone() const {
     auto *item = new RadialDimensionItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -128,7 +130,7 @@ void RadialDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsIte
         }
     }
 
-    painter->drawLine(lineStart.toPointF(), lineEnd.toPointF());
+    HairlinePen::drawLine(painter, lineStart.toPointF(), lineEnd.toPointF());
 
     // [수정] 접두어 하드코딩 제거 (prefix 변수 삭제)
     QString baseVal = QString::number(measurement, 'f', style.precision);

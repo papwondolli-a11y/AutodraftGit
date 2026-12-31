@@ -104,7 +104,9 @@ public:
   void setLinearUnit(LinearUnit u);
 
   LayerStyle getLayerStyle(const QString &layerName) const;
-  void renameLayerStyle(const QString &oldName, const QString &newName);
+  // 레이어 묶음·색 기억·객체·치수 스타일의 레이어 이름을 바꾼다.
+  // 새 이름의 묶음이 이미 있어서 둘을 합쳤으면 true (LayerRename::apply 가 부른다)
+  bool renameLayer(const QString &oldName, const QString &newName);
   void removeLayerStyle(const QString &layerName);
 
   AbstractTool *currentTool() const;

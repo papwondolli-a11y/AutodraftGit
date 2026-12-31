@@ -379,7 +379,7 @@ void changeLayer(IAppContext *ctx, MyGraphicsScene *scene, CadItem *ci, const QS
         ctx->undoStack()->push(new ChangeLayerCommand(scene, ci, ci->layerName(), layer, ci->pen(), pen));
     } else {
         ci->setLayerName(layer);
-        ci->setPen(pen);
+        ci->applyLayerPen(pen);
         scene->reparentItemToLayer(ci, layer);
     }
 }

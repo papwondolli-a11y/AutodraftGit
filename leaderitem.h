@@ -21,6 +21,8 @@ public:
     QList<SnapPoint> getSnapPoints() const override;
     QList<QPointF> getGripPoints() const override;
     void applyGripMove(int index, const MyVector &pos) override;
+    // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+    bool copyShapeFrom(const CadItem *other) override;
     void setGripsVisible(bool visible) override;
 
     QMap<QString, QVariant> getProperties() const override;

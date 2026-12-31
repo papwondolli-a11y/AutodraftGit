@@ -57,6 +57,7 @@ SOURCES += \
     dxfmultileaderhandler.cpp \
     dxfgdthandler.cpp \
     dxfhatchhandler.cpp \
+    dxfoldshapes.cpp \
     dxfdispatcher.cpp \
     entityfactory.cpp \
     appcontext.cpp \
@@ -101,6 +102,7 @@ SOURCES += \
     mdithemesynccontroller.cpp \
     menudocksynccontroller.cpp \
     modifyentitycommand.cpp \
+    gripeditcommand.cpp \
     pickdistancetool.cpp \
     polylineitem.cpp \
     circletool.cpp \
@@ -213,6 +215,13 @@ SOURCES += \
     jointool.cpp \
     multilinetagutil.cpp \
     spacefinish.cpp \
+    openingtrim.cpp \
+    openingfollow.cpp \
+    holesectionfollow.cpp \
+    sceneextents.cpp \
+    canvasviewport.cpp \
+    scenelookup.cpp \
+    layerrename.cpp \
     spacefinishgroupbox.cpp \
     offsettool.cpp \
     offsetbothtool.cpp \
@@ -223,6 +232,7 @@ SOURCES += \
     fillettool.cpp \
     advancedboundaryfinder.cpp \
     boundaryfinder.cpp \
+    hairlinepen.cpp \
     hatchitem.cpp \
     hatchtool.cpp \
     hatchpatternmanager.cpp \
@@ -341,6 +351,28 @@ SOURCES += \
     gearprofile.cpp \
     gearsection.cpp \
     gearsectiondims.cpp \
+    ksparallelkeyway.cpp \
+    vpulleygroovedata.cpp \
+    pulleysection.cpp \
+    pulleysectiondims.cpp \
+    pulleypreview.cpp \
+    pulleydialog.cpp \
+    pulleytool.cpp \
+    retainingringdata.cpp \
+    retainingringshape.cpp \
+    retainingringpreview.cpp \
+    retainingringdialog.cpp \
+    retainingringtool.cpp \
+    layerselectbox.cpp \
+    steelsectiondata.cpp \
+    steelsectionshape.cpp \
+    steelsectionpreview.cpp \
+    steelsectiondialog.cpp \
+    steelsectiontool.cpp \
+    coilspringshape.cpp \
+    coilspringpreview.cpp \
+    coilspringdialog.cpp \
+    coilspringtool.cpp \
     smartdimensiontool.cpp \
     autodimensioner.cpp \
     gearpreview.cpp \
@@ -430,6 +462,7 @@ HEADERS += \
     dxfmultileaderhandler.h \
     dxfgdthandler.h \
     dxfhatchhandler.h \
+    dxfoldshapes.h \
     dxfdispatcher.h \
     entityfactory.h \
     appcontext.h \
@@ -476,6 +509,7 @@ HEADERS += \
     mdithemesynccontroller.h \
     menudocksynccontroller.h \
     modifyentitycommand.h \
+    gripeditcommand.h \
     pickdistancetool.h \
     polylineitem.h \
     circletool.h \
@@ -599,6 +633,13 @@ HEADERS += \
     jointool.h \
     multilinetagutil.h \
     spacefinish.h \
+    openingtrim.h \
+    openingfollow.h \
+    holesectionfollow.h \
+    sceneextents.h \
+    canvasviewport.h \
+    scenelookup.h \
+    layerrename.h \
     spacefinishgroupbox.h \
     offsettool.h \
     offsetbothtool.h \
@@ -732,6 +773,28 @@ HEADERS += \
     gearprofile.h \
     gearsection.h \
     gearsectiondims.h \
+    ksparallelkeyway.h \
+    vpulleygroovedata.h \
+    pulleysection.h \
+    pulleysectiondims.h \
+    pulleypreview.h \
+    pulleydialog.h \
+    pulleytool.h \
+    retainingringdata.h \
+    retainingringshape.h \
+    retainingringpreview.h \
+    retainingringdialog.h \
+    retainingringtool.h \
+    layerselectbox.h \
+    steelsectiondata.h \
+    steelsectionshape.h \
+    steelsectionpreview.h \
+    steelsectiondialog.h \
+    steelsectiontool.h \
+    coilspringshape.h \
+    coilspringpreview.h \
+    coilspringdialog.h \
+    coilspringtool.h \
     smartdimensiontool.h \
     autodimensioner.h \
     gearpreview.h \

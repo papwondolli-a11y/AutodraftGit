@@ -178,3 +178,10 @@ void DimLeaderTool::updateGhostPreview() {
 
     delete cloned;
 }
+
+// 고른 객체가 실행 취소로 사라지면 도구를 끝낸다
+void DimLeaderTool::onUndoApplied() {
+    if (!m_selectedDim || m_selectedDim->scene())
+        return;
+    onCancel();
+}

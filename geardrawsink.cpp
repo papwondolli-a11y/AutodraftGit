@@ -1,4 +1,5 @@
 #include "geardrawsink.h"
+#include "arcitem.h"
 #include "boltgeometry.h"
 #include "circleitem.h"
 #include "lineitem.h"
@@ -55,6 +56,16 @@ void GearItemSink::circle(const QPointF &c, double r, LineKind k)
     m_items.append(ci);
 }
 
+void GearItemSink::arc(const QPointF &c, double r, double startDeg, double spanDeg, LineKind k)
+{
+    // MyArc 는 시작각 0~360, 벌림각 반시계(+) → 시계 방향이면 끝을 시작으로 바꾼다
+    double s = (spanDeg >= 0.0 ? startDeg : startDeg + spanDeg) + m_angleDeg;
+    s = std::fmod(std::fmod(s, 360.0) + 360.0, 360.0);
+    ArcItem *ai = new ArcItem(MyArc(MyVector(map(c)), r, s, std::fabs(spanDeg)));
+    tag(ai, k);
+    m_items.append(ai);
+}
+
 void GearItemSink::polyline(const QPolygonF &pts, bool closed, LineKind k)
 {
     std::vector<MyVector> v;
@@ -93,7 +104,7 @@ void GearItemSink::hatch(const QPainterPath &path)
     QTransform t;
     t.translate(m_origin.x(), m_origin.y());
     t.rotate(m_angleDeg);
-    HatchItem *hi = new HatchItem(t.map(path), QStringLiteral("ANSI31"), m_hatchScale, 0.0);
+    HatchItem *hi = new HatchItem(t.map(path), m_hatchPattern, m_hatchScale, 0.0);
     tag(hi, LineKind::Outline);
     hi->setData(kGearHatchDataKey, m_hatchTag);
     m_items.append(hi);

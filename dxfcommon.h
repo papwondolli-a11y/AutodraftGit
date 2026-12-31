@@ -29,6 +29,9 @@ struct DxfDimStyle {
     QString fontName = "simplex";
 };
 
+// LeaderItem 에 붙이는 표시: 정점을 저장된 그대로 쓴다 (data(0)=핸들, data(1)=연결된 객체 핸들)
+const int kLeaderAsIsDataKey = 2;
+
 struct DxfEntityData {
     QString type;
     QString handle;
@@ -44,6 +47,13 @@ struct DxfEntityData {
     std::vector<MyVector> polyVertices;
     std::vector<double> polyBulges;
     bool isClosed = false;
+    // 옛 형식 POLYLINE·VERTEX·SOLID·3DFACE 의 값 (뜻은 dxfoldshapes.h)
+    int oldFlags = 0;                       // 그룹 70
+    int oldIndex[4] = {0, 0, 0, 0};         // 그룹 71~74
+    double oldBulge = 0.0;                  // VERTEX 그룹 42
+    QPointF oldCorner[4];                   // 그룹 10~13 / 20~23
+    QList<QList<int>> oldFaces;             // 다면체의 면마다 꼭짓점 번호
+    QString longText;                       // MTEXT 의 앞 조각들 (그룹 3)
     QString blockName;
     double scaleX = 1.0, scaleY = 1.0;
     int entitiesFollow = 0;
@@ -61,6 +71,18 @@ struct DxfEntityData {
     bool hasDimLim = false;
     bool hasDimTp = false;
     bool hasDimTm = false;
+    double dimScale = 0;        // 치수별 DIMSCALE 재정의 (XDATA DSTYLE 40), 0 = 없음
+    // 지시선으로 뺀 치수 글자 (XDATA AUTODRAFT DIM_LEADER), 꺾임점은 글자 중심(gc11)에서의 거리로 적는다
+    bool dimLeader = false;
+    double dimLeaderDx = 0;
+    double dimLeaderDy = 0;
+    bool dimHideArrow1 = false;
+    bool dimHideArrow2 = false;
+
+    // AutoDraft 가 저장한 지시선·기하공차 (AUTODRAFT XDATA)
+    bool   leaderAsIs = false;      // LEADER_AS_IS: 정점을 고치거나 가까운 객체에 붙이지 않는다
+    bool   gdtFrame   = false;      // GDT_FRAME: 삽입점 → 공차 틀 기준점 이동량과 회전각
+    double gdtFrameDx = 0, gdtFrameDy = 0, gdtFrameRot = 0;
     int dimPrecision = -1;
     int dimTdec = -1;
     int dimZin = -1;
@@ -73,6 +95,10 @@ struct DxfEntityData {
     bool isAttribute = false;
     QString attrTag;
     QString attrPrompt;
+    // 객체 색 (공통 헤더 AcDbEntity 부분에 있는 것만 읽는다)
+    int  colorAci = 256;            // gc62: 256=레이어 따름, 0=블록 따름, 1~255=색 번호
+    int  trueColor = -1;            // gc420: 0xRRGGBB (없으면 -1)
+    bool commonDone = false;        // 공통 헤더를 지나 종류별 부분에 들어왔는지
 
     int mlSection = 0;
     bool mlContentPosSet = false;
@@ -139,14 +165,19 @@ struct DxfEntityData {
         dimStyleName = "STANDARD";
         dimTol = 0; dimLim = 0; dimTp = 0; dimTm = 0;
         hasDimTol = false; hasDimLim = false; hasDimTp = false; hasDimTm = false;
-        dimPrecision = -1; dimTdec = -1;
+        dimScale = 0; dimPrecision = -1; dimTdec = -1;
+        dimLeader = false; dimLeaderDx = 0; dimLeaderDy = 0; dimHideArrow1 = false; dimHideArrow2 = false;
+        leaderAsIs = false; gdtFrame = false; gdtFrameDx = 0; gdtFrameDy = 0; gdtFrameRot = 0;
         dimZin = -1; dimTzin = -1;
         dimSe1 = -1; dimSe2 = -1; dimSd1 = -1; dimSd2 = -1;
         isHalfDim = false;
         isAttribute = false;
         attrTag = "";
         attrPrompt = "";
+        colorAci = 256; trueColor = -1; commonDone = false;
         polyVertices.clear(); polyBulges.clear(); isClosed = false;
+        oldFlags = 0; oldBulge = 0.0; oldFaces.clear(); longText.clear();
+        for (int i = 0; i < 4; ++i) { oldIndex[i] = 0; oldCorner[i] = QPointF(); }
         blockName = ""; scaleX = 1.0; scaleY = 1.0; extZ = 1.0; entitiesFollow = 0;
         mlSection = 0; mlContentPosSet = false; mlContentPos = MyVector();
         mlDoglegPos = MyVector(); mlArrowTip = MyVector(); mlPendingX = 0;

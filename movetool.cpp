@@ -4,11 +4,14 @@
 #include "halfview.h"
 #include "extrudefeature.h"
 #include "partplacement.h"
+#include "openingfollow.h"
+#include "borechamfer.h"
+#include "holesectionfollow.h"
+#include "projectionview.h"
 #include "sectionviewtool.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
-#include "projectionview.h"
 #include <cmath>
 #include <QScopedPointer>
 #include "gripitem.h"
@@ -479,6 +482,21 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
     }
   }
 
+  // 통째로 옮기는 문·창: 놓인 자리 기록도 따라가게 (속성창에서 고칠 때 옛 자리로 돌아가지 않게, 2026-12-31)
+  if (!m_isCopyMode)
+    OpeningFollow::moved(m_scene, OpeningFollow::wholeOpenings(m_scene, topItems), delta,
+                         ctx ? ctx->undoStack() : nullptr);
+  // 통째로 옮기는 구멍 단면: 자리 표시도 (단면을 다시 그릴 때·3D 가 구멍을 뚫을 때 읽는 값)
+  QList<QGraphicsItem *> movedSections;
+  if (!m_isCopyMode) {
+    QList<CadItem *> movers = topItems;
+    for (QSet<QGraphicsItem *>::const_iterator it = hiddenSketch.constBegin(); it != hiddenSketch.constEnd(); ++it)
+      if (CadItem *ci = dynamic_cast<CadItem *>(*it))
+        movers << ci;
+    movedSections = HoleSectionFollow::wholeSections(m_scene, movers);
+    HoleSectionFollow::moved(movedSections, delta, ctx ? ctx->undoStack() : nullptr);
+  }
+
   for (int i = 0; i < topItems.size(); ++i) {
     CadItem *cadItem = topItems.at(i);
     if (!cadItem)
@@ -572,6 +590,12 @@ void MoveTool::executeMoveOrCopy(const MyVector &deltaIn) {
     wholeIds << follow.viewIds;
     HalfView::refreshMovedHoles(ctx, m_scene, movedAll, wholeIds, delta.toPointF());
   }
+  // 구멍 단면을 옮겼으면 부품 해칭의 구멍 자리·투상도 숨은선도 새 자리로 (부품째 옮긴 것이면 모양이 그대로)
+  if (!movedSections.isEmpty() && !follow.rigid)
+    ProjectionView::syncHoleLinks(ctx, m_scene);
+  // 구멍 면 모따기·구멍 모서리 R·C: 판과 구멍을 따로 옮겨 어긋난 기록을 맞춤
+  if (!m_isCopyMode)
+    BoreChamfer::settle(ctx, m_scene, delta.toPointF());
 
   // 복사한 스케치 자리에 같은 값의 돌출·파내기
   ExtrudeFeature::copySketches(ctx, m_scene, copiedSketches,

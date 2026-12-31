@@ -20,6 +20,8 @@ public:
     QList<SnapPoint> getSnapPoints() const override;
     QList<QPointF> getGripPoints() const override;
     void applyGripMove(int index, const MyVector &pos) override;
+    // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+    bool copyShapeFrom(const CadItem *other) override;
     QPainterPath getGhostShape(int index, const MyVector &pos) const override;
     double distanceTo(const MyVector &pos) const override;
 
@@ -50,9 +52,12 @@ public:
 
     QMap<QString, QVariant> getProperties() const override;
     bool setProperty(const QString &key, const QVariant &value) override;
+    void renameLayer(const QString &oldName, const QString &newName) override;
 
     const MyHole &holeData() const { return m_data; }
     void setHoleData(const MyHole &data);
+    // 지금 화면에 보이는 모양을 일반 원·호로 만든다 (DXF/DWG 저장용, 받은 쪽이 지운다)
+    QList<CadItem *> plainShapes() const;
     // 반쪽 보기의 대칭선에 걸친 구멍: 남는 쪽만 그림 — 구멍 설정의 "표시 범위"(오른쪽/왼쪽)와 같은 표시를 화면에서만 바꿈
     //   (규격의 표시 범위 값은 그대로, 저장 안 함). f = 구멍 중심에서 대칭선까지 거리(남는 쪽 +), n = 남는 쪽 방향(단위)
     void setHalfClip(bool on, double f = 0.0, const QPointF &n = QPointF());
@@ -72,6 +77,8 @@ private:
     void drawCircleOrHalf(QPainter *painter, const QPointF &c, double r) const;
     // 반지름 r 인 원에서 그릴 호 (Qt 각도). 반환: 0 = 안 그림, 1 = 호, 2 = 온전한 원
     int visibleArc(double r, double &startDeg, double &spanDeg) const;
+    // plainShapes 의 원 하나: layer 가 비면 구멍 자신의 레이어와 색을 쓴다
+    void addPlainCircle(QList<CadItem *> &shapes, double r, const QString &layer, bool thread) const;
     void addCircleOrHalf(QPainterPath &path, const QPointF &c, double r) const;
 
     MyHole m_data;

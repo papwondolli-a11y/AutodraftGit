@@ -299,8 +299,9 @@ public:
     // 단독 돌출 등록 (zStart = 시작 Z, symmetric = 가운데 대칭)
     // 새 단독 돌출과 같은 공간을 찾는 기존 단독 돌출 기록을 지움 (지운 판 자리에 다시 그렸을 때 겹침 방지)
     //   skipBool = 부품 합치기에 쓰인 판(A·B)은 지우지 않음 (돌기·파내기 등록에서 부를 때)
+    //   keep = 지우면 안 되는 판 (파내는 주인 판 — 판 전체를 파면 모양이 같아 주인 판이 지워졌음)
     static void removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region,
-                                     bool skipBool = false);
+                                     bool skipBool = false, const QStringList &keep = QStringList());
     // 같은 공간을 다시 돌출해 지운 옛 판(oldIds, 지우기 전 기록 = before)의 부품 합치기 연결을 새 판(newId)으로 옮김 (undo 가능)
     //   — 합친 판 A 를 다시 돌출하면 B 판·회전체 배치의 BoolInto 가 없는 판을 가리켜 다시 합칠 수도 없던 문제 (2026-12-06)
     static void relinkBool(MyGraphicsScene *scene, QUndoStack *undo, const QMap<QString, SymbolInfo> &before,

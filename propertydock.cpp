@@ -34,6 +34,7 @@
 #include "mygraphicsscene.h"
 #include "planarchdata.h"
 #include "plandoortool.h"
+#include "openingfollow.h"
 #include "spacefinish.h"
 #include "plandoorsimpletool.h"
 #include "plandoordoubletool.h"
@@ -1118,7 +1119,7 @@ void PropertyDock::onLayerChanged(const QString &layerName) {
                         changedScene = scene;
                     } else {
                         ci->setLayerName(layerName);
-                        ci->setPen(pen);
+                        ci->applyLayerPen(pen);
                         scene->reparentItemToLayer(ci, layerName);
                     }
                 }
@@ -1314,12 +1315,17 @@ void PropertyDock::onPropertyChanged(int row, int column) {
                 }
             }
 
-            // [수정] "Content"는 화면에 합쳐진 문자열이 표시되는 키라서, undo용 예전 값도
-            // 합쳐지기 전 순수값(RawValue)에서 가져와야 undo 시 중복 표기가 재발하지 않는다.
+            // [수정] "Content"는 화면에 합쳐진 문자열이 표시되는 키라서, undo용 예전 값은
+            // 합쳐지기 전 값에서 가져와야 undo 시 중복 표기가 재발하지 않는다.
             // RawValue가 없는 객체(지시선·문자 등)는 Content 자체가 순수값이다 — 없는 키를 읽으면
             // 빈 값이 저장돼 undo 시 텍스트가 사라진다.
             const QMap<QString, QVariant> oldProps = ci->getProperties();
-            QString oldKey = (key == "Content" && oldProps.contains("RawValue")) ? "RawValue" : key;
+            // 치수의 되돌릴 값은 실제로 저장된 글자(Text, 자동 측정이면 빈 값)여야 한다.
+            // RawValue 는 자동 측정 숫자까지 채운 표시용이라, 되돌리면 고정 글자가 되어 버렸다.
+            const bool isDimContent = key == "Content" && oldProps.contains("RawValue");
+            if (isDimContent && value == oldProps.value("RawValue").toString())
+                continue; // 바뀐 것이 없음 — 자동 측정값을 고정 글자로 만들지 않는다
+            const QString oldKey = isDimContent ? QStringLiteral("Text") : key;
             QVariant oldValue = oldProps.value(oldKey);
 
             // [추가] BOXTEXT 박스가 있는 글자면 변경 전 박스를 기억해 두었다가
@@ -1690,6 +1696,12 @@ void PropertyDock::onSymbolSpinboxFinished()
             reg->registerSymbol(m_currentGroupId, newInfo);
         return;
     }
+
+    // 칸을 눌렀다가 값을 바꾸지 않고 나가도 이 함수가 불린다 → 다시 그리지 않는다
+    //   (칸은 정수로 보여 주므로 저장된 값도 반올림해서 비교)
+    if (oldInfo.props.contains(key) &&
+        qAbs(newVal - qRound64(oldInfo.props.value(key).toDouble())) < 1e-9)
+        return;
 
     // 쌍여닫이: 문1/문2 너비 편집 시 전체 폭(H = H1+H2)을 함께 갱신
     // (H 는 벽 트림/래치 끝점 조정 로직에서 공통으로 사용됨)
@@ -2314,31 +2326,9 @@ void PropertyDock::onDeleteSymbol()
         stack->push(new RemoveEntityCommand(scene, closingLines.at(i)));
 
     // 2. 벽 복원 (wallGroupId 가 있는 도어/창문)
-    const QString wallGroupId = info.props.value("wallGroupId").toString();
-    if (!wallGroupId.isEmpty()) {
-        const double ox        = info.props.value("ox").toDouble();
-        const double oy        = info.props.value("oy").toDouble();
-        const double angleDeg  = info.props.value("angleDeg").toDouble();
-        const double c         = std::cos(qDegreesToRadians(angleDeg));
-        const double s2        = std::sin(qDegreesToRadians(angleDeg));
-        const double trimYLow  = info.props.value("trimYLow").toDouble();
-        const double trimYHigh = info.props.value("trimYHigh").toDouble();
-        // 도어(외여닫이·쌍여닫이·양방향여닫이·양방쌍여닫이)는 H, 창문은 W 가 개구부 너비
-        const bool isDoorType = info.type == "PlanDoor" || info.type == "PlanDoorDouble" ||
-                               info.type == "PlanDoorBiSwing" || info.type == "PlanDoorDoubleBiSwing" ||
-                               info.type == "PlanRevolvingDoor" || PlanDoorSimpleTool::isSimpleSymbolType(info.type);
-        const double openingW  = isDoorType
-                                 ? info.props.value("H").toDouble()
-                                 : info.props.value("W").toDouble();
-
-        PlanDoorTool::restoreWallOpening(
-            scene, wallGroupId,
-            ox, oy, c, s2,
-            openingW, trimYLow, trimYHigh,
-            stack,
-            info.props.value("SpaceExtL").toDouble(),
-            info.props.value("SpaceExtR").toDouble());
-    }
+    //    도어(외여닫이·쌍여닫이·양방향여닫이·양방쌍여닫이 등)는 H, 창문은 W 가 개구부 너비
+    OpeningFollow::restoreWall(scene, info,
+                               info.props.value(info.type == "PlanWindow" ? "W" : "H").toDouble(), stack);
 
     // 3. 도어 기하학 아이템 제거
     for (int i = 0; i < doorItems.size(); ++i)

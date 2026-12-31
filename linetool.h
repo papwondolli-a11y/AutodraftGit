@@ -17,6 +17,7 @@ public:
 
   void activate(MyGraphicsScene *scene) override;
   void deactivate() override;
+  void onUndoApplied() override; // 취소돼 사라진 객체를 놓음
 
   void mousePress(QPointF pos, Qt::MouseButton button) override;
   void mouseMove(QPointF pos) override;
@@ -38,6 +39,7 @@ private:
   void finishLine();
   void cancelDrawing();
   bool undoLastSegment();
+  bool lastCommandAdded(const QGraphicsItem *item) const;
   void closeLoop();
 
 private:

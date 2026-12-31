@@ -33,6 +33,8 @@ CadItem* DxfLeaderHandler::restore(const DxfEntityData& data,
     if (!data.associatedHandle.isEmpty()) {
         item->setData(1, data.associatedHandle);
     }
+    if (item && data.leaderAsIs)
+        item->setData(kLeaderAsIsDataKey, true);
 
     return item;
 }
@@ -43,12 +45,10 @@ CadItem* DxfLeaderHandler::restore(const DxfEntityData& data,
 
 bool DxfLeaderHandler::canExport(CadItem* item) const
 {
-    LeaderItem* li = dynamic_cast<LeaderItem*>(item);
-    if (!li) return false;
-    // LeaderItems that have data(1) set hold a TOLERANCE handle — they are
-    // part of a LEADER+TOLERANCE pair and are already exported by DxfGdtHandler.
-    // Exporting them here too would produce duplicate LEADER lines.
-    return li->data(1).toString().isEmpty();
+    // 기하공차·데이텀에 딸린 지시선은 가져올 때 그 객체에 합쳐져 도면에 남지 않는다
+    // (DxfManager::postProcessEntities). 도면에 있는 LeaderItem 은 모두 따로 있는 지시선이다.
+    // data(1) 은 글자(MTEXT)와 연결된 지시선에도 들어 있으므로 저장 여부를 가르는 데 쓰면 안 된다.
+    return dynamic_cast<LeaderItem*>(item) != nullptr;
 }
 
 void DxfLeaderHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manager)
@@ -75,6 +75,7 @@ void DxfLeaderHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* ma
         if (!msH.isEmpty()) writeGC(out, 330, msH);
         writeGC(out, 100, QString("AcDbEntity"));
         writeGC(out, 8,   layer);
+        manager->writeItemColor(out);
         writeGC(out, 100, QString("AcDbLeader"));
         writeGC(out, 3,   QString("Standard"));
         writeGC(out, 71,  1);               // 화살촉 플래그
@@ -101,6 +102,7 @@ void DxfLeaderHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* ma
         writeGC(out, 211, hdir_x); writeGC(out, 221, 0.0); writeGC(out, 231, 0.0);
         writeGC(out, 212, 0.0); writeGC(out, 222, 0.0); writeGC(out, 232, 0.0);
         writeGC(out, 213, 0.0); writeGC(out, 223, 0.0); writeGC(out, 233, 0.0);
+        writeLeaderAsIs(out);
 
         // --- MTEXT 엔티티 ---
         writeGC(out, 0,   QString("MTEXT"));
@@ -111,6 +113,7 @@ void DxfLeaderHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* ma
         if (!msH.isEmpty()) writeGC(out, 330, msH);
         writeGC(out, 100, QString("AcDbEntity"));
         writeGC(out, 8,   layer);
+        manager->writeItemColor(out);
         writeGC(out, 100, QString("AcDbMText"));
         writeGC(out, 10,  d.points.last().x);
         writeGC(out, 20,  d.points.last().y);
@@ -152,5 +155,6 @@ void DxfLeaderHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* ma
         writeGC(out, 211, hdir_x); writeGC(out, 221, 0.0); writeGC(out, 231, 0.0);
         writeGC(out, 212, 0.0); writeGC(out, 222, 0.0); writeGC(out, 232, 0.0);
         writeGC(out, 213, 0.0); writeGC(out, 223, 0.0); writeGC(out, 233, 0.0);
+        writeLeaderAsIs(out);
     }
 }

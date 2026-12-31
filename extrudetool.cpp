@@ -859,3 +859,10 @@ void ExtrudeTool::clearPreview()
 {
     ExtrudeTargets::removePreview(m_scene, m_preview);
 }
+
+// 고른 객체가 실행 취소로 사라지면 경계 목록에서 뺀다
+void ExtrudeTool::onUndoApplied() {
+    // m_clicked 는 m_selected 의 일부이므로 같은 객체가 함께 빠진다
+    dropRemovedItems(m_clicked);
+    dropRemovedItems(m_selected);
+}

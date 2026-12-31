@@ -66,10 +66,17 @@ void FileOpenCommand::execute() {
       m_ctx->fileManager()->loadDrawing(filePath, sub->scene(), false, progress);
 
   if (loaded) {
+    const bool partial = m_ctx->fileManager()->lastLoadPartial();
     sub->setWindowTitle(QFileInfo(filePath).fileName());
-    sub->setProperty("filePath", filePath);
+    // 일부만 읽힌 도면에는 경로를 붙이지 않는다 → Ctrl+S 가 원래 파일을 덮어쓰지 않고 새 이름을 묻는다
+    if (!partial)
+      sub->setProperty("filePath", filePath);
     m_ctx->showStatusText(tr("Opened: %1").arg(filePath));
     m_ctx->addToRecentFiles(filePath);
+    if (partial)
+      QMessageBox::warning(parent, tr("도면 열기"),
+                           tr("파일의 일부가 손상되어 읽을 수 있는 부분만 열었습니다.\n"
+                              "원래 파일은 그대로 두며, 저장할 때 새 이름을 묻습니다."));
 
     // [추가] 방금 막 열린 '그 윈도우(sub)'의 언두 스택만 안전하게 비웁니다.
     if (sub->undoStack()) {
@@ -274,7 +281,8 @@ void FileDxfImportCommand::execute() {
       // 가져온 도형 전체가 보이도록 자동으로 줌 익스텐트(Zoom All) 실행
       if (sub->view())
           sub->view()->zoomAll();
-      QMessageBox::information(sub, tr("성공"), tr("DXF 파일을 성공적으로 불러왔습니다."));
+      QMessageBox::information(sub, tr("성공"),
+          DxfManager::importDoneText(tr("DXF 파일을 성공적으로 불러왔습니다."), manager.skippedSummary()));
   } else {
       QMessageBox::warning(sub, tr("실패"), tr("DXF 파일 불러오기에 실패했습니다."));
   }
@@ -348,7 +356,8 @@ void FileDwgImportCommand::execute() {
         // 가져온 도형 전체가 보이도록 자동으로 줌 익스텐트(Zoom All) 실행
         if (sub->view())
             sub->view()->zoomAll();
-        QMessageBox::information(sub, tr("성공"), tr("DWG 파일을 성공적으로 불러왔습니다."));
+        QMessageBox::information(sub, tr("성공"),
+            DxfManager::importDoneText(tr("DWG 파일을 성공적으로 불러왔습니다."), importer.skippedSummary()));
     } else {
         QMessageBox::warning(sub, tr("실패"),
             tr("DWG 파일 불러오기에 실패했습니다.\n%1").arg(errorMessage));
@@ -548,7 +557,8 @@ void FileBatchPrintCommand::execute() {
       DxfManager dxfManager(this);
       loaded = dxfManager.importFromDxf(filePath, tempWindow->scene());
     } else {
-      loaded = m_ctx->fileManager()->loadDrawing(filePath, tempWindow->scene());
+      loaded = m_ctx->fileManager()->loadDrawing(filePath, tempWindow->scene())
+               && !m_ctx->fileManager()->lastLoadPartial(); // 일부만 읽힌 도면은 출력하지 않는다
     }
 
     if (loaded) {

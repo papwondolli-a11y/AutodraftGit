@@ -117,5 +117,6 @@ bool AcadrustImporter::importFromDwg(const QString &dwgPath, MyGraphicsScene *sc
             *errorMessage = tr("변환된 DXF를 가져오지 못했습니다.");
         return false;
     }
+    m_skipped = manager.skippedSummary();
     return true;
 }

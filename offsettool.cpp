@@ -318,6 +318,7 @@ void OffsetTool::executeOffset(const QPointF &sidePoint) {
   if (newItem) {
     if (CadItem *ci = dynamic_cast<CadItem *>(newItem)) {
       ci->setLayerName(m_selectedItem->layerName());
+      ci->copyColorFrom(m_selectedItem);
       // 다중선 선을 오프셋하면 ROLE/SPACING 은 유지하되 독립 그룹(새 UUID)으로 둔다
       QMap<QString, QString> gidRemap;
       MultilineTagUtil::copyTagsWithNewGroup(m_selectedItem, ci, gidRemap);
@@ -623,4 +624,16 @@ void OffsetTool::hideGripsOfSelectedItems() {
       }
     }
   }
+}
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void OffsetTool::onUndoApplied() {
+    if (!m_selectedItem || m_selectedItem->scene())
+        return;
+    m_selectedItem = nullptr;
+    m_halfDistance = false;
+    if (m_currentState == State_WaitingForSide)
+        m_currentState = State_SelectingObject;
+    clearOverlay();
+    updatePrompt();
 }

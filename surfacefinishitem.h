@@ -21,6 +21,8 @@ public:
     QList<SnapPoint>  getSnapPoints() const override;
     QList<QPointF>    getGripPoints() const override;
     void              applyGripMove(int index, const MyVector &pos) override;
+    // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+    bool copyShapeFrom(const CadItem *other) override;
     QPainterPath      getGhostShape(int index, const MyVector &pos) const override;
 
     double       distanceTo(const MyVector &pos) const override;
@@ -41,9 +43,12 @@ public:
 
     QMap<QString, QVariant> getProperties() const override;
     bool setProperty(const QString &key, const QVariant &value) override;
+    void renameLayer(const QString &oldName, const QString &newName) override;
     void setGripsVisible(bool visible) override;
 
     const SurfaceFinishData &surfaceFinishData() const { return m_data; }
+    // 지금 화면에 보이는 모양을 일반 선·원·채움·글자로 만든다 (DXF/DWG 저장용, 받은 쪽이 지운다)
+    QList<CadItem *> plainShapes() const;
 
     // 씬에 추가되기 전 고스트 미리보기를 위한 강제 스케일 주입
     void setOverrideScale(double scale) { m_overrideScale = scale; }
@@ -61,6 +66,12 @@ private:
 
     bool   isFlipped() const;      // 회전각이 90~270도 구간이면 좌우 반전
     double getDrawRotation() const;
+    // 값 문자의 글꼴: base 의 글꼴만 바꾼다 (크기는 부르는 쪽이 정한다)
+    QFont valueFont(const QFont &base, const QString &styleFamily) const;
+    // plainShapes 용: 레이어와 색을 정해 목록에 넣는다
+    void addPlain(QList<CadItem *> &shapes, CadItem *shape, const QString &layer) const;
+    // plainShapes 용: 값 문자 한 줄. px = 글자 크기, centerDown = 기준점에서 줄 가운데까지 아래쪽 거리
+    void addPlainText(QList<CadItem *> &shapes, const QString &text, QFont font, double px, double centerDown) const;
     QString displayLine1() const; // Ra 값(또는 구기호 등급명) 표시 문자열
 
     // 로컬(회전 전) 좌표계 기준 주요 지점들

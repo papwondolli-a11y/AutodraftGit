@@ -1,4 +1,5 @@
 #include "dxfmanager.h"
+#include "sceneextents.h"
 #include "dxfdispatcher.h"
 #include "mygraphicsscene.h"
 #include "entityfactory.h"
@@ -20,6 +21,9 @@
 #include "gdtitem.h"
 #include "leaderitem.h"
 #include "blockitem.h"
+#include "holeitem.h"
+#include "surfacefinishitem.h"
+#include "dxfoldshapes.h"
 #include "datumitem.h"
 #include "basedimensionitem.h"
 #include "mymath.h"
@@ -40,6 +44,56 @@
 #include <QFont>
 #include <cmath>
 #include <climits>
+
+// AutoCAD 색 번호표(1~255)의 색. 7번은 여기서 흰색이고, 테마에 따른 검정은 aciToColor 가 정한다.
+//   10~249: 10의 자리가 색상(15° 간격 24단계), 1의 자리가 밝기.
+//           1의 자리 0,2,4,6,8 = 밝기 100,80,60,50,30%, 홀수는 같은 밝기의 옅은 색(흰색과 반씩 섞음).
+//   250~255: 회색 6단계.
+static QColor aciPaletteColor(int aci)
+{
+    static const QRgb kBasic[] = {
+        0xFFFFFF, 0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF,
+        0x0000FF, 0xFF00FF, 0xFFFFFF, 0x808080, 0xC0C0C0 };
+    static const int kGray[]    = { 51, 91, 132, 173, 214, 255 };
+    static const int kPercent[] = { 100, 80, 60, 50, 30 };
+
+    if (aci < 0 || aci > 255) return Qt::white;
+    if (aci < 10)             return QColor(kBasic[aci]);
+    if (aci >= 250)           return QColor(kGray[aci - 250], kGray[aci - 250], kGray[aci - 250]);
+
+    // 색상환을 60°씩 여섯 구간으로 나누면 한 구간은 15° 네 칸이다. 성분은 0~4(= 0~100%)로 센다.
+    const int hue = aci / 10 - 1;
+    const int up = hue % 4, down = 4 - up;
+    int r = 0, g = 0, b = 0;
+    switch (hue / 4) {
+        case 0:  r = 4;    g = up;   b = 0;    break;   // 빨강 → 노랑
+        case 1:  r = down; g = 4;    b = 0;    break;   // 노랑 → 초록
+        case 2:  r = 0;    g = 4;    b = up;   break;   // 초록 → 하늘
+        case 3:  r = 0;    g = down; b = 4;    break;   // 하늘 → 파랑
+        case 4:  r = up;   g = 0;    b = 4;    break;   // 파랑 → 자홍
+        default: r = 4;    g = 0;    b = down; break;   // 자홍 → 빨강
+    }
+    const int percent = kPercent[(aci % 10) / 2];
+    if (aci % 2)            // 옅은 색
+        return QColor(255 * (r + 4) * percent / 800, 255 * (g + 4) * percent / 800,
+                      255 * (b + 4) * percent / 800);
+    return QColor(255 * r * percent / 400, 255 * g * percent / 400, 255 * b * percent / 400);
+}
+
+// 레이어 레코드에서 정확한 색을 고른다: 트루컬러(gc420) → AutoDraft 메모 → 색 번호 순서.
+// 메모의 색 번호가 지금 색 번호와 다르면 다른 CAD 에서 색을 바꾼 것이므로 메모를 버린다.
+static QColor exactLayerColor(int trueColor, const QString& rgbNote, int aciColor)
+{
+    if (trueColor >= 0)
+        return QColor((trueColor >> 16) & 0xFF, (trueColor >> 8) & 0xFF, trueColor & 0xFF);
+    const QStringList parts = rgbNote.split(QLatin1Char(','));
+    if (parts.size() == 4 && parts[0].toInt() == aciColor) {
+        const QColor color(parts[1].toInt(), parts[2].toInt(), parts[3].toInt());
+        if (color.isValid())
+            return color;
+    }
+    return QColor();        // 정확한 색이 없음 → 색 번호를 쓴다
+}
 
 // AutoDraft 기본 레이어명 "Default" → DXF 필수 레이어명 "0" 변환
 static QString toDxfLayerName(const QString& name) {
@@ -161,6 +215,9 @@ bool DxfManager::importFromDxf(const QString& fileName, MyGraphicsScene* scene,
     }
     m_blockDefinitions.clear();
     m_dimStyles.clear();
+    m_skippedTypes.clear();
+    m_blockSkipped.clear();
+    m_skipTarget = &m_skippedTypes;
     m_importUnitFactor = 1.0; // [Phase 8] 임포트마다 초기화 (parseHeaderSection에서 재설정)
 
     // [Pass 1] HEADER, TABLES, BLOCKS 섹션 파싱
@@ -213,6 +270,15 @@ bool DxfManager::importFromDxf(const QString& fileName, MyGraphicsScene* scene,
     return true;
 }
 
+// 블록 안의 도형들 (그립 같은 보조 항목은 뺀다)
+static QList<CadItem*> childCadItems(const BlockItem* block) {
+    QList<CadItem*> items;
+    const QList<QGraphicsItem*> children = block->childItems();
+    for (int i = 0; i < children.size(); ++i)
+        if (CadItem* item = dynamic_cast<CadItem*>(children.at(i))) items.append(item);
+    return items;
+}
+
 bool DxfManager::exportToDxf(const QString& fileName, MyGraphicsScene* scene) {
     if (!scene) return false;
     m_nextHandle = 0x1000; // 내보내기마다 핸들 카운터 초기화
@@ -228,20 +294,7 @@ bool DxfManager::exportToDxf(const QString& fileName, MyGraphicsScene* scene) {
     // TABLES(BLOCK_RECORD)와 BLOCKS 섹션이 동일한 블록 이름 집합을 참조하도록
     // 섹션 작성 전에 사용자 블록 이름을 미리 수집한다.
     // 수집 대상: m_blockDefinitions + 씬의 BlockItem.blockName()
-    m_referencedBlockNames.clear();
-    {
-        QMapIterator<QString, QList<CadItem*>> it(m_blockDefinitions);
-        while (it.hasNext()) {
-            it.next();
-            if (!it.key().startsWith('*')) m_referencedBlockNames.insert(it.key());
-        }
-        QList<QGraphicsItem*> allItems = scene->items();
-        for (int i = 0; i < allItems.size(); ++i) {
-            BlockItem* blk = dynamic_cast<BlockItem*>(allItems[i]);
-            if (blk && !blk->blockName().isEmpty() && !blk->blockName().startsWith('*'))
-                m_referencedBlockNames.insert(blk->blockName());
-        }
-    }
+    collectExportBlocks(scene);
 
     // 씬의 치수 엔티티 수를 사전 집계한다.
     // TABLES/BLOCKS 섹션에서 *D1…*Dn 고유 블록을 미리 선언해야 하기 때문이다.
@@ -259,25 +312,8 @@ bool DxfManager::exportToDxf(const QString& fileName, MyGraphicsScene* scene) {
             }
         }
         // 2) 각 블록 정의 내부에 포함되어 BLOCKS 섹션에서 기록될 치수들
-        QSetIterator<QString> sit(m_referencedBlockNames);
-        while (sit.hasNext()) {
-            const QString bName = sit.next();
-            QList<CadItem*> blockItems;
-            if (m_blockDefinitions.contains(bName)) {
-                blockItems = m_blockDefinitions[bName];
-            } else {
-                for (int i = 0; i < allItems.size(); ++i) {
-                    BlockItem* blk = dynamic_cast<BlockItem*>(allItems[i]);
-                    if (blk && blk->blockName() == bName) {
-                        QList<QGraphicsItem*> children = blk->childItems();
-                        for (int j = 0; j < children.size(); ++j) {
-                            CadItem* c = dynamic_cast<CadItem*>(children[j]);
-                            if (c) blockItems.append(c);
-                        }
-                        break;
-                    }
-                }
-            }
+        for (int n = 0; n < m_referencedBlockNames.size(); ++n) {
+            const QList<CadItem*> blockItems = m_exportBlockItems.value(m_referencedBlockNames.at(n));
             for (int i = 0; i < blockItems.size(); ++i) {
                 if (dynamic_cast<BaseDimensionItem*>(blockItems[i]))
                     ++m_dimBlockCount;
@@ -294,7 +330,9 @@ bool DxfManager::exportToDxf(const QString& fileName, MyGraphicsScene* scene) {
     // AC1015 DXF는 UTF-8이 아닌 시스템 ANSI 코드페이지로 저장해야 한다.
     // 한국어 Windows에서는 CP949(ANSI_949)가 시스템 코드페이지이다.
     out.setEncoding(QStringConverter::System);
-    out.setRealNumberPrecision(6);
+    // QTextStream 의 자릿수는 소수 자릿수가 아니라 "유효숫자" 개수다. 6 이면 12345.67 이 12345.7 로
+    // 반올림되어 큰 좌표가 어긋난다. double 이 보장하는 15 자리로 적는다 (0.1 같은 값은 그대로 0.1).
+    out.setRealNumberPrecision(15);
 
     // DXF 섹션 작성 순서: HEADER → CLASSES → TABLES → BLOCKS → ENTITIES → OBJECTS → EOF
     writeHeaderSection(out, scene);
@@ -386,6 +424,9 @@ void DxfManager::parseTablesSection(QTextStream& in, MyGraphicsScene* scene)
             if (ctx.currentTable == "LAYER" && value == "LAYER") {
                 ctx.layerName     = "";
                 ctx.aciColor      = 7;
+                ctx.layerOn       = true;
+                ctx.trueColor     = -1;
+                ctx.rgbNote       = "";
                 ctx.weight        = 0.25;
                 ctx.layerLinetype = "Continuous";
             } else if (ctx.currentTable == "LTYPE" && value == "LTYPE") {
@@ -413,7 +454,16 @@ void DxfManager::parseTablesSection(QTextStream& in, MyGraphicsScene* scene)
         // 각 테이블 종류별 필드값 파싱
         if (ctx.currentTable == "LAYER") {
             if      (code == "2")   ctx.layerName     = fromDxfLayerName(value);
-            else if (code == "62")  ctx.aciColor       = qAbs(value.toInt());
+            else if (code == "62") {
+                ctx.aciColor = qAbs(value.toInt());
+                if (value.toInt() < 0) ctx.layerOn = false;         // 꺼진 레이어
+            }
+            else if (code == "70") {
+                if (value.toInt() & 1) ctx.layerOn = false;         // 동결된 레이어도 보이지 않는다
+            }
+            else if (code == "420") ctx.trueColor      = value.toInt() & 0xFFFFFF;
+            else if (code == "1000" && value.startsWith("LAYER_RGB:"))
+                ctx.rgbNote = value.mid(10);
             else if (code == "6")   ctx.layerLinetype  = value;
             else if (code == "370") {
                 int lw = value.toInt();
@@ -468,11 +518,15 @@ void DxfManager::finishTableRecord(TableParseContext& ctx, MyGraphicsScene* scen
                 ltName = canon;
         }
 
-        // 레이어 등록: 이름, ACI 색상 변환값, 선 두께, 선종류
+        // 레이어 등록: 이름, 색(정확한 색이 있으면 그 색, 없으면 색 번호), 선 두께, 선종류
+        QColor layerColor = exactLayerColor(ctx.trueColor, ctx.rgbNote, ctx.aciColor);
+        if (!layerColor.isValid())
+            layerColor = aciToColor(ctx.aciColor, scene);
         Layer newLayer(ctx.layerName,
-                       aciToColor(ctx.aciColor, scene),
+                       layerColor,
                        ctx.weight,
                        ltName);
+        newLayer.setLayerOn(ctx.layerOn);
         if (!lm->addLayer(newLayer)) {
             // 이미 존재하는 레이어(예: "0"→"Default" 기본 레이어)는 DXF 값으로 갱신한다.
             // (이 갱신이 없으면 해당 레이어의 선두께/색상이 DXF 파일 값이 아닌
@@ -528,27 +582,14 @@ void DxfManager::finishTableRecord(TableParseContext& ctx, MyGraphicsScene* scen
 }
 
 QColor DxfManager::aciToColor(int aci, MyGraphicsScene* scene) {
-    // AutoCAD 표준 ACI(AutoCAD Color Index) 매핑
-    switch (aci) {
-        case 1: return Qt::red;
-        case 2: return Qt::yellow;
-        case 3: return Qt::green;
-        case 4: return Qt::cyan;
-        case 5: return Qt::blue;
-        case 6: return Qt::magenta;
-        case 7: {
-            if (scene && scene->context() && scene->context()->themeManager()) {
-                auto theme = scene->context()->themeManager()->currentTheme();
-                if (theme == ThemeManager::ThemeType::Light || theme == ThemeManager::ThemeType::CADClassic)
-                    return Qt::black;
-            }
-            return Qt::white;
-        }
-        case 8: return QColor(128, 128, 128);
-        case 9: return QColor(192, 192, 192);
-        case 256: return Qt::black;
-        default: return Qt::white;
+    if (aci == 256) return Qt::black;
+    if (aci == 7 && scene && scene->context() && scene->context()->themeManager()) {
+        // 7번은 배경에 따라 검정/흰색으로 보이는 색이다
+        const ThemeManager::ThemeType theme = scene->context()->themeManager()->currentTheme();
+        if (theme == ThemeManager::ThemeType::Light || theme == ThemeManager::ThemeType::CADClassic)
+            return Qt::black;
     }
+    return aciPaletteColor(aci);
 }
 
 void DxfManager::applyLayerStyle(CadItem* item, const QString& layer, MyGraphicsScene* scene) {
@@ -562,11 +603,22 @@ void DxfManager::applyLayerStyle(CadItem* item, const QString& layer, MyGraphics
         p.setStyle(Qt::CustomDashLine);
         p.setDashPattern(style.dashPattern);
     }
-    item->setPen(p);
+    item->applyLayerPen(p);     // 직접 준 색은 유지
+}
+
+void DxfManager::applyEntityColor(CadItem* item, const DxfEntityData& data, MyGraphicsScene* scene) {
+    if (!item) return;
+    if (data.trueColor >= 0)
+        item->setOwnColor(QColor((data.trueColor >> 16) & 0xFF, (data.trueColor >> 8) & 0xFF, data.trueColor & 0xFF));
+    else if (data.colorAci == 0)
+        item->setColorByBlock();
+    else if (data.colorAci >= 1 && data.colorAci <= 255)
+        item->setOwnColor(aciToColor(data.colorAci, scene));
 }
 
 CadItem* DxfManager::createEntityFromData(const DxfEntityData& data, EntityFactory& factory, MyGraphicsScene* scene) {
     CadItem* item = m_dispatcher->restore(data.type, data, factory, scene, m_dimStyles, m_blockDefinitions);
+    applyEntityColor(item, data, scene);
     if (item) applyLayerStyle(item, data.layer, scene);
     return item;
 }
@@ -592,7 +644,7 @@ void DxfManager::decomposeLwPolyline(const DxfEntityData& data, QList<CadItem*>&
                 subItem = dynamic_cast<CadItem*>(factory.createArc(QPointF(cx, cy), r, startAngle, spanAngle, defaultPen));
             }
         }
-        if (subItem) { applyLayerStyle(subItem, data.layer, scene); list.append(subItem); }
+        if (subItem) { applyEntityColor(subItem, data, scene); applyLayerStyle(subItem, data.layer, scene); list.append(subItem); }
     }
 }
 
@@ -620,13 +672,17 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
 
     while (!in.atEnd()) {
         code  = in.readLine().trimmed();
-        value = in.readLine().trimmed();
+        const QString rawValue = in.readLine();     // 긴 글자의 조각은 앞뒤 빈칸도 내용이다
+        value = rawValue.trimmed();
 
         if (code == "0") {
             // 엔티티 완료: 구 finalizeAndCreate 람다 → 멤버 함수 호출
             finalizeAndCreate(ctx);
             reportProgress(QString(), 1);   // 진행 다이얼로그 갱신(스로틀 내장)
-            if (stopValues.contains(value)) break;
+            if (stopValues.contains(value)) {
+                finishOldPolyline(ctx);     // SEQEND 없이 끝난 파일
+                break;
+            }
             data.reset(value);
             if (value == "ATTDEF" || value == "ATTRIB") {
                 data.isAttribute = true;
@@ -649,6 +705,18 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
             }
             // AppData 내부의 모든 그룹 코드는 무시
             if (inAppData) continue;
+
+            // 객체 색: 공통 헤더(AcDbEntity) 안의 것만 읽는다. 종류별 부분의 62·420 은 배경색 등 다른 뜻이다.
+            if (gCode == 100) {
+                if (value != "AcDbEntity") data.commonDone = true;
+            } else if (!data.commonDone) {
+                if (gCode == 62)  { data.colorAci  = value.toInt(); continue; }
+                if (gCode == 420) { data.trueColor = value.toInt() & 0xFFFFFF; continue; }
+                if (gCode == 999 && value.startsWith("AUTODRAFT_RGB:")) {
+                    data.trueColor = value.mid(14).toInt() & 0xFFFFFF; // AutoDraft 가 적은 정확한 색
+                    continue;
+                }
+            }
 
 
             // 치수선 위치???????????????????????????????????????????????????????
@@ -751,6 +819,9 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
                 continue;
             }
             // 치수선 위치???????????????????????????????????????????????????????
+
+            // 옛 형식 객체(POLYLINE·VERTEX·SOLID·3DFACE)의 좌표와 표시
+            if (DxfOldShapes::readCode(data, gCode, value)) continue;
 
             switch (gCode) {
                 case 5:  data.handle = value; break;
@@ -931,9 +1002,19 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
                         data.scaleX = value.toDouble();
                     }
                     break;
-                case 1:   data.text = value; break;
+                case 1:
+                    // 250자가 넘는 MTEXT 는 앞부분이 그룹 3 으로 나뉘어 먼저 온다
+                    if (data.type == "MTEXT" && !data.longText.isEmpty())
+                        data.text = (data.longText + rawValue).trimmed();
+                    else
+                        data.text = value;
+                    break;
                 case 3:
                     if (data.type == "ATTDEF") data.attrPrompt = value;
+                    else if (data.type == "MTEXT") {
+                        data.longText += rawValue;
+                        data.text = data.longText.trimmed();
+                    }
                     else data.dimStyleName = value;
                     break;
                 case 91: // 경계 루프의 개수
@@ -1034,6 +1115,29 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
                         data.mlRole = value.mid(8);
                     else if (currentXDataApp == 2 && value.startsWith("ML_SPACING:"))
                         data.mlSpacing = value.mid(11).toDouble();
+                    else if (currentXDataApp == 2 && value == "LEADER_AS_IS")
+                        data.leaderAsIs = true;
+                    // 기하공차 틀의 원래 기준점: GDT_FRAME:dx,dy,회전각
+                    else if (currentXDataApp == 2 && value.startsWith("GDT_FRAME:")) {
+                        const QStringList parts = value.mid(10).split(',');
+                        if (parts.size() == 3) {
+                            data.gdtFrame    = true;
+                            data.gdtFrameDx  = parts[0].toDouble();
+                            data.gdtFrameDy  = parts[1].toDouble();
+                            data.gdtFrameRot = parts[2].toDouble();
+                        }
+                    }
+                    // 지시선으로 뺀 치수 글자: DIM_LEADER:dx,dy,화살표1 숨김,화살표2 숨김
+                    else if (currentXDataApp == 2 && value.startsWith("DIM_LEADER:")) {
+                        const QStringList parts = value.mid(11).split(',');
+                        if (parts.size() == 4) {
+                            data.dimLeader     = true;
+                            data.dimLeaderDx   = parts[0].toDouble();
+                            data.dimLeaderDy   = parts[1].toDouble();
+                            data.dimHideArrow1 = (parts[2].toInt() == 1);
+                            data.dimHideArrow2 = (parts[3].toInt() == 1);
+                        }
+                    }
                     break;
                 case 1002:
                     if (value == "{") {
@@ -1069,6 +1173,7 @@ QList<CadItem*> DxfManager::parseEntityList(QTextStream& in, MyGraphicsScene* sc
                         if (currentDimVar == 47) { data.dimTp = val; data.hasDimTp = true; }
                         else if (currentDimVar == 48) { data.dimTm = val; data.hasDimTm = true; }
                         else if (currentDimVar == 140) { data.fontSize = val; data.hasFontSize = true; }
+                        else if (currentDimVar == 40) data.dimScale = val;   // 치수별 DIMSCALE
                         currentDimVar = -1;
                     }
                     break;
@@ -1539,6 +1644,7 @@ void DxfManager::createHatchItem(QPainterPath&        hPath,
 
     if (hItem) {
         hItem->setProperty("Solid", data.solidFill);
+        applyEntityColor(hItem, data, scene);
         applyLayerStyle(hItem, data.layer, scene);
         if (!data.handle.isEmpty())
             hItem->setData(0, data.handle);
@@ -1556,13 +1662,23 @@ void DxfManager::createHatchItem(QPainterPath&        hPath,
 void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
 {
     if (ctx.data.type.isEmpty()) return;
+
+    // 옛 POLYLINE 은 뒤따르는 VERTEX 를 모두 모은 뒤 (SEQEND 등 다른 객체가 나오면) 만든다
+    if (ctx.data.type == "VERTEX") {
+        if (ctx.polyOpen) DxfOldShapes::addVertex(ctx.openPoly, ctx.data);
+        resetEntityState(ctx);
+        return;
+    }
+    finishOldPolyline(ctx);
+
     if (ctx.skipEntity) {
-        ctx.data.reset();
-        ctx.currentXDataApp = 0;
-        ctx.inDStyle        = false;
-        ctx.currentDimVar   = -1;
-        ctx.inAppData       = false;
-        ctx.skipEntity      = false;
+        resetEntityState(ctx);
+        return;
+    }
+    if (ctx.data.type == "POLYLINE") {
+        ctx.openPoly = ctx.data;
+        ctx.polyOpen = true;
+        resetEntityState(ctx);
         return;
     }
 
@@ -1571,7 +1687,8 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
         // collectedItems의 마지막 BlockItem에 ATTDEF TextItem 텍스트를 실제값으로 교체
         if (!ctx.collectedItems.isEmpty()) {
             BlockItem* bi = dynamic_cast<BlockItem*>(ctx.collectedItems.last());
-            if (bi && !ctx.data.text.isEmpty()) {
+            // 값이 빈 속성도 적용한다. 건너뛰면 블록 정의의 기본값이 대신 나온다
+            if (bi) {
                 const QList<CadItem*>& items = bi->getItems();
                 bool matched = false;
                 // 1) 태그 기준 매칭
@@ -1583,12 +1700,18 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
                     if (!ctx.data.attrTag.isEmpty() &&
                         defTag.compare(ctx.data.attrTag, Qt::CaseInsensitive) == 0) {
                         ti->setProperty("Content", CadUtils::processText(ctx.data.text));
+                        // 속성값의 색은 정의(ATTDEF)와 다를 수 있다. 레이어 색을 따르는 값이면 정의의 색을 버린다.
+                        if (ti->hasOwnColor() && ctx.data.trueColor < 0 && ctx.data.colorAci == 256) {
+                            ti->setColorByLayer();
+                            applyLayerStyle(ti, ti->layerName(), ctx.scene);
+                        }
+                        applyEntityColor(ti, ctx.data, ctx.scene);
                         matched = true;
                         break;
                     }
                 }
                 // 2) 태그 불일치: 첫 번째 미처리 ATTDEF 순서 기준 교체
-                if (!matched) {
+                if (!matched && !ctx.data.text.isEmpty()) {
                     for (int j = 0; j < items.size(); ++j) {
                         TextItem* ti = dynamic_cast<TextItem*>(items[j]);
                         if (!ti) continue;
@@ -1608,14 +1731,14 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
     } else if (ctx.data.type == "INSERT") {
         // 블록 참조: 블록 정의가 없으면 상태만 초기화 후 종료
         if (!m_blockDefinitions.contains(ctx.data.blockName)) {
-            ctx.data.reset();
-            ctx.currentXDataApp = 0;
-            ctx.inDStyle        = false;
-            ctx.currentDimVar   = -1;
-            ctx.inAppData       = false;
-            ctx.skipEntity      = false;
+            countSkipped(tr("정의가 없는 블록 %1").arg(ctx.data.blockName));
+            resetEntityState(ctx);
             return;
         }
+        // 이 블록 안에서 읽지 못한 객체는 블록을 놓을 때 비로소 도면에서 빠진 것이 된다
+        const QMap<QString, int> inside = m_blockSkipped.value(ctx.data.blockName);
+        for (QMap<QString, int>::const_iterator it = inside.constBegin(); it != inside.constEnd(); ++it)
+            countSkipped(it.key(), it.value());
 
         // 블록 내 아이템을 모두 복제
         const QList<CadItem*>& blockItems = m_blockDefinitions[ctx.data.blockName];
@@ -1641,6 +1764,7 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
                                     ctx.data.scaleY,
                                     ctx.data.rotation));
         if (blockItem) {
+            applyEntityColor(blockItem, ctx.data, ctx.scene);
             applyLayerStyle(blockItem, ctx.data.layer, ctx.scene);
             ctx.collectedItems.append(blockItem);
         } else {
@@ -1674,6 +1798,20 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
         // 구 createHatchItem 람다 → 멤버 함수 호출
         createHatchItem(currentPath, ctx.data, ctx.collectedItems, ctx.scene);
 
+    } else if (ctx.data.type == "SOLID" || ctx.data.type == "TRACE") {
+        // 채운 사각형·삼각형 → 단색 해치
+        QPainterPath area = DxfOldShapes::solidPath(ctx.data);
+        ctx.data.solidFill = true;
+        createHatchItem(area, ctx.data, ctx.collectedItems, ctx.scene);
+
+    } else if (ctx.data.type == "3DFACE") {
+        appendLines(DxfOldShapes::faceEdges(ctx.data), ctx.data, ctx.collectedItems, ctx.factory, ctx.scene);
+
+    } else if (!m_dispatcher->canRestore(ctx.data.type)) {
+        // 다루지 못하는 종류: 조용히 버리지 않고 세어 두었다가 알린다
+        if (ctx.data.type != "SEQEND" && ctx.data.type != "VIEWPORT")
+            countSkipped(ctx.data.type);
+
     } else {
         // 나머지 모든 엔티티 타입 (LINE, CIRCLE, ARC, TEXT 등)
         CadItem* item = createEntityFromData(ctx.data, ctx.factory, ctx.scene);
@@ -1694,6 +1832,10 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
     }
 
     // 다음 엔티티를 위해 상태 초기화
+    resetEntityState(ctx);
+}
+
+void DxfManager::resetEntityState(EntityParseContext& ctx) {
     ctx.data.reset();
     ctx.currentXDataApp = 0;
     ctx.inDStyle        = false;
@@ -1702,57 +1844,134 @@ void DxfManager::finalizeAndCreate(EntityParseContext& ctx)
     ctx.skipEntity      = false;
 }
 
+void DxfManager::finishOldPolyline(EntityParseContext& ctx) {
+    if (!ctx.polyOpen) return;
+    ctx.polyOpen = false;
+    if (DxfOldShapes::isMesh(ctx.openPoly)) {
+        // 그물면·다면체(3D 가구 등)는 모서리 선으로
+        appendLines(DxfOldShapes::meshEdges(ctx.openPoly), ctx.openPoly,
+                    ctx.collectedItems, ctx.factory, ctx.scene);
+    } else {
+        // 일반 폴리라인은 LWPOLYLINE 과 같은 방법으로 선·호로 푼다
+        DxfOldShapes::applyFlippedPlane(ctx.openPoly);
+        ctx.openPoly.isClosed = (ctx.openPoly.oldFlags & 1) != 0;
+        decomposeLwPolyline(ctx.openPoly, ctx.collectedItems, ctx.factory, ctx.scene);
+    }
+    ctx.openPoly.reset();
+}
+
+void DxfManager::appendLines(const QList<QLineF>& lines, const DxfEntityData& data,
+                             QList<CadItem*>& list, EntityFactory& factory, MyGraphicsScene* scene) {
+    for (int i = 0; i < lines.size(); ++i) {
+        CadItem* line = dynamic_cast<CadItem*>(factory.createLine(lines.at(i), QPen(Qt::white)));
+        if (!line) continue;
+        applyEntityColor(line, data, scene);
+        applyLayerStyle(line, data.layer, scene);
+        list.append(line);
+    }
+}
+
+void DxfManager::countSkipped(const QString& type, int count) {
+    if (m_skipTarget) (*m_skipTarget)[type] += count;
+}
+
+QString DxfManager::skippedSummary() const {
+    QStringList parts;
+    for (QMap<QString, int>::const_iterator it = m_skippedTypes.constBegin(); it != m_skippedTypes.constEnd(); ++it)
+        parts.append(tr("%1 %2개").arg(it.key()).arg(it.value()));
+    return parts.join(QStringLiteral(", "));
+}
+
+QString DxfManager::importDoneText(const QString& done, const QString& skipped) {
+    if (skipped.isEmpty()) return done;
+    return done + QStringLiteral("\n\n") +
+           tr("다음 객체는 AutoDraft 가 다루지 못해 빠졌습니다:\n%1").arg(skipped);
+}
+
 
 void DxfManager::parseBlocksSection(QTextStream& in, MyGraphicsScene* scene) {
     if (!scene) return;
-    
-    // seek()을 사용하여 블록 섹션 내의 엔티티들을 건너뛰며 필요한 블록 정보만 수집
-    while (!in.atEnd()) {
+
+    // 1) 블록마다 내용을 글자 그대로 모으고, 안에서 쓰는 블록 이름을 적어 둔다.
+    //    바깥 블록이 안쪽 블록보다 먼저 정의된 파일이 있어서, 읽으면서 바로 만들면 안쪽 블록이 빠진다.
+    QHash<QString, BlockSource> sources;
+    QStringList order;
+    bool ended = false;
+    while (!in.atEnd() && !ended) {
         QString code = in.readLine().trimmed();
         QString value = in.readLine().trimmed();
-        
-        if (code == "0" && value == "ENDSEC") {
-            break;
-        }
-        
-        if (code == "0" && value == "BLOCK") {
-            QString blockName;
-            MyVector basePoint(0, 0);
-            
-            // 패턴 이름 ??
-            while (!in.atEnd()) {
-                QString c = in.readLine().trimmed();
-                QString v = in.readLine().trimmed();
-                
-                if (c == "0") {
-                    // 섹션 내 첫 번째 개체 유형 확인
-                    if (v == "ENDBLK") {
-                        m_blockDefinitions[blockName] = QList<CadItem*>();
-                        break;
-                    } else {
-                        // 패턴 이름? ?? ?? (ENDBLK? ?? ???)
-                        QList<CadItem*> blockItems = parseEntityList(in, scene, {"ENDBLK"}, v);
-                        
-                        // Base Point를 기준으로 상대 좌표 변환 준비
-                        if (basePoint.magnitude() > 1e-6) {
-                            for (int j = 0; j < blockItems.size(); ++j) {
-                                blockItems[j]->move(basePoint * -1.0);
-                            }
-                        }
-                        m_blockDefinitions[blockName] = blockItems;
-                        break; // 패턴 이름 ?? ??, ?? 0 BLOCK ??? ??
-                    }
-                } else if (c == "2" && blockName.isEmpty()) {
-                    // 패턴 이름 (?? 2? ?? ??? ? ???? ?? ?? ??)
-                    blockName = v;
-                } else if (c == "10") {
-                    basePoint.x = v.toDouble();
-                } else if (c == "20") {
-                    basePoint.y = v.toDouble();
+        if (code != "0") continue;
+        if (value == "ENDSEC") break;
+        if (value != "BLOCK") continue;
+
+        QString blockName;
+        BlockSource source;
+        QString currentType;            // 지금 읽는 객체의 종류
+        bool insertNamed = false;       // 이 INSERT 의 이름을 이미 읽었는가
+        while (!in.atEnd()) {
+            const QString c = in.readLine().trimmed();
+            const QString raw = in.readLine();
+            const QString v = raw.trimmed();
+            if (c == "0") {
+                if (v == "ENDBLK") break;
+                if (v == "ENDSEC") { ended = true; break; }     // ENDBLK 가 없는 파일
+                if (currentType.isEmpty()) {
+                    source.firstType = v;       // 첫 객체의 "0 / 종류" 는 parseEntityList 에 따로 넘긴다
+                    currentType = v;
+                    insertNamed = false;
+                    continue;
                 }
+                currentType = v;
+                insertNamed = false;
+            } else if (currentType.isEmpty()) {
+                // 블록 머리: 이름과 기준점
+                if (c == "2" && blockName.isEmpty())  blockName = v;
+                else if (c == "10")                   source.basePoint.x = v.toDouble();
+                else if (c == "20")                   source.basePoint.y = v.toDouble();
+                continue;
+            } else if (c == "2" && currentType == "INSERT" && !insertNamed) {
+                source.inserts.append(v);
+                insertNamed = true;
             }
+            source.body += c + QLatin1Char('\n') + raw + QLatin1Char('\n');
+        }
+        source.body += QStringLiteral("0\nENDBLK\n");
+        if (!sources.contains(blockName)) order.append(blockName);
+        sources.insert(blockName, source);
+    }
+
+    // 2) 안쪽 블록부터 만든다
+    QSet<QString> started;
+    for (int i = 0; i < order.size(); ++i)
+        buildBlock(order.at(i), sources, started, scene);
+    m_skipTarget = &m_skippedTypes;
+}
+
+void DxfManager::buildBlock(const QString& name, const QHash<QString, BlockSource>& sources,
+                            QSet<QString>& started, MyGraphicsScene* scene) {
+    // 이미 만들었거나, 자기 자신을 품은 블록(잘못된 파일)이면 되풀이하지 않는다
+    if (started.contains(name) || !sources.contains(name)) return;
+    started.insert(name);
+    const BlockSource source = sources.value(name);
+    for (int i = 0; i < source.inserts.size(); ++i)
+        buildBlock(source.inserts.at(i), sources, started, scene);
+
+    QList<CadItem*> blockItems;
+    if (!source.firstType.isEmpty()) {
+        QMap<QString, int> skipped;
+        m_skipTarget = &skipped;
+        QString body = source.body;
+        QTextStream stream(&body);
+        blockItems = parseEntityList(stream, scene, {"ENDBLK"}, source.firstType);
+        m_skipTarget = nullptr;
+        m_blockSkipped.insert(name, skipped);
+        // 기준점을 원점으로 옮긴다
+        if (source.basePoint.magnitude() > 1e-6) {
+            for (int i = 0; i < blockItems.size(); ++i)
+                blockItems[i]->move(source.basePoint * -1.0);
         }
     }
+    m_blockDefinitions[name] = blockItems;
 }
 
 
@@ -1781,6 +2000,9 @@ void DxfManager::parseEntitiesSection(QTextStream& in, MyGraphicsScene* scene) {
 // C++11 range-loop detach ??? ?? ??? ??
     for (int i = 0; i < entities.size(); ++i) {
         CadItem* item = entities[i];
+        // 블록 밖에 있는 "블록 따름" 객체는 따를 블록이 없다. AutoCAD 처럼 7번(흰색/검정)으로 본다.
+        if (item->colorMode() == CadItem::ColorMode::ByBlock)
+            item->setOwnColor(aciToColor(7, scene));
         QGraphicsItem* root = scene->getLayerRoot(item->layerName());
         
         // --- [메모리 관리] ---
@@ -1821,9 +2043,13 @@ void DxfManager::postProcessEntities(QList<CadItem*>& entities, MyGraphicsScene*
     }
     
     QList<CadItem*> itemsToRemove;
+    QSet<DatumItem*> exactDatums;       // 저장한 정점을 그대로 쓰는 데이텀
     for (int i = 0; i < entities.size(); ++i) {
         if (LeaderItem* leader = dynamic_cast<LeaderItem*>(entities[i])) {
             QString assoc = leader->data(1).toString();
+            // AutoDraft 가 저장한 지시선은 이미 바른 자리에 있다. 아래의 어림 보정(가까운 객체에
+            // 붙이기, 데이텀 최소 간격)을 다시 하면 저장할 때마다 조금씩 옮겨진다.
+            const bool asIs = leader->data(kLeaderAsIsDataKey).toBool();
             
             GdtItem* targetGdt = nullptr;
             DatumItem* targetDatum = nullptr;
@@ -1834,6 +2060,8 @@ void DxfManager::postProcessEntities(QList<CadItem*>& entities, MyGraphicsScene*
                 else if (datumMap.contains(assoc)) targetDatum = datumMap[assoc];
                 else if (textMap.contains(assoc)) targetText = textMap[assoc];
             }
+            if (asIs && !targetGdt && !targetDatum)
+                continue;               // 따로 있는 지시선, 글자에 딸린 지시선
 
             // [Geometry Fallback - 1차]
             // DWG annotHandle가 상대 오프셋으로 저장된 경우 핸들 매칭이 실패한다.
@@ -1953,7 +2181,9 @@ void DxfManager::postProcessEntities(QList<CadItem*>& entities, MyGraphicsScene*
                 }
                 
                 // 데이텀 지시선은 수직 또는 수평으로 일직선이어야 하므로 축 정렬을 강제한다.
-                if (newPts.size() >= 2) {
+                if (asIs) {
+                    exactDatums.insert(targetDatum);
+                } else if (newPts.size() >= 2) {
                     MyVector first = newPts.first();
                     MyVector last  = newPts.last();
                     double dx = std::abs(last.x - first.x);
@@ -2036,7 +2266,7 @@ void DxfManager::postProcessEntities(QList<CadItem*>& entities, MyGraphicsScene*
     QList<GdtItem*> gdtList = gdtMap.values();
     for (int i = 0; i < datumList.size(); ++i) {
         DatumItem* datum = datumList[i];
-        if (itemsToRemove.contains(datum)) continue;
+        if (itemsToRemove.contains(datum) || exactDatums.contains(datum)) continue;
         
         MyVector pStart = datum->datumData().startPoint;
         GdtItem* nearestGdt = nullptr;
@@ -2145,6 +2375,29 @@ void DxfManager::writeEntityAcDbHeader(QTextStream& out,
         writeGroupCode(out, 330, m_modelSpaceHandle);
     writeGroupCode(out, 100, QString("AcDbEntity"));
     writeGroupCode(out, 8,   toDxfLayerName(layerName.isEmpty() ? QStringLiteral("0") : layerName));
+    writeItemColor(out);
+}
+
+void DxfManager::writeItemColor(QTextStream& out, const CadItem* item)
+{
+    if (!item) item = m_colorItem;
+    if (!item) return;
+    if (item->colorMode() == CadItem::ColorMode::ByBlock) {
+        writeGroupCode(out, 62, QString("0"));
+        return;
+    }
+    if (!item->hasOwnColor()) return;
+
+    const QColor color = item->ownColor();
+    const int aci = colorToAci(color);
+    writeGroupCode(out, 62, QString::number(aci));
+    if (aci == 7 || color.rgb() == aciPaletteColor(aci).rgb()) return;
+    // 색 번호표에 없는 색: DWG 용이면 트루컬러, DXF(2000 형식)면 주석(gc999)으로 정확한 값을 남긴다.
+    // 주석은 다른 CAD 가 무시하고 다시 저장할 때 없어지므로, 그쪽에서 바꾼 색과 어긋나지 않는다.
+    if (m_writeTrueColor)
+        writeGroupCode(out, 420, QString::number(color.rgb() & 0xFFFFFF));
+    else
+        writeGroupCode(out, 999, QString("AUTODRAFT_RGB:%1").arg(color.rgb() & 0xFFFFFF));
 }
 
 void DxfManager::writeClassesSection(QTextStream& out) {
@@ -2178,7 +2431,7 @@ void DxfManager::writeHeaderSection(QTextStream& out, MyGraphicsScene* scene) {
 
     // 도면 범위: 씬의 bounding rect를 사용한다.
     // AutoCAD는 $EXTMIN/$EXTMAX 없이는 ZOOM EXTENTS가 동작하지 않는다.
-    QRectF ext = scene ? scene->itemsBoundingRect() : QRectF(0, 0, 594, 420);
+    QRectF ext = scene ? SceneExtents::itemsRect(scene) : QRectF(0, 0, 594, 420);
     if (ext.isNull() || ext.isEmpty()) ext = QRectF(0, 0, 594, 420);
 
     writeGroupCode(out, 9,  "$EXTMIN");
@@ -2219,32 +2472,24 @@ void DxfManager::writeHeaderSection(QTextStream& out, MyGraphicsScene* scene) {
 // ============================================================
 int DxfManager::colorToAci(const QColor& color)
 {
-    // ACI 1~9의 기준 색상 테이블 (aciToColor와 동일한 매핑)
-    static const struct { int aci; int r, g, b; } kAciTable[] = {
-        { 1, 255,   0,   0 }, // red
-        { 2, 255, 255,   0 }, // yellow
-        { 3,   0, 255,   0 }, // green
-        { 4,   0, 255, 255 }, // cyan
-        { 5,   0,   0, 255 }, // blue
-        { 6, 255,   0, 255 }, // magenta
-        { 7, 255, 255, 255 }, // white (또는 black — 화면 테마 무관하게 7로 저장)
-        { 8, 128, 128, 128 }, // dark gray
-        { 9, 192, 192, 192 }, // light gray
-    };
+    // 검정과 흰색은 7번(흰색/검정)이다. 밝은 테마에서는 aciToColor 가 7번을 검정으로 읽는다.
+    const QRgb rgb = color.rgb() & 0xFFFFFF;
+    if (rgb == 0x000000 || rgb == 0xFFFFFF)
+        return 7;
 
-    int   bestAci  = 7;      // 매칭 실패 시 기본값 white
-    long  bestDist = LONG_MAX;
-
-    int cr = color.red(), cg = color.green(), cb = color.blue();
-    for (const auto& entry : kAciTable) {
-        long dr = cr - entry.r;
-        long dg = cg - entry.g;
-        long db = cb - entry.b;
-        long dist = dr*dr + dg*dg + db*db; // 유클리드 거리² (RGB 공간)
+    int  bestAci  = 7;
+    long bestDist = LONG_MAX;
+    for (int aci = 1; aci <= 255; ++aci) {
+        if (aci == 7) continue;                 // 위에서 처리했다
+        const QColor entry = aciPaletteColor(aci);
+        const long dr = color.red()   - entry.red();
+        const long dg = color.green() - entry.green();
+        const long db = color.blue()  - entry.blue();
+        const long dist = dr*dr + dg*dg + db*db; // 유클리드 거리² (RGB 공간)
         if (dist < bestDist) {
             bestDist = dist;
-            bestAci  = entry.aci;
-            if (dist == 0) break; // 완전 일치면 조기 종료
+            bestAci  = aci;
+            if (dist == 0) break;               // 같은 색이면 바로 끝낸다
         }
     }
     return bestAci;
@@ -2262,7 +2507,7 @@ void DxfManager::writeTablesSection(QTextStream& out, MyGraphicsScene* scene)
     LayerManager*    lm  = scene->context()->layerManager();
     LineTypeManager* ltm = scene->context()->lineTypeManager();
 
-    QRectF ext = scene->itemsBoundingRect();
+    QRectF ext = SceneExtents::itemsRect(scene);
     if (ext.isNull() || ext.isEmpty()) ext = QRectF(0, 0, 594, 420);
 
     writeGroupCode(out, 0, "SECTION");
@@ -2447,7 +2692,11 @@ void DxfManager::writeTablesSection(QTextStream& out, MyGraphicsScene* scene)
             writtenNames.insert(dxfName);
 
             int flags    = 64;
-            int aciColor = colorToAci(layer.color());
+            const int aciIndex = colorToAci(layer.color());
+            int aciColor = aciIndex;
+            // 색 번호표에 없는 색은 가까운 번호와 함께 정확한 색도 적는다
+            const QColor color = layer.color();
+            const bool needExact = (aciIndex != 7) && (color.rgb() != aciPaletteColor(aciIndex).rgb());
             if (!layer.isLayerOn()) aciColor = -aciColor;
             QString ltName = layer.linetype().isEmpty() ? "Continuous" : layer.linetype();
             int plotFlag = (layer.name().toUpper() == "DEFPOINTS") ? 0 : 1;
@@ -2460,10 +2709,17 @@ void DxfManager::writeTablesSection(QTextStream& out, MyGraphicsScene* scene)
             writeGroupCode(out, 2,   dxfName);
             writeGroupCode(out, 70,  flags);
             writeGroupCode(out, 62,  aciColor);
+            if (needExact && m_writeTrueColor)
+                writeGroupCode(out, 420, QString::number(color.rgb() & 0xFFFFFF));
             writeGroupCode(out, 6,   ltName);
             writeGroupCode(out, 290, plotFlag);
             writeGroupCode(out, 370, -3);
             writeGroupCode(out, 390, m_normalPlotStyleHandle);
+            if (needExact && !m_writeTrueColor) {
+                writeGroupCode(out, 1001, QString("AUTODRAFT"));
+                writeGroupCode(out, 1000, QString("LAYER_RGB:%1,%2,%3,%4").arg(aciIndex)
+                                              .arg(color.red()).arg(color.green()).arg(color.blue()));
+            }
         }
 
         writeGroupCode(out, 0, "ENDTAB");
@@ -2677,9 +2933,8 @@ void DxfManager::writeTablesSection(QTextStream& out, MyGraphicsScene* scene)
         // 여기서 *D 블록 레코드를 생성하지 않습니다.
         // ----------------------------------------------------------
         // 사용자 정의 블록 (exportToDxf에서 수집된 집합 사용)
-        QSetIterator<QString> sit(m_referencedBlockNames);
-        while (sit.hasNext()) {
-            const QString bName = sit.next();
+        for (int n = 0; n < m_referencedBlockNames.size(); ++n) {
+            const QString bName = m_referencedBlockNames.at(n);
             QString h = getNextHandle();
             m_blockRecordHandles[bName] = h;   // BLOCKS 섹션에서 330으로 사용
             writeGroupCode(out, 0,   "BLOCK_RECORD");
@@ -2687,7 +2942,7 @@ void DxfManager::writeTablesSection(QTextStream& out, MyGraphicsScene* scene)
             writeGroupCode(out, 330, tblH);
             writeGroupCode(out, 100, "AcDbSymbolTableRecord");
             writeGroupCode(out, 100, "AcDbBlockTableRecord");
-            writeGroupCode(out, 2,   bName);
+            writeGroupCode(out, 2,   m_exportBlockNames.value(bName, bName));
         }
 
         // --- 데이텀 전용 화살촉 블록 레코드 (자동 생성 방어 로직) ---
@@ -2771,7 +3026,7 @@ void DxfManager::writeObjectsSection(QTextStream& out) {
 //   m_blockDefinitions가 비어 있어도 규격상 최소 Model/Paper Space
 //   더미 블록이 필요하므로 항상 섹션 자체는 출력한다.
 // ============================================================
-void DxfManager::writeBlocksSection(QTextStream& out, MyGraphicsScene* scene)
+void DxfManager::writeBlocksSection(QTextStream& out, MyGraphicsScene* /*scene*/)
 {
     writeGroupCode(out, 0, "SECTION");
     writeGroupCode(out, 2, "BLOCKS");
@@ -2842,35 +3097,10 @@ void DxfManager::writeBlocksSection(QTextStream& out, MyGraphicsScene* scene)
     // BLOCK_RECORD 테이블과 동일한 집합이므로 항상 일치가 보장된다.
     // ----------------------------------------------------------
 
-    // 씬 BlockItem → blockName → CadItem 자식 목록 인덱스 (씬 스캔 결과)
-    QMap<QString, QList<CadItem*>> sceneBlockItems;
-    if (scene) {
-        QList<QGraphicsItem*> allItems = scene->items();
-        for (int i = 0; i < allItems.size(); ++i) {
-            BlockItem* blk = dynamic_cast<BlockItem*>(allItems[i]);
-            if (!blk || blk->blockName().isEmpty() || blk->blockName().startsWith('*')) continue;
-            if (sceneBlockItems.contains(blk->blockName())) continue; // 첫 번째 인스턴스만 사용
-
-            QList<CadItem*> children;
-            QList<QGraphicsItem*> childItems = blk->childItems();
-            for (int j = 0; j < childItems.size(); ++j) {
-                CadItem* c = dynamic_cast<CadItem*>(childItems[j]);
-                if (c) children.append(c);
-            }
-            sceneBlockItems.insert(blk->blockName(), children);
-        }
-    }
-
-    QSetIterator<QString> sit(m_referencedBlockNames);
-    while (sit.hasNext()) {
-        const QString bName = sit.next();
-
-        // 블록 내용 결정: m_blockDefinitions 우선, 없으면 씬 BlockItem 자식
-        QList<CadItem*> blockItems;
-        if (m_blockDefinitions.contains(bName))
-            blockItems = m_blockDefinitions[bName];
-        else if (sceneBlockItems.contains(bName))
-            blockItems = sceneBlockItems[bName];
+    for (int n = 0; n < m_referencedBlockNames.size(); ++n) {
+        const QString bName = m_referencedBlockNames.at(n);
+        const QString dxfName = m_exportBlockNames.value(bName, bName);
+        const QList<CadItem*> blockItems = m_exportBlockItems.value(bName);
 
         // BLOCK/ENDBLK 의 gc330 = 해당 BLOCK_RECORD 핸들
         // 이 값이 없으면 AutoCAD가 블록 정의와 BLOCK_RECORD를 연결하지 못한다.
@@ -2881,16 +3111,23 @@ void DxfManager::writeBlocksSection(QTextStream& out, MyGraphicsScene* scene)
         writeGroupCode(out, 100, QString("AcDbEntity"));
         writeGroupCode(out, 8,   QString("0"));
         writeGroupCode(out, 100, QString("AcDbBlockBegin"));
-        writeGroupCode(out, 2,   bName);
+        writeGroupCode(out, 2,   dxfName);
         writeGroupCode(out, 70,  QString("0"));
         writeGroupCode(out, 10,  0.0);
         writeGroupCode(out, 20,  0.0);
         writeGroupCode(out, 30,  0.0);
-        writeGroupCode(out, 3,   bName);
+        writeGroupCode(out, 3,   dxfName);
         writeGroupCode(out, 1,   QString(""));
 
+        int attrIndex = 0;
         for (int i = 0; i < blockItems.size(); ++i) {
-            writeItemToDxf(out, blockItems[i]);
+            // 속성은 일반 글자가 아니라 속성 정의로 쓴다. 글자로 쓰면 배치한 블록마다 있는
+            // 값(ATTRIB)이 되살아날 자리가 없고, AutoCAD 에서는 두 글자가 겹쳐 보인다.
+            TextItem* text = dynamic_cast<TextItem*>(blockItems[i]);
+            if (text && text->getProperties().value("isAttribute", false).toBool())
+                writeAttribute(out, text, attrIndex++, nullptr, ownerH);
+            else
+                writeItemToDxf(out, blockItems[i]);
         }
 
         writeGroupCode(out, 0,   "ENDBLK");
@@ -2964,7 +3201,8 @@ void DxfManager::writeEntitiesSection(QTextStream& out, MyGraphicsScene* scene) 
     writeGroupCode(out, 0, "SECTION");
     writeGroupCode(out, 2, "ENTITIES");
 
-    QList<QGraphicsItem*> items = scene->items();
+    // 아래에 깔린 객체부터 적는다. 거꾸로 적으면 저장할 때마다 겹친 객체의 위아래가 뒤집힌다.
+    QList<QGraphicsItem*> items = scene->items(Qt::AscendingOrder);
     for (int i = 0; i < items.size(); ++i) {
         QGraphicsItem* baseItem = items[i];
         if (!baseItem) continue;
@@ -2982,30 +3220,205 @@ void DxfManager::writeEntitiesSection(QTextStream& out, MyGraphicsScene* scene) 
     writeGroupCode(out, 0, "ENDSEC");
 }
 
+// 내보낼 블록을 모은다.
+//  - 안쪽 블록의 정의가 바깥 블록보다 먼저 오도록 순서를 정한다 (다른 CAD 와 AutoDraft 모두 이 순서를 기대한다).
+//  - '*' 로 시작하는 이름(AutoCAD 동적 블록 *U12 등)은 DXF 에서 이름 없는 블록이라는 특별한 뜻이라
+//    그대로 정의할 수 없다. '*' 를 뗀, 겹치지 않는 이름으로 바꿔 적는다.
+void DxfManager::collectExportBlocks(MyGraphicsScene* scene) {
+    m_referencedBlockNames.clear();
+    m_exportBlockItems.clear();
+    m_exportBlockNames.clear();
+    m_exportBlockKeys.clear();
+
+    // 도면에 놓인 블록: 이름마다 처음 만난 것의 내용. 바깥 블록이 먼저 오도록 아래쪽부터 본다.
+    QStringList names;
+    const QList<QGraphicsItem*> allItems = scene->items(Qt::AscendingOrder);
+    for (int i = 0; i < allItems.size(); ++i) {
+        BlockItem* block = dynamic_cast<BlockItem*>(allItems[i]);
+        if (!block || block->blockName().isEmpty() || m_exportBlockItems.contains(block->blockName())) continue;
+        m_exportBlockItems.insert(block->blockName(), childCadItems(block));
+        names.append(block->blockName());
+    }
+    // 가져온 블록 정의. '*' 이름(치수 그림 *D 등)은 도면에서 쓰는 것만 적는다.
+    for (QMap<QString, QList<CadItem*>>::const_iterator it = m_blockDefinitions.constBegin();
+         it != m_blockDefinitions.constEnd(); ++it) {
+        const bool used = m_exportBlockItems.contains(it.key());
+        if (it.key().isEmpty() || (it.key().startsWith('*') && !used)) continue;
+        m_exportBlockItems.insert(it.key(), it.value());
+        if (!used) names.append(it.key());
+    }
+
+    QSet<QString> usedNames;            // DXF 의 블록 이름은 대소문자를 가리지 않는다
+    usedNames.insert(QStringLiteral("_DATUMFILLED"));
+    for (int i = 0; i < names.size(); ++i)
+        if (!names.at(i).startsWith('*')) usedNames.insert(names.at(i).toUpper());
+
+    QSet<QString> started;
+    QStringList active;
+    for (int i = 0; i < names.size(); ++i)
+        addExportBlock(names.at(i), started, active, usedNames);
+}
+
+void DxfManager::addExportBlock(const QString& key, QSet<QString>& started, QStringList& active,
+                                QSet<QString>& usedNames) {
+    if (started.contains(key)) return;
+    started.insert(key);
+    active.append(key);
+    if (key.startsWith('*'))
+        m_exportBlockNames.insert(key, uniqueBlockName(key.mid(1), usedNames));
+
+    const QList<CadItem*> items = m_exportBlockItems.value(key);
+    for (int i = 0; i < items.size(); ++i) {
+        BlockItem* inner = dynamic_cast<BlockItem*>(items.at(i));
+        if (!inner || inner->blockName().isEmpty()) continue;
+        QString innerKey = inner->blockName();
+        if (active.contains(innerKey)) {
+            // 바깥 블록과 이름이 같은 다른 블록이다. 그대로 적으면 자기 자신을 품은 블록이 되므로 이름을 따로 준다.
+            innerKey = uniqueBlockName(innerKey.startsWith('*') ? innerKey.mid(1) : innerKey, usedNames);
+            m_exportBlockKeys.insert(inner, innerKey);
+            m_exportBlockItems.insert(innerKey, childCadItems(inner));
+        } else if (!m_exportBlockItems.contains(innerKey)) {
+            m_exportBlockItems.insert(innerKey, childCadItems(inner));
+        }
+        addExportBlock(innerKey, started, active, usedNames);
+    }
+    active.removeLast();
+    m_referencedBlockNames.append(key);     // 안쪽 블록을 모두 넣은 뒤
+}
+
+QString DxfManager::uniqueBlockName(const QString& wanted, QSet<QString>& usedNames) {
+    const QString base = wanted.isEmpty() ? QStringLiteral("BLOCK") : wanted;
+    QString name = base;
+    for (int i = 1; usedNames.contains(name.toUpper()); ++i)
+        name = QStringLiteral("%1_%2").arg(base).arg(i);
+    usedNames.insert(name.toUpper());
+    return name;
+}
+
+QString DxfManager::exportBlockName(const BlockItem* block) const {
+    const QString key = m_exportBlockKeys.value(block, block->blockName());
+    return m_exportBlockNames.value(key, key);
+}
+
 void DxfManager::writeItemToDxf(QTextStream& out, CadItem* item) {
     if (!item) return;
 
     // BlockItem은 디스패처 핸들러가 없으므로 직접 INSERT 엔티티로 직렬화한다.
     if (BlockItem* blk = dynamic_cast<BlockItem*>(item)) {
         MyVector ins = blk->insertionPoint();
+        // 이 블록에만 있는 속성값 (표면거칠기 글자, 부재 기호 등)
+        QList<TextItem*> attributes;
+        const QList<CadItem*> children = blk->getItems();
+        for (int i = 0; i < children.size(); ++i) {
+            TextItem* text = dynamic_cast<TextItem*>(children[i]);
+            if (text && text->getProperties().value("isAttribute", false).toBool())
+                attributes.append(text);
+        }
+        const QString insertHandle = getNextHandle();
+        const QString layer = toDxfLayerName(blk->layerName().isEmpty() ? QStringLiteral("0") : blk->layerName());
         writeGroupCode(out, 0,  "INSERT");
-        writeGroupCode(out, 5,  getNextHandle());
+        writeGroupCode(out, 5,  insertHandle);
         writeGroupCode(out, 100, "AcDbEntity");
-        writeGroupCode(out, 8,  blk->layerName().isEmpty() ? QString("0") : blk->layerName());
+        writeGroupCode(out, 8,  layer);
+        writeItemColor(out, blk);
         writeGroupCode(out, 100, "AcDbBlockReference");
-        writeGroupCode(out, 2,  blk->blockName());
+        if (!attributes.isEmpty())
+            writeGroupCode(out, 66, QString("1"));      // 뒤에 ATTRIB 가 따라온다
+        writeGroupCode(out, 2,  exportBlockName(blk));
         writeGroupCode(out, 10, ins.x);
         writeGroupCode(out, 20, ins.y);
         writeGroupCode(out, 30, 0.0);
         writeGroupCode(out, 41, blk->blockScaleX());
         writeGroupCode(out, 42, blk->blockScaleY());
         writeGroupCode(out, 50, blk->blockRotation());
+        if (!attributes.isEmpty()) {
+            for (int i = 0; i < attributes.size(); ++i)
+                writeAttribute(out, attributes[i], i, blk, insertHandle);
+            writeGroupCode(out, 0,   "SEQEND");
+            writeGroupCode(out, 5,   getNextHandle());
+            writeGroupCode(out, 330, insertHandle);
+            writeGroupCode(out, 100, QString("AcDbEntity"));
+            writeGroupCode(out, 8,   layer);
+        }
+        return;
+    }
+
+    // 구멍과 표면거칠기 기호는 DXF 에 같은 종류가 없으므로 화면에 보이는 원·호·선·글자로 풀어서 적는다.
+    // (다시 열면 구멍·기호 객체가 아니라 일반 도형이 된다)
+    HoleItem* hole = dynamic_cast<HoleItem*>(item);
+    SurfaceFinishItem* finish = dynamic_cast<SurfaceFinishItem*>(item);
+    if (hole || finish) {
+        // 투상도에서 숨긴 구멍은 적지 않는다. 레이어를 꺼서 안 보이는 것은 부모(레이어)도 안 보이므로 구별된다.
+        const QGraphicsItem* parent = item->parentItem();
+        if (!item->isVisible() && (!parent || parent->isVisible())) return;
+        const QList<CadItem*> parts = hole ? hole->plainShapes() : finish->plainShapes();
+        for (int i = 0; i < parts.size(); ++i)
+            writeItemToDxf(out, parts.at(i));
+        qDeleteAll(parts);
         return;
     }
 
     // 나머지 엔티티는 디스패처가 타입별 핸들러를 선택하여 출력한다.
     // BaseDimensionItem도 DxfDimensionHandler가 직접 DIMENSION 엔티티로 직렬화한다.
+    m_colorItem = item;         // 핸들러가 헤더를 쓸 때 이 객체의 색을 적는다
     m_dispatcher->exportDxf(out, item, this);
+    m_colorItem = nullptr;
+}
+
+void DxfManager::writeAttribute(QTextStream& out, TextItem* text, int index, BlockItem* owner,
+                                const QString& ownerHandle) {
+    const QMap<QString, QVariant> props = text->getProperties();
+    // 태그에는 빈칸을 쓸 수 없다. 태그가 없으면 순서로 만들어 정의와 값을 짝짓는다.
+    QString tag = props.value("tag").toString().trimmed();
+    tag.replace(QLatin1Char(' '), QLatin1Char('_'));
+    if (tag.isEmpty())
+        tag = QStringLiteral("ATTR%1").arg(index + 1);
+    QString content = props.value("Content").toString();
+    content.replace(QLatin1Char('\n'), QLatin1Char(' '));
+
+    QPointF at = text->pos();
+    double height = props.value("FontSize", 10.0).toDouble();
+    double rotation = props.value("Rotation", 0.0).toDouble();
+    bool upsideDown = false;
+    if (owner) {
+        // ATTRIB 는 블록 안 좌표가 아니라 도면 좌표로 적는다: 배율 → 회전 → 삽입점
+        const double sx = owner->blockScaleX(), sy = owner->blockScaleY();
+        const double block = qDegreesToRadians(owner->blockRotation()), own = qDegreesToRadians(rotation);
+        const double x = at.x() * sx, y = at.y() * sy;
+        const MyVector ins = owner->insertionPoint();
+        at = QPointF(ins.x + x * std::cos(block) - y * std::sin(block),
+                     ins.y + x * std::sin(block) + y * std::cos(block));
+        rotation = owner->blockRotation() + qRadiansToDegrees(std::atan2(std::sin(own) * sy, std::cos(own) * sx));
+        height *= std::abs(sy);
+        upsideDown = (sx * sy < 0.0);           // 대칭 복사한 블록
+    }
+
+    QString layer = text->layerName();
+    if (layer.isEmpty())
+        layer = QStringLiteral("0");
+    writeGroupCode(out, 0,   owner ? QString("ATTRIB") : QString("ATTDEF"));
+    writeGroupCode(out, 5,   getNextHandle());
+    writeGroupCode(out, 330, ownerHandle);
+    writeGroupCode(out, 100, QString("AcDbEntity"));
+    writeGroupCode(out, 8,   toDxfLayerName(layer));
+    writeItemColor(out, text);
+    writeGroupCode(out, 100, QString("AcDbText"));
+    writeGroupCode(out, 10,  at.x());
+    writeGroupCode(out, 20,  at.y());
+    writeGroupCode(out, 30,  0.0);
+    writeGroupCode(out, 40,  height);
+    writeGroupCode(out, 1,   content);
+    writeGroupCode(out, 50,  rotation);
+    if (upsideDown)
+        writeGroupCode(out, 71, QString("4"));
+    if (owner) {
+        writeGroupCode(out, 100, QString("AcDbAttribute"));
+    } else {
+        writeGroupCode(out, 100, QString("AcDbAttributeDefinition"));
+        writeGroupCode(out, 3,   props.value("prompt").toString());
+    }
+    writeGroupCode(out, 2,   tag);
+    writeGroupCode(out, 70,  QString("0"));
 }
 
 void DxfManager::onImportCompleted() {

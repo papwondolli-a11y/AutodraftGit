@@ -1,9 +1,12 @@
 #include "mygraphicsscene.h"
+#include "scenelookup.h"
 #include "abstracttool.h"
 #include "basedimensionitem.h"
 #include "caditem.h"
 #include "ghostoverlay.h"
 #include "iappcontext.h"
+#include "layer.h"
+#include "layermanager.h"
 #include "mygraphicsview.h"
 #include "overlaymanager.h"
 #include "thememanager.h"
@@ -117,6 +120,13 @@ QGraphicsItem *MyGraphicsScene::getLayerRoot(const QString &layerName) {
   rootItem->setFlag(QGraphicsItem::ItemHasNoContents);
   addItem(rootItem);
   m_layerRoots.insert(layerName, rootItem);
+
+  // 파일을 열 때는 레이어 정보를 먼저 읽고 객체 묶음은 나중에 생긴다. 그래서 묶음을 만들 때
+  // 켜짐/꺼짐을 맞춰 두지 않으면 꺼진 레이어의 객체가 화면에 나타난다.
+  LayerManager *layers = m_context ? m_context->layerManager() : nullptr;
+  Layer *layer = layers ? layers->getLayer(layerName) : nullptr;
+  if (layer && !layer->isLayerOn())
+    rootItem->setVisible(false);
   return rootItem;
 }
 
@@ -171,7 +181,7 @@ void MyGraphicsScene::updateLayerItems(const QString &layerName,
   for (QGraphicsItem *item : root->childItems()) {
     if (CadItem *ci = dynamic_cast<CadItem *>(item)) {
       QPen p = basePen;
-      ci->setPen(p);
+      ci->applyLayerPen(p); // 직접 준 색은 유지
     } else if (QGraphicsTextItem *ti =
                    dynamic_cast<QGraphicsTextItem *>(item)) {
       ti->setDefaultTextColor(color);
@@ -215,6 +225,7 @@ void MyGraphicsScene::setDrawingScale(double scale) {
         dim->update();
       }
     }
+    SceneLookup::refresh(this); // 치수·기호·지시선의 크기가 함께 달라지므로 위치 색인도 새로
     emit drawingSettingsChanged();
   }
 }
@@ -237,6 +248,7 @@ void MyGraphicsScene::setDimensionStyle(const DimensionStyle &style) {
       dim->update();                 // 재그리기 요청
     }
   }
+  SceneLookup::refresh(this); // 치수·기호·지시선의 크기가 함께 달라지므로 위치 색인도 새로
   emit drawingSettingsChanged();
 }
 
@@ -269,6 +281,7 @@ void MyGraphicsScene::setLinearUnit(LinearUnit u) {
       dim->update();
     }
   }
+  SceneLookup::refresh(this); // 치수·기호·지시선의 크기가 함께 달라지므로 위치 색인도 새로
   emit drawingSettingsChanged();
   update();
 }
@@ -393,11 +406,43 @@ LayerStyle MyGraphicsScene::getLayerStyle(const QString &layerName) const {
   return {Qt::gray, 1.0, {}};
 }
 
-void MyGraphicsScene::renameLayerStyle(const QString &oldName,
-                                       const QString &newName) {
-  if (m_layerStyleCache.contains(oldName)) {
-    m_layerStyleCache[newName] = m_layerStyleCache.take(oldName);
+bool MyGraphicsScene::renameLayer(const QString &oldName,
+                                  const QString &newName) {
+  // 1. 레이어 묶음. 보통은 묶음의 이름표만 바꾼다 (객체의 앞뒤 순서와 숨김이 그대로 남는다).
+  bool joined = false;
+  if (m_layerRoots.contains(oldName)) {
+    if (!m_layerRoots.contains(newName)) {
+      m_layerRoots.insert(newName, m_layerRoots.take(oldName));
+    } else {
+      // 새 이름의 묶음이 이미 있으면 그쪽으로 옮긴다. 빈 묶음은 지우지 않는다
+      // (되돌릴 때 다시 쓴다).
+      joined = true;
+      QGraphicsItem *target = m_layerRoots.value(newName);
+      const QList<QGraphicsItem *> children =
+          m_layerRoots.value(oldName)->childItems();
+      for (int i = 0; i < children.size(); ++i)
+        children.at(i)->setParentItem(target);
+    }
   }
+
+  // 2. 레이어 색·두께·선종류 기억
+  if (m_layerStyleCache.contains(oldName))
+    m_layerStyleCache[newName] = m_layerStyleCache.take(oldName);
+
+  // 3. 객체. items() 에는 블록 안의 객체도 들어 있다.
+  const QList<QGraphicsItem *> all = items();
+  for (int i = 0; i < all.size(); ++i) {
+    if (CadItem *ci = dynamic_cast<CadItem *>(all.at(i)))
+      ci->renameLayer(oldName, newName);
+  }
+
+  // 4. 치수선·치수문자 레이어
+  if (m_dimStyle.dimLineLayer == oldName)
+    m_dimStyle.dimLineLayer = newName;
+  if (m_dimStyle.dimTextLayer == oldName)
+    m_dimStyle.dimTextLayer = newName;
+
+  return joined;
 }
 
 void MyGraphicsScene::removeLayerStyle(const QString &layerName) {

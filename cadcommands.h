@@ -6,6 +6,7 @@
 #include <QPointF>
 #include <QPointer>
 #include <QUndoCommand>
+#include <QList>
 
 #include <QGraphicsItem>
 #include <QPen>
@@ -14,6 +15,7 @@
 class CadItem;
 class MyGraphicsScene;
 class IAppContext;
+class QUndoStack;
 #include "commandbase.h"
 #include "myvector.h"
 
@@ -25,6 +27,9 @@ public:
 
   void undo() override;
   void redo() override;
+
+  // 이 명령이 넣은 객체 (LINE 의 U 가 자기가 그린 선의 명령인지 확인할 때 씀)
+  QGraphicsItem *item() const { return m_item; }
 
 private:
   MyGraphicsScene *m_scene;
@@ -336,6 +341,35 @@ private:
   MyGraphicsScene *m_scene;
   DimensionStyle   m_oldStyle;
   DimensionStyle   m_newStyle;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ItemDataCommand
+//   객체에 붙인 표시값(setData)을 바꾸는 커맨드. 여러 객체·여러 값을 한 번에 담는다.
+//   예) 구멍 단면을 옮기면 자리 표시도, 회전체 해칭을 바꾸면 부품 표시도 실행 취소로 함께 돌아가게
+// ─────────────────────────────────────────────────────────────────────────────
+class ItemDataCommand : public QUndoCommand {
+public:
+  explicit ItemDataCommand(QUndoCommand *parent = nullptr);
+
+  // 바꿀 값 하나를 더함 (지금 값을 옛 값으로 기억. 같은 값이면 담지 않음)
+  void add(QGraphicsItem *item, int key, const QVariant &newValue);
+  bool isEmpty() const { return m_entries.isEmpty(); }
+
+  void undo() override;
+  void redo() override;
+
+  // cmd 를 실행 취소 목록에 넣음 (undo 가 없으면 바로 적용하고 지움, 담긴 것이 없으면 지우기만)
+  static void apply(ItemDataCommand *cmd, QUndoStack *undo);
+
+private:
+  struct Entry {
+    QGraphicsItem *item = nullptr;
+    int key = 0;
+    QVariant oldValue;
+    QVariant newValue;
+  };
+  QList<Entry> m_entries;
 };
 
 #endif // CADCOMMANDS_H

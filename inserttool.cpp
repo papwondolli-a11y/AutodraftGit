@@ -1,4 +1,5 @@
 #include "inserttool.h"
+#include "sceneextents.h"
 #include "attributeinputdialog.h"
 #include "textitem.h"
 #include "blockitem.h"
@@ -38,7 +39,7 @@ void InsertTool::setBlockItems(const QList<CadItem *> &items,
       if (item)
         tempScene.addItem(item);
     }
-    QRectF rect = tempScene.itemsBoundingRect();
+    QRectF rect = SceneExtents::itemsRect(&tempScene);
     m_thumbnailOffset = rect.topLeft();
     m_thumbnailSize = rect.size();
 
@@ -87,7 +88,7 @@ void InsertTool::activate(MyGraphicsScene *scene) {
           if (item)
             tempScene.addItem(item);
         }
-        QRectF rect = tempScene.itemsBoundingRect();
+        QRectF rect = SceneExtents::itemsRect(&tempScene);
         m_thumbnailOffset = rect.topLeft();
         m_thumbnailSize = rect.size();
 

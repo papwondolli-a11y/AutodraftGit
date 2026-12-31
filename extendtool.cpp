@@ -464,3 +464,8 @@ void ExtendTool::clearHoverPreview() {
         m_scene->setGhostPath(QPainterPath(), false);
     }
 }
+
+// 고른 객체가 실행 취소로 사라지면 경계 목록에서 뺀다
+void ExtendTool::onUndoApplied() {
+    dropRemovedItems(m_boundaryEdges);
+}

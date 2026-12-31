@@ -109,10 +109,6 @@ private:
     void      addWallClosingLines(double ox, double oy, double c, double s2,
                                   double wallNearLy, double wallFarLy, bool flipY,
                                   const QString &doorUuid, QUndoStack *stack);
-    void      trimGeneralLines(const QList<LineItem *> &candidates,
-                               double ox, double oy, double c, double s2,
-                               double yLow, double yHigh,
-                               QUndoStack *stack);
 
     static double  s_h;
     static double  s_v;

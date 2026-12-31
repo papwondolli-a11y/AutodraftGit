@@ -1,4 +1,5 @@
 #include "blockpalettedock.h"
+#include "sceneextents.h"
 #include "blockitem.h"
 #include "caditem.h"
 #include "filemanager.h"
@@ -289,7 +290,7 @@ QIcon BlockPaletteDock::renderBlockIcon(BlockItem *block) {
         }
     }
 
-    QRectF rect = tempScene.itemsBoundingRect();
+    QRectF rect = SceneExtents::itemsRect(&tempScene);
     if (rect.isEmpty() || !rect.isValid()) {
         return style()->standardIcon(QStyle::SP_FileIcon);
     }

@@ -1,4 +1,5 @@
 #include "leaderitem.h"
+#include "hairlinepen.h"
 #include "gripitem.h"
 #include "mygraphicsscene.h"
 #include "mymath.h"
@@ -53,6 +54,7 @@ CadItem *LeaderItem::clone() const {
     copy.holeIds.clear();
     auto *item = new LeaderItem(copy);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(m_pen);
     return item;
 }
@@ -146,8 +148,7 @@ void LeaderItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
     // Pen setup
     QPen p = pen();
     if (!showWeight) {
-        p.setCosmetic(true);
-        p.setWidthF(1.0);
+        HairlinePen::apply(p, painter->transform()); // 선·원과 같은 굵기
     } else {
         p.setCosmetic(false);
         qreal s = qAbs(painter->transform().m11());
@@ -171,7 +172,7 @@ void LeaderItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
 
     // Segments: draw all path segments including the final approach to elbow
     for (int i = 0; i + 1 < m_data.points.size(); ++i) {
-        painter->drawLine(m_data.points[i].toPointF(),
+        HairlinePen::drawLine(painter, m_data.points[i].toPointF(),
                           m_data.points[i + 1].toPointF());
     }
 
@@ -194,12 +195,12 @@ void LeaderItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
     double landingWidth = qMax(m_data.landingLength * scale, textWidth + hPadding);
 
     MyVector finalEnd(elbow.x + sign * landingWidth, elbow.y);
-    painter->drawLine(elbow.toPointF(), finalEnd.toPointF());
+    HairlinePen::drawLine(painter, elbow.toPointF(), finalEnd.toPointF());
 
     // Text — AutoCAD MLeader처럼 첫 줄이 맨 위, 마지막 줄이 착지선 바로 위(하단 부착)
     if (!m_data.text.isEmpty() && !m_textHidden) {
         QColor textColor = p.color();
-        if (!style.dimTextLayer.isEmpty()) {
+        if (!style.dimTextLayer.isEmpty() && !hasOwnColor()) {
             textColor = m_scene->getLayerStyle(style.dimTextLayer).color;
         }
         painter->setPen(textColor);
@@ -335,6 +336,19 @@ void LeaderItem::applyGripMove(int index, const MyVector &pos) {
         m_isBoundingRectValid = false;
         update();
     }
+}
+
+bool LeaderItem::copyShapeFrom(const CadItem *other) {
+    const LeaderItem *o = dynamic_cast<const LeaderItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    // 복제본은 구멍 콜아웃 연결(holeIds)이 비어 있으므로 연결은 건드리지 않는다
+    m_data.points = o->m_data.points;
+    m_data.text = o->m_data.text;
+    m_isBoundingRectValid = false;
+    update();
+    return true;
 }
 void LeaderItem::setGripsVisible(bool visible) { Q_UNUSED(visible); }
 

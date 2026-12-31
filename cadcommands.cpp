@@ -210,7 +210,14 @@ ChangeLayerCommand::ChangeLayerCommand(MyGraphicsScene *scene, CadItem *item,
 void ChangeLayerCommand::undo() {
   if (m_item && m_scene) {
     m_item->setLayerName(m_oldLayer);
-    m_item->setPen(m_oldPen);
+    if (m_item->hasOwnColor()) {
+      // 직접 준 색이 있으면 옛 펜에는 그 색이 들어 있으므로, 레이어 색은 레이어에서 다시 읽는다
+      QPen layerPen = m_oldPen;
+      layerPen.setColor(m_scene->getLayerStyle(m_oldLayer).color);
+      m_item->applyLayerPen(layerPen);
+    } else {
+      m_item->setPen(m_oldPen);
+    }
     m_scene->reparentItemToLayer(m_item, m_oldLayer);
   }
 }
@@ -218,7 +225,7 @@ void ChangeLayerCommand::undo() {
 void ChangeLayerCommand::redo() {
   if (m_item && m_scene) {
     m_item->setLayerName(m_newLayer);
-    m_item->setPen(m_newPen);
+    m_item->applyLayerPen(m_newPen);
     m_scene->reparentItemToLayer(m_item, m_newLayer);
   }
 }
@@ -478,4 +485,47 @@ void ChangeDimStyleCommand::redo()
 {
     if (m_scene)
         m_scene->setDimensionStyle(m_newStyle);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ItemDataCommand
+// ─────────────────────────────────────────────────────────────────────────────
+ItemDataCommand::ItemDataCommand(QUndoCommand *parent) : QUndoCommand(parent) {}
+
+void ItemDataCommand::add(QGraphicsItem *item, int key, const QVariant &newValue)
+{
+    if (!item || item->data(key) == newValue)
+        return;
+    Entry e;
+    e.item = item;
+    e.key = key;
+    e.oldValue = item->data(key);
+    e.newValue = newValue;
+    m_entries << e;
+}
+
+void ItemDataCommand::undo()
+{
+    for (int i = int(m_entries.size()) - 1; i >= 0; --i)
+        m_entries.at(i).item->setData(m_entries.at(i).key, m_entries.at(i).oldValue);
+}
+
+void ItemDataCommand::redo()
+{
+    for (int i = 0; i < m_entries.size(); ++i)
+        m_entries.at(i).item->setData(m_entries.at(i).key, m_entries.at(i).newValue);
+}
+
+void ItemDataCommand::apply(ItemDataCommand *cmd, QUndoStack *undo)
+{
+    if (!cmd)
+        return;
+    if (cmd->isEmpty()) {
+        delete cmd;
+    } else if (undo) {
+        undo->push(cmd);                                // push 가 redo 를 부름
+    } else {
+        cmd->redo();
+        delete cmd;
+    }
 }

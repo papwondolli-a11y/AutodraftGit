@@ -1,4 +1,5 @@
 #include "lineardimensionitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "lineitem.h"
@@ -21,6 +22,7 @@ LinearDimensionItem::~LinearDimensionItem() {}
 CadItem *LinearDimensionItem::clone() const {
     auto *item = new LinearDimensionItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -112,12 +114,12 @@ void LinearDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsIte
         if (!m_data.hideExt1) {
             MyVector extStart1 = p1 + normal * (sgn * from1);
             MyVector extEnd1 = d1 + normal * (h > 0 ? extExtend : -extExtend);
-            painter->drawLine(extStart1.toPointF(), extEnd1.toPointF());
+            HairlinePen::drawLine(painter, extStart1.toPointF(), extEnd1.toPointF());
         }
         if (!m_data.hideExt2) {
             MyVector extStart2 = p2 + normal * (sgn * from2);
             MyVector extEnd2 = d2 + normal * (h > 0 ? extExtend : -extExtend);
-            painter->drawLine(extStart2.toPointF(), extEnd2.toPointF());
+            HairlinePen::drawLine(painter, extStart2.toPointF(), extEnd2.toPointF());
         }
     }
 
@@ -148,7 +150,7 @@ void LinearDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsIte
 
     MyVector lineStart = d1 - dir * extStart;
     MyVector lineEnd = d2 + dir * extEnd;
-    painter->drawLine(lineStart.toPointF(), lineEnd.toPointF());
+    HairlinePen::drawLine(painter, lineStart.toPointF(), lineEnd.toPointF());
 
     if (!m_data.hideArrow1) {
         MyVector arr1Dir = flip1 ? dir : (dir * -1.0);
@@ -182,13 +184,13 @@ void LinearDimensionItem::paint(QPainter *painter, const QStyleOptionGraphicsIte
         calculateTextLayout(measurement, baseVal, style, finalScale, mTxt, uTxt, lTxt, mW, tW, totalW);
 
         // 치수선의 기본 텍스트 위치(textPos)에서 마우스가 클릭한 곳으로 지시선 연결
-        painter->drawLine(textPos.toPointF(), m_data.customTextPos.toPointF());
+        HairlinePen::drawLine(painter, textPos.toPointF(), m_data.customTextPos.toPointF());
 
         // 마우스 클릭 위치에서 텍스트 폭만큼 수평선(Landing) 밑줄 그리기
         double sign = (m_data.customTextPos.x >= textPos.x) ? 1.0 : -1.0;
         double landingLen = totalW + (2.0 * finalScale);
         MyVector landingEnd = m_data.customTextPos + MyVector(sign * landingLen, 0);
-        painter->drawLine(m_data.customTextPos.toPointF(), landingEnd.toPointF());
+        HairlinePen::drawLine(painter, m_data.customTextPos.toPointF(), landingEnd.toPointF());
     }
 
     QString baseVal = QString::number(measurement, 'f', style.precision);

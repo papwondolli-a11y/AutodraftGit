@@ -6,6 +6,8 @@
 #include <QMap>
 #include <QList>
 #include <QSet>
+#include <QHash>
+#include <QStringList>
 #include <QTextStream>
 #include <QPolygonF>
 #include <QPainterPath>
@@ -13,6 +15,8 @@
 #include "dxfcommon.h"
 
 class MyGraphicsScene;
+class TextItem;
+class BlockItem;
 class QTextStream;
 class CadItem;
 class EntityFactory;
@@ -29,6 +33,12 @@ public:
     // progress: 널이 아니면 파싱 진행 중 라벨/값을 갱신하는 모달 진행 다이얼로그
     bool importFromDxf(const QString &fileName, MyGraphicsScene *scene,
                        QProgressDialog *progress = nullptr);
+
+    // 마지막으로 읽은 파일에서 AutoDraft 가 다루지 못해 빠진 객체 ("POINT 3개, XLINE 1개").
+    // 빠진 것이 없으면 빈 글자. 쓰이지 않는 블록 정의 안의 것은 세지 않는다.
+    QString skippedSummary() const;
+    // 가져오기 성공 알림 글 (빠진 객체가 있으면 함께 알린다)
+    static QString importDoneText(const QString& done, const QString& skipped);
 
 signals:
     void importFinished();
@@ -64,6 +74,9 @@ private:
         // --- LAYER 임시 데이터 ---
         QString layerName;
         int     aciColor       = 7;
+        bool    layerOn        = true;   // 꺼짐(gc62 음수) 또는 동결(gc70 의 1 비트)이면 false
+        int     trueColor      = -1;     // gc420: 0xRRGGBB (없으면 -1)
+        QString rgbNote;                 // AUTODRAFT XDATA "LAYER_RGB:색번호,r,g,b" 의 값 부분
         double  weight         = 0.25;
         QString layerLinetype  = "Continuous";
 
@@ -104,7 +117,29 @@ private:
         int&             currentDimVar;
         bool&            inAppData;      // AppData(102) 블록 내부 여부 플래그
         bool&            skipEntity;     // AUTODRAFT XDATA SKIP_IMPORT 마커가 있으면 엔티티 생성 건너뜀
+        // 옛 POLYLINE: 뒤따르는 VERTEX 를 모으는 중이면 polyOpen = true
+        DxfEntityData    openPoly = DxfEntityData();
+        bool             polyOpen = false;
     };
+
+    // BLOCKS 섹션에서 읽어 둔 블록 하나. 안쪽 블록이 뒤에 정의된 파일도 있어서 글자로 먼저 모은 뒤
+    // 안쪽 블록부터 만든다.
+    struct BlockSource {
+        MyVector    basePoint;
+        QString     firstType;      // 첫 객체의 종류 (빈 블록이면 빈 글자)
+        QString     body;           // 첫 객체의 나머지 ~ ENDBLK
+        QStringList inserts;        // 안에서 쓰는 블록 이름
+    };
+    void buildBlock(const QString& name, const QHash<QString, BlockSource>& sources,
+                    QSet<QString>& started, MyGraphicsScene* scene);
+    // 엔티티 하나를 끝내고 다음을 받을 상태로 되돌린다
+    static void resetEntityState(EntityParseContext& ctx);
+    // 모아 둔 옛 POLYLINE 을 선·호로 만든다
+    void finishOldPolyline(EntityParseContext& ctx);
+    // 선 여러 개를 data 의 레이어·색으로 만들어 넣는다
+    void appendLines(const QList<QLineF>& lines, const DxfEntityData& data,
+                     QList<CadItem*>& list, EntityFactory& factory, MyGraphicsScene* scene);
+    void countSkipped(const QString& type, int count = 1);
 
     // ============================================================
     // 메인 섹션 파싱 함수
@@ -203,10 +238,23 @@ private:
     void writeEntitiesSection(QTextStream& out, MyGraphicsScene* scene);
     void writeObjectsSection(QTextStream& out);
     void writeItemToDxf(QTextStream& out, CadItem* item);
+    // 내보낼 블록을 모은다: 안쪽 블록이 먼저 오는 순서, DXF 에 적을 이름, 내용
+    void collectExportBlocks(MyGraphicsScene* scene);
+    void addExportBlock(const QString& key, QSet<QString>& started, QStringList& active, QSet<QString>& usedNames);
+    static QString uniqueBlockName(const QString& wanted, QSet<QString>& usedNames);
+    QString exportBlockName(const BlockItem* block) const;
 
     // 핸들러가 공용으로 호출하는 AC1015 엔티티 공통 헤더 작성
     // (0=type, 5=handle, 100 AcDbEntity, 8=layer 순서로 출력)
 public:
+    // DWG 변환용 임시 DXF 에서만 켠다: 색 번호표에 없는 레이어 색을 트루컬러(gc420)로 적는다.
+    // 사용자가 받는 DXF 는 AC1015(2000) 형식이라 gc420 을 쓰지 않고 XDATA 로 적는다.
+    void setWriteTrueColor(bool on) { m_writeTrueColor = on; }
+
+    // 객체 색(gc62)을 적는다. 레이어(gc8) 바로 뒤에서 부른다. 레이어 색을 따르면 아무것도 적지 않는다.
+    // item 을 주지 않으면 지금 내보내는 객체(m_colorItem)의 색이다.
+    void writeItemColor(QTextStream& out, const CadItem* item = nullptr);
+
     void writeEntityAcDbHeader(QTextStream& out,
                                const QString& entityType,
                                const QString& layerName);
@@ -235,20 +283,35 @@ private:
         out << code << "\n" << value << "\n";
     }
 
-    QColor aciToColor(int aci, MyGraphicsScene* scene);
+    static QColor aciToColor(int aci, MyGraphicsScene* scene);
     QString getNextHandle();
+
+    // 객체에 직접 준 색(또는 블록 따름)을 객체에 적용한다
+    static void applyEntityColor(CadItem* item, const DxfEntityData& data, MyGraphicsScene* scene);
+
+    // 블록 속성: 블록 정의에는 ATTDEF, 배치한 블록(owner)에는 값을 담은 ATTRIB 로 쓴다
+    void writeAttribute(QTextStream& out, TextItem* text, int index, BlockItem* owner,
+                        const QString& ownerHandle);
 
 
     // ============================================================
     // 멤버 변수
     // ============================================================
+    const CadItem* m_colorItem = nullptr;                   // 지금 내보내는 객체 (writeItemColor)
+    bool m_writeTrueColor = false;                          // setWriteTrueColor 참고
     QMap<QString, QList<CadItem*>> m_blockDefinitions;      // 블록 이름 → CadItem 목록
     QMap<QString, DxfDimStyle>     m_dimStyles;             // 치수 스타일 이름(대문자) → 스타일
     double                         m_importUnitFactor = 1.0; // [Phase 8] inch DXF 임포트 시 25.4 (mm 환산)
     DxfDispatcher*                 m_dispatcher;            // 엔티티 디스패처
     int                            m_nextHandle;            // DXF 내보내기용 핸들 카운터
     QString                        m_normalPlotStyleHandle; // "Normal" 플롯 스타일 핸들 (LAYER→390 참조)
-    QSet<QString>                  m_referencedBlockNames;  // export 전 수집된 사용자 블록 이름 집합
+    QStringList                    m_referencedBlockNames;  // 내보낼 블록 이름 (안쪽 블록이 먼저)
+    QHash<QString, QList<CadItem*>> m_exportBlockItems;     // 내보낼 블록 이름 → 내용
+    QHash<QString, QString>        m_exportBlockNames;      // 도면의 블록 이름 → DXF 에 적을 이름 (다를 때만)
+    QHash<const BlockItem*, QString> m_exportBlockKeys;     // 자기와 같은 이름의 블록 안에 든 블록 → 따로 준 이름
+    QMap<QString, int>             m_skippedTypes;          // 읽지 못한 객체 종류 → 개수 (도면에 나타나는 것만)
+    QHash<QString, QMap<QString, int>> m_blockSkipped;      // 블록 정의마다 읽지 못한 객체
+    QMap<QString, int>*            m_skipTarget = nullptr;  // 지금 읽는 곳의 집계
     QString                        m_modelSpaceHandle;      // *Model_Space BLOCK_RECORD 핸들 (엔티티 gc330 참조)
     int                            m_dimBlockCount;         // export 전 집계한 치수 엔티티 수
     int                            m_dimBlockAllocIdx;      // 치수 블록 할당 카운터 (1부터 시작)

@@ -30,6 +30,8 @@ public:
 signals:
   void currentLayerChanged(const QString &name);
   void layerPropertyChanged(const QString &name);
+  // 사용자가 표에서 이름을 고쳤다. 객체와 도면 설정까지 함께 바꾸도록 도면창이 받아서 처리한다.
+  void layerRenameRequested(const QString &oldName, const QString &newName);
 
 public:
   // Model Overrides

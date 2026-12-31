@@ -1,4 +1,5 @@
 #include "extrudefeature.h"
+#include "borechamfer.h"
 
 #include "caditem.h"
 #include "commanddock.h"
@@ -660,6 +661,47 @@ QStringList plateViewIds(MyGraphicsScene *scene, const QString &plateUuid)
 }
 
 // 이 판에 붙은 정면 파내기들의 공간 경계 사각 (판 해석 중 부름 — 판을 다시 해석하지 않음)
+// 판 정면 파내기 스케치의 지금 공간 (없으면 빈 경로 = 스케치를 지움)
+//   고른 점을 둘러싼 공간을 그대로 쓰되, 스케치를 지워 그 점이 판 전체나 다른 파내기 공간을 찾게 되면 스케치가 없는 것으로
+//   본다 (예전엔 원을 지우면 판 전체가 그 깊이만큼 파였음). 사용자가 스케치를 크게 고친 것은 그대로 따라간다
+QPainterPath frontCutRegion(MyGraphicsScene *scene, const QString &uuid, const QMap<QString, QVariant> &pr,
+                            const QStringList &ownViews)
+{
+    const QJsonArray b = QJsonDocument::fromJson(pr.value(QStringLiteral("Box")).toString().toUtf8()).array();
+    const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
+    QList<QPointF> picks;
+    const QJsonArray pj = QJsonDocument::fromJson(pr.value(QStringLiteral("Picks")).toString().toUtf8()).array();
+    for (int i = 0; i < pj.size(); ++i)
+        picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble());
+    const QPainterPath region = RevolveProfile::areaRegion(scene, box, picks, true, true, true, ownViews, true);
+    const QString storedJson = pr.value(QStringLiteral("Region")).toString();
+    const QPainterPath stored = regionFromJson(storedJson);
+    if (region.isEmpty() || stored.isEmpty() || overlapRatio(stored, region) >= 0.7)
+        return region;                                  // 등록 때와 거의 같음 (대부분 여기서 끝)
+    // 다른 선이 스케치를 가로질러 조각난 것이면 등록 모양 쪽
+    const QPainterPath again = repickRegion(scene, box, picks, storedJson, ownViews, true, true);
+    if (overlapRatio(stored, again) >= 0.7)
+        return again;
+    const QPolygonF outer = outerRing(region);
+    const QString host = pr.value(QStringLiteral("Host")).toString();
+    const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+    const QString into = all.value(host).props.value(QStringLiteral("BoolInto")).toString();
+    const QString top = into.isEmpty() ? host : into;
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+        if (it.value().type != QLatin1String("MechExtrude") || it.key() == uuid)
+            continue;
+        const QMap<QString, QVariant> &p = it.value().props;
+        QPainterPath other;
+        if (it.key() == host || it.key() == top || p.value(QStringLiteral("BoolInto")).toString() == top)
+            other = ExtrudeFeature::currentArea(scene, it.key());                 // 주인 판 묶음의 지금 공간
+        else if (p.value(QStringLiteral("PlateFront")).toBool() && p.value(QStringLiteral("Host")).toString() == host)
+            other = regionFromJson(p.value(QStringLiteral("Region")).toString());  // 같은 판의 다른 파내기
+        if (!other.isEmpty() && sameRing(outer, outerRing(other)))
+            return QPainterPath();
+    }
+    return region;
+}
+
 QList<QRectF> frontCutBoxes(MyGraphicsScene *scene, const QString &plateUuid, const QStringList &ownViews)
 {
     QList<QRectF> out;
@@ -673,13 +715,7 @@ QList<QRectF> frontCutBoxes(MyGraphicsScene *scene, const QString &plateUuid, co
         if (it.value().type != QLatin1String("MechExtrude") || !p.value(QStringLiteral("PlateFront")).toBool() ||
             (host != plateUuid && (into.isEmpty() || host != into)))
             continue;
-        const QJsonArray b = QJsonDocument::fromJson(p.value(QStringLiteral("Box")).toString().toUtf8()).array();
-        const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
-        QList<QPointF> picks;
-        const QJsonArray pj = QJsonDocument::fromJson(p.value(QStringLiteral("Picks")).toString().toUtf8()).array();
-        for (int i = 0; i < pj.size(); ++i)
-            picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble());
-        const QPainterPath region = RevolveProfile::areaRegion(scene, box, picks, true, true, true, ownViews, true);
+        const QPainterPath region = frontCutRegion(scene, it.key(), p, ownViews);
         if (!region.isEmpty())
             out << region.boundingRect();
     }
@@ -689,7 +725,7 @@ QList<QRectF> frontCutBoxes(MyGraphicsScene *scene, const QString &plateUuid, co
 } // namespace
 
 void ExtrudeFeature::removeSameStandalone(MyGraphicsScene *scene, QUndoStack *undo, const QPainterPath &region,
-                                         bool skipBool)
+                                         bool skipBool, const QStringList &keep)
 {
     if (!scene || region.isEmpty())
         return;
@@ -698,6 +734,8 @@ void ExtrudeFeature::removeSameStandalone(MyGraphicsScene *scene, QUndoStack *un
     const double tiny = 1e-3;
     for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
         if (it.value().type != QLatin1String("MechExtrude") || !it.value().props.value(QStringLiteral("Standalone")).toBool())
+            continue;
+        if (keep.contains(it.key()))
             continue;
         if (skipBool && (!it.value().props.value(QStringLiteral("Bool")).toString().isEmpty() ||
                          !it.value().props.value(QStringLiteral("BoolInto")).toString().isEmpty()))
@@ -811,6 +849,8 @@ QPainterPath ExtrudeFeature::currentArea(MyGraphicsScene *scene, const QString &
         return regionFromJson(pr.value(QStringLiteral("Region")).toString());   // 스케치 선을 끈 합친 판
     // 경계로 치지 않는 뷰 (resolve 와 같은 규칙)
     const QStringList own = plateViewIds(scene, plateFront ? host : uuid);
+    if (plateFront)
+        return frontCutRegion(scene, uuid, pr, own);
     return repickRegion(scene, box, picks, pr.value(QStringLiteral("Region")).toString(), own, true,
                         standalone && !plateFront);     // 판은 엄격하게 (resolve 와 같은 규칙)
 }
@@ -956,6 +996,7 @@ void shiftRecord(SymbolInfo &info, const QPointF &d)
     info.props[QStringLiteral("Picks")] = QString::fromUtf8(QJsonDocument(np).toJson(QJsonDocument::Compact));
     info.props[QStringLiteral("Region")] =
         regionJson(regionFromJson(info.props.value(QStringLiteral("Region")).toString()).translated(d));
+    BoreChamfer::shift(info, d);                        // 구멍 면 모따기·구멍 모서리 R·C 의 자리도
 }
 
 // 공간(영역) 방식으로 만든 단면 회전체인가
@@ -2066,6 +2107,38 @@ int roleFor(int op, double a0, double a1, double b0, double b1)
     return ExtrudeInfo::BoolCutter;
 }
 
+// A 의 합치기 목록 앞쪽 count 개 가운데 A 와 Z 가 달라 따로 붙은 판(BoolMerged)이 있나.
+//   tool 이 있으면 그 도구(모양 tool, Z t0~t1)와 겹치는 것만 — 그 판까지 파야 하므로 평면 빼기로는 모자람
+//   (빼기는 앞서 합친 것에만 듣는다: 뒤에 합친 판은 뚫지 않음)
+bool hasMergedBefore(MyGraphicsScene *scene, const QJsonArray &entries, int count, double a0, double a1,
+                     const QPainterPath *tool = nullptr, double t0 = 0.0, double t1 = 0.0)
+{
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    for (int i = 0; i < count && i < entries.size(); ++i) {
+        const QJsonObject e = entries.at(i).toObject();
+        const QString w = e.value(QStringLiteral("with")).toString();
+        if (opFromKey(e.value(QStringLiteral("op")).toString()) != ExtrudeFeature::BoolUnion || !reg->hasSymbol(w) ||
+            reg->symbolInfo(w).type != QLatin1String("MechExtrude"))
+            continue;
+        double b0 = 0.0, b1 = 0.0;
+        zRangeAligned(scene, reg->symbolInfo(w).props, b0, b1);
+        if (roleFor(ExtrudeFeature::BoolUnion, a0, a1, b0, b1) != ExtrudeInfo::BoolMerged)
+            continue;
+        if (!tool)
+            return true;
+        if (t1 <= b0 + 1e-6 || t0 >= b1 - 1e-6)
+            continue;                                   // 깊이가 안 겹침
+        // 바깥 윤곽으로 봄: 합친 판 안에 그린 도구 스케치는 그 판의 공간에서 섬(빈 곳)으로 빠져 있음
+        QPainterPath body;
+        body.addPolygon(outerRing(ExtrudeFeature::currentArea(scene, w)));
+        body.closeSubpath();
+        const QRectF hit = body.intersected(*tool).boundingRect();
+        if (hit.width() > 1e-3 && hit.height() > 1e-3)
+            return true;
+    }
+    return false;
+}
+
 // 평면 불리언 결과 → 고리 (바깥 반시계·구멍 시계)
 QList<QPolygonF> pathRings(const QPainterPath &p)
 {
@@ -2104,6 +2177,11 @@ bool ExtrudeFeature::previewBool(MyGraphicsScene *scene, const QString &a, const
     z1 = ea.x1;
     const int role = roleFor(op, ea.x0, ea.x1, eb.x0, eb.x1);
     exact = role == ExtrudeInfo::BoolConsumed;
+    if (exact && op == BoolSubtract) {
+        // 앞서 합친 판까지 파는 도구 — 정면 미리보기는 A 모양만이라 대략
+        const QJsonArray entries = boolEntries(scene->symbolRegistry()->symbolInfo(a).props);
+        exact = !hasMergedBefore(scene, entries, int(entries.size()), ea.x0, ea.x1, &pb, eb.x0, eb.x1);
+    }
     if (op == BoolIntersect) {
         result = pa.intersected(pb);
         z0 = std::max(ea.x0, eb.x0);
@@ -2139,6 +2217,17 @@ bool ExtrudeFeature::setBool(MyGraphicsScene *scene, QUndoStack *undo, const QSt
     }
     SymbolInfo na = oa, nb = ob;
     QJsonArray entries = boolEntries(oa.props);
+    if (op == BoolIntersect) {
+        // 겹침 남기기는 A 의 평면 모양만 다룸 — 깊이가 다른 판을 합친 뒤에는 그 판이 그대로 남아 틀린 모양이 됨
+        double a0 = 0.0, a1 = 0.0;
+        zRangeAligned(scene, oa.props, a0, a1);
+        if (hasMergedBefore(scene, entries, int(entries.size()), a0, a1)) {
+            if (error)
+                *error = QStringLiteral("A 에 깊이가 다른 판이 이미 합쳐져 있어 겹치는 부분만 남길 수 없습니다. "
+                                        "먼저 겹치는 부분을 남긴 뒤 다른 판을 합치세요.");
+            return false;
+        }
+    }
     QJsonObject e;
     e.insert(QStringLiteral("with"), b);
     e.insert(QStringLiteral("op"), boolOpKey(op));
@@ -2475,14 +2564,7 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
 
     if (info.plateFront) {
         // 판 정면 파내기: 판 공간 안의 닫힌 모양 (판 자기 투상선은 경계에서 뺌) → 앞면 z1 에서 −Z
-        const QJsonArray b = QJsonDocument::fromJson(pr.value(QStringLiteral("Box")).toString().toUtf8()).array();
-        const QRectF box(b.at(0).toDouble(), b.at(1).toDouble(), b.at(2).toDouble(), b.at(3).toDouble());
-        QList<QPointF> picks;
-        const QJsonArray pj = QJsonDocument::fromJson(pr.value(QStringLiteral("Picks")).toString().toUtf8()).array();
-        for (int i = 0; i < pj.size(); ++i)
-            picks << QPointF(pj.at(i).toArray().at(0).toDouble(), pj.at(i).toArray().at(1).toDouble());
-        const QPainterPath region =
-            RevolveProfile::areaRegion(scene, box, picks, true, true, true, plateViewIds(scene, info.host), true);
+        const QPainterPath region = frontCutRegion(scene, uuid, pr, plateViewIds(scene, info.host));
         if (region.isEmpty())
             return false;
         ExtrudeInfo pe;
@@ -2687,6 +2769,13 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
                     zRangeAligned(scene, pa, a0, a1);
                     info.boolRole = roleFor(opFromKey(ae.at(i).toObject().value(QStringLiteral("op")).toString()), a0, a1,
                                             info.x0, info.x1);
+                    // 도구가 A 두께를 덮어도 앞서 합친 판과 겹치면 그 판까지 파야 함 → 3D 빼기
+                    if (info.boolRole == ExtrudeInfo::BoolConsumed &&
+                        opFromKey(ae.at(i).toObject().value(QStringLiteral("op")).toString()) == BoolSubtract) {
+                        const QPainterPath tool = ringsPath(info.rings);
+                        if (hasMergedBefore(scene, ae, i, a0, a1, &tool, info.x0, info.x1))
+                            info.boolRole = ExtrudeInfo::BoolCutter;
+                    }
                     info.boolTarget = into;
                 }
         }
@@ -2966,7 +3055,7 @@ QString ExtrudeFeature::registerPlateBoss(MyGraphicsScene *scene, QUndoStack *un
     }
     // 같은 스케치로 예전에 (투상도 밖으로 판정되어) 따로 만들어진 단독 판이 있으면 지운다 —
     //   스케치를 돌기·파내기가 함께 쓰게 되면 선을 지워 없앨 수도 없어 3D 에 떠 있는 상자로 남았음 (2026-11-27)
-    removeSameStandalone(scene, undo, region, true);
+    removeSameStandalone(scene, undo, region, true, QStringList{plate});
     if (scene->symbolRegistry()->hasSymbol(plate) == false) {
         if (error)
             *error = QStringLiteral("판을 찾지 못했습니다.");
@@ -3384,8 +3473,20 @@ QString ExtrudeFeature::registerPlateFrontCut(MyGraphicsScene *scene, QUndoStack
             *error = QStringLiteral("파낼 공간 또는 판을 찾지 못했습니다.");
         return QString();
     }
+    // 판을 통째로 없애는 파내기는 막음 (혼자 있는 판의 전체 공간을 두께만큼·관통으로)
+    {
+        const QMap<QString, QVariant> hp = scene->symbolRegistry()->symbolInfo(plate).props;
+        ExtrudeInfo pe;
+        if (boolEntries(hp).isEmpty() && hp.value(QStringLiteral("BoolInto")).toString().isEmpty() &&
+            attachedTo(scene, plate).isEmpty() && resolve(scene, plate, pe) &&
+            (through || depth >= pe.x1 - pe.x0 - 1e-6) && overlapRatio(ringsPath(pe.rings), region) > 0.9999) {
+            if (error)
+                *error = QStringLiteral("판 전체를 끝까지 파내면 남는 것이 없습니다. 깊이를 판 두께보다 얕게 하거나 판을 지우세요.");
+            return QString();
+        }
+    }
     // 같은 스케치로 예전에 따로 만들어진 단독 판이 있으면 지운다 (합치기에 쓰인 판·주인 판은 남김)
-    removeSameStandalone(scene, undo, region, true);
+    removeSameStandalone(scene, undo, region, true, QStringList{plate});
     // 고른 판이 부품 합치기로 다른 판(A)에 합쳐진 판 B 면 주인은 A 로 — 투상도·3D 가 A 기준으로 파내기를 모은다
     //   (예전엔 B 가 주인이 되어 투상도 숨은선·3D 표시가 빠졌음, 2026-11-27). 깊이는 resolve 가 덮는 판들의 윗면에서 잼
     QString host = plate;

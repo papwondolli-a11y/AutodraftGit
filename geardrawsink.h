@@ -29,8 +29,11 @@ public:
     void textCentered(const QPointF &center, const QString &s, double height) override;
     void hatch(const QPainterPath &path) override;
 
+    void arc(const QPointF &c, double r, double startDeg, double spanDeg, gear::LineKind k) override;
+
     void setHatchTag(int tag) { m_hatchTag = tag; }
     void setHatchScale(double scale) { m_hatchScale = scale; }
+    void setHatchPattern(const QString &name) { m_hatchPattern = name; }   // 기본 ANSI31, 검게 채움은 SOLID
     QList<QGraphicsItem *> takeItems();
 
 private:
@@ -42,6 +45,7 @@ private:
     double  m_cos, m_sin;
     int     m_hatchTag = 0;
     double  m_hatchScale = 1.0;
+    QString m_hatchPattern = QStringLiteral("ANSI31");
     QList<QGraphicsItem *> m_items;
 };
 

@@ -9,6 +9,10 @@ struct FitToleranceResult {
     double upper = 0.0;   // 상한 편차 (mm 단위, 0선 기준 +쪽이면 양수)
     double lower = 0.0;   // 하한 편차 (mm 단위, 0선 기준 +쪽이면 양수)
     bool isHole = false;  // 대문자(구멍) 기호였는지 여부
+
+    // 치수(MyDimension::tolLower, DXF DIMTM)는 하한을 "빼는 양"으로 적는다(+0.02 = 아래로 0.02).
+    // 이 구조체의 lower 는 실제 부호 값이므로 치수에 쓸 때는 반드시 이 함수로 바꾼다.
+    double lowerForDimension() const { return 0.0 - lower; }
 };
 
 // ================================================================

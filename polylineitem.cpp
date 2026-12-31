@@ -1,4 +1,5 @@
 #include "polylineitem.h"
+#include "hairlinepen.h"
 #include "gripitem.h"
 #include "mygraphicsscene.h"
 #include "mymath.h"
@@ -40,9 +41,8 @@ void PolylineItem::paint(QPainter *painter,
   bool showWeight = myScene ? myScene->showLineWeight() : false;
 
   if (!showWeight) {
-    // 가중치 끄기: 무조건 1픽셀 코스메틱 펜
-    currentPen.setCosmetic(true);
-    currentPen.setWidthF(1.0);
+    // 가중치 끄기: 선·원과 같은 화면 가는 선 (hairlinepen.h 참고)
+    HairlinePen::apply(currentPen, painter->transform());
   } else {
     // 가중치 켜기: 실제 두께 반영하되 화면에서 1픽셀 미만으로 흐려지는 것 방지
     currentPen.setCosmetic(false);
@@ -61,7 +61,7 @@ void PolylineItem::paint(QPainter *painter,
     // 1. 글로우 효과 (80 alpha)
     QPen glowPen(QColor(0, 255, 255, 80));
     glowPen.setCosmetic(true);
-    glowPen.setWidthF(currentPen.widthF() + 4.0);
+    glowPen.setWidthF(HairlinePen::glowWidth(currentPen, painter->transform()));
     painter->setPen(glowPen);
     painter->drawPath(m_path);
 
@@ -70,8 +70,10 @@ void PolylineItem::paint(QPainter *painter,
     dashPen.setCosmetic(true);
     dashPen.setWidthF(1.0);
     dashPen.setStyle(Qt::DashLine);
+    if (!showWeight)
+      HairlinePen::apply(dashPen, painter->transform());
     painter->setPen(dashPen);
-    painter->drawPath(m_path);
+    HairlinePen::drawPath(painter, m_path);
 
     painter->restore();
   }
@@ -81,7 +83,8 @@ void PolylineItem::paint(QPainter *painter,
     painter->fillPath(m_path, m_brush);
   }
   painter->setPen(currentPen);
-  painter->drawPath(m_path);
+  // 수평·수직인 변은 화면 픽셀 한 줄에 맞춰 그린다
+  HairlinePen::drawPath(painter, m_path);
 }
 
 QPainterPath PolylineItem::geometryPath() const { return m_path; }
@@ -126,6 +129,18 @@ void PolylineItem::applyGripMove(int index, const MyVector &pos) {
     updatePath();
     updateGrips();
   }
+}
+
+bool PolylineItem::copyShapeFrom(const CadItem *other) {
+    const PolylineItem *o = dynamic_cast<const PolylineItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    updatePath();
+    updateGrips();
+    update();
+    return true;
 }
 
 QPainterPath PolylineItem::getGhostShape(int index, const MyVector &pos) const {
@@ -203,6 +218,11 @@ void PolylineItem::mirror(const MyVector &p1, const MyVector &p2) {
   for (auto &v : m_data.vertices) {
     v = MyMath::reflectPoint(v, p1, p2);
   }
+  // 거울에 비추면 도는 방향이 반대가 되므로 호(bulge)의 부호도 바꾼다
+  if ((p2 - p1).magnitude() > 1e-9) {
+    for (double &b : m_data.bulges)
+      b = -b;
+  }
   updatePath();
   updateGrips();
   update();
@@ -226,6 +246,7 @@ QPainterPath PolylineItem::getMovedPath(const MyVector &delta) const {
 CadItem *PolylineItem::clone() const {
   auto *item = new PolylineItem(m_data);
   item->setLayerName(layerName());
+  item->copyColorFrom(this);
   item->setPen(m_pen);
   item->setBrush(m_brush);
   return item;
@@ -291,7 +312,13 @@ QVariant PolylineItem::itemChange(GraphicsItemChange change,
   return CadItem::itemChange(change, value);
 }
 
+void PolylineItem::setPen(const QPen &pen) {
+  prepareGeometryChange(); // 선 굵기가 바뀌면 boundingRect 여백도 바뀌므로 알림
+  CadItem::setPen(pen);
+}
+
 void PolylineItem::updatePath() {
+  prepareGeometryChange(); // m_path 가 바뀌면 boundingRect 도 바뀜
   m_path = QPainterPath();
   if (m_data.vertices.empty())
     return;
@@ -354,7 +381,14 @@ void PolylineItem::updatePath() {
 }
 
 void PolylineItem::updateGrips() {
-  // 정점 개수와 그립 개수 맞추기
+  // 보이는 중이 아니면 그립이 없음 (선택해서 보일 때만 만든다)
+  if (m_grips.isEmpty())
+    return;
+  syncGrips();
+}
+
+// 정점마다 그립 하나씩 (개수·자리 맞추기)
+void PolylineItem::syncGrips() {
   while (m_grips.size() < (int)m_data.vertices.size()) {
     GripItem *grip = new GripItem(m_grips.size(), this);
     grip->setVisible(isSelected());
@@ -372,8 +406,15 @@ void PolylineItem::updateGrips() {
 }
 
 void PolylineItem::setGripsVisible(bool visible) {
+  // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+  if (!visible) {
+    qDeleteAll(m_grips);
+    m_grips.clear();
+    return;
+  }
+  syncGrips();
   for (auto *grip : std::as_const(m_grips)) {
-    grip->setVisible(visible);
+    grip->setVisible(true);
   }
 }
 
@@ -383,18 +424,11 @@ QPainterPath PolylineItem::getMirroredPath(const MyVector &p1,
   if (m_data.vertices.empty())
     return path;
 
-  for (size_t i = 0; i < m_data.vertices.size(); ++i) {
-    MyVector mv = MyMath::reflectPoint(m_data.vertices[i], p1, p2);
-    if (i == 0)
-      path.moveTo(mv.toPointF());
-    else
-      path.lineTo(mv.toPointF());
-  }
-
-  if (m_data.isClosed && m_data.vertices.size() > 2) {
-    path.closeSubpath();
-  }
-
+  // 화면에 그리는 경로를 그대로 비춘다 (꼭짓점만 이으면 호가 직선으로 보인다)
+  const MyVector o = MyMath::reflectPoint(MyVector(0, 0), p1, p2);
+  const MyVector ex = MyMath::reflectPoint(MyVector(1, 0), p1, p2) - o;
+  const MyVector ey = MyMath::reflectPoint(MyVector(0, 1), p1, p2) - o;
+  path = QTransform(ex.x, ex.y, ey.x, ey.y, o.x, o.y).map(m_path);
   return path;
 }
 

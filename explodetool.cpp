@@ -152,6 +152,9 @@ void ExplodeTool::executeExplode() {
                 CadItem *child = children[j];
                 if (!child) continue;
                 CadItem *cloned = child->clone();
+                // "블록 따름" 색은 블록이 없어지므로 블록의 색 설정을 물려준다
+                if (cloned->colorMode() == CadItem::ColorMode::ByBlock)
+                    cloned->copyColorFrom(block);
                 if (stack) stack->push(new AddEntityCommand(m_scene, cloned));
                 else m_scene->addItem(cloned);
             }
@@ -166,7 +169,7 @@ void ExplodeTool::executeExplode() {
                 size_t nextIdx = (k + 1) % data.vertices.size();
                 LineItem *newLine = new LineItem(data.vertices[k], data.vertices[nextIdx]);
                 newLine->setLayerName(pline->layerName());
-                newLine->setPen(pline->pen());
+                newLine->copyColorFrom(pline); newLine->setPen(pline->pen());
 
                 if (stack) stack->push(new AddEntityCommand(m_scene, newLine));
                 else m_scene->addItem(newLine);
@@ -180,6 +183,7 @@ void ExplodeTool::executeExplode() {
             for (int j = 0; j < parts.size(); ++j) {
                 CadItem *part = parts[j];
                 if (!part) continue;
+                if (item->hasOwnColor()) part->copyColorFrom(item);
                 if (stack) stack->push(new AddEntityCommand(m_scene, part));
                 else m_scene->addItem(part);
             }
@@ -192,6 +196,7 @@ void ExplodeTool::executeExplode() {
             for (int j = 0; j < parts.size(); ++j) {
                 CadItem *part = parts[j];
                 if (!part) continue;
+                if (item->hasOwnColor()) part->copyColorFrom(item);
                 if (stack) stack->push(new AddEntityCommand(m_scene, part));
                 else m_scene->addItem(part);
             }
@@ -204,6 +209,7 @@ void ExplodeTool::executeExplode() {
             for (int j = 0; j < parts.size(); ++j) {
                 CadItem *part = parts[j];
                 if (!part) continue;
+                if (item->hasOwnColor()) part->copyColorFrom(item);
                 if (stack) stack->push(new AddEntityCommand(m_scene, part));
                 else m_scene->addItem(part);
             }
@@ -219,6 +225,7 @@ void ExplodeTool::executeExplode() {
             for (int j = 0; j < parts.size(); ++j) {
                 CadItem *part = parts[j];
                 if (!part) continue;
+                if (item->hasOwnColor()) part->copyColorFrom(item);
                 if (stack) stack->push(new AddEntityCommand(m_scene, part));
                 else m_scene->addItem(part);
             }

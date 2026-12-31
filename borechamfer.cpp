@@ -199,6 +199,116 @@ void BoreChamfer::apply(MyGraphicsScene *scene, const QString &plateUuid, QList<
     }
 }
 
+void BoreChamfer::shift(SymbolInfo &info, const QPointF &d)
+{
+    const QVector3D v(float(d.x()), float(d.y()), 0.0f);
+    if (info.props.contains(QLatin1String(kPropName))) {
+        QList<Item> items = decode(info.props.value(QLatin1String(kPropName)).toString());
+        for (int i = 0; i < items.size(); ++i)
+            items[i].at += v;
+        info.props[QLatin1String(kPropName)] = encode(items);
+    }
+    if (info.props.contains(QLatin1String(kCornerProp))) {
+        QList<Corner> corners = decodeCorners(info.props.value(QLatin1String(kCornerProp)).toString());
+        for (int i = 0; i < corners.size(); ++i)
+            corners[i].axisAt += v;
+        info.props[QLatin1String(kCornerProp)] = encodeCorners(corners);
+    }
+}
+
+namespace {
+// 축 위 점 at·방향 dir 의 기록이 지금 있는 구멍에 맞나. face = 구멍 면(입구·출구)에 놓인 기록 (아니면 축선 위면 됨)
+bool fitsHole(const QList<PlateHole> &holes, const QVector3D &at, const QVector3D &dir, bool face)
+{
+    for (int i = 0; i < holes.size(); ++i) {
+        const PlateHole &h = holes.at(i);
+        if (std::fabs(h.dir.z()) > 1e-6)
+            continue;
+        const QVector3D u = h.dir.normalized();
+        const float along = QVector3D::dotProduct(u, dir);
+        if (std::fabs(along) < 0.999f)
+            continue;
+        const QVector3D v = at - h.entry;
+        const float t = QVector3D::dotProduct(v, u);
+        if ((v - u * t).length() > kMatchTol)
+            continue;                                   // 축선이 다름
+        if (!face) {
+            if (t > -kMatchTol && t < h.thickness + kMatchTol)
+                return true;
+            continue;
+        }
+        if (along > 0.0f && std::fabs(t) < kMatchTol)
+            return true;                                // 입구 면
+        if (along < 0.0f && h.hole.throughHole && std::fabs(t - h.thickness) < kMatchTol)
+            return true;                                // 출구 면
+    }
+    return false;
+}
+
+// 안 맞는 기록의 자리를 옮긴 양만큼(그대로·구멍 축 방향만·축과 직각만, 앞뒤로) 옮겨 보고 맞으면 고침
+bool settleAt(const QList<PlateHole> &holes, QVector3D &at, const QVector3D &dir, const QVector3D &delta, bool face)
+{
+    if (fitsHole(holes, at, dir, face))
+        return false;
+    const QVector3D along = dir * QVector3D::dotProduct(delta, dir);
+    const QVector3D tries[3] = {delta, along, delta - along};
+    for (int k = 0; k < 3; ++k)
+        for (int s = 1; s >= -1; s -= 2) {
+            if (tries[k].length() < 1e-6f)
+                continue;
+            const QVector3D q = at + tries[k] * float(s);
+            if (fitsHole(holes, q, dir, face)) {
+                at = q;
+                return true;
+            }
+        }
+    return false;                                       // 구멍이 없어진 것 — 그대로 둠
+}
+} // namespace
+
+int BoreChamfer::settle(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &delta)
+{
+    if (!ctx || !scene || std::hypot(delta.x(), delta.y()) < 1e-9)
+        return 0;
+    SceneSymbolRegistry *reg = scene->symbolRegistry();
+    QStringList plates;
+    const QMap<QString, SymbolInfo> &all = reg->allSymbols();
+    for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it)
+        if (it.value().props.contains(QLatin1String(kPropName)) || it.value().props.contains(QLatin1String(kCornerProp)))
+            plates << it.key();
+    const QVector3D v(float(delta.x()), float(delta.y()), 0.0f);
+    int changed = 0;
+    for (int p = 0; p < plates.size(); ++p) {
+        QList<PlateHole> holes;
+        {
+            PartPlacement::CacheScope cache(scene);
+            holes = PlateView::holes(scene, plates.at(p));
+        }
+        const SymbolInfo oldInfo = reg->symbolInfo(plates.at(p));
+        SymbolInfo info = oldInfo;
+        QList<Item> items = itemsOf(scene, plates.at(p));
+        QList<Corner> corners = cornersOf(scene, plates.at(p));
+        bool moved = false, movedCorner = false;
+        for (int i = 0; i < items.size(); ++i)
+            moved = settleAt(holes, items[i].at, items.at(i).inward, v, true) || moved;
+        for (int i = 0; i < corners.size(); ++i)
+            movedCorner = settleAt(holes, corners[i].axisAt, corners.at(i).axisDir, v, false) || movedCorner;
+        if (!moved && !movedCorner)
+            continue;
+        if (moved)
+            info.props[QLatin1String(kPropName)] = encode(items);
+        if (movedCorner)
+            info.props[QLatin1String(kCornerProp)] = encodeCorners(corners);
+        if (ctx->undoStack())
+            ctx->undoStack()->push(new UpdateRegistryCommand(reg, plates.at(p), oldInfo, info));
+        else
+            reg->registerSymbol(plates.at(p), info);
+        ProjectionView::regeneratePart(ctx, scene, plates.at(p));
+        ++changed;
+    }
+    return changed;
+}
+
 bool BoreChamfer::fromSectionLines(IAppContext *ctx, MyGraphicsScene *scene, const QString &plate, const QLineF &lineA,
                                    const QLineF &lineB, double zSection, bool round, double size1, double size2,
                                    bool oneSide, QString &message, bool &ok)

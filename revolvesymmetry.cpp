@@ -28,11 +28,11 @@ bool isHatchRevolve(const SymbolInfo &info)
            info.props.value(QStringLiteral("Source")).toString() != QLatin1String("area");
 }
 
-// 축: 기준점 a0 (ox, oy), 방향 u, 왼쪽 법선 n
-void axisOf(const SymbolInfo &info, QPointF &a0, QPointF &u, QPointF &n)
+// 축: 기준점 a0 (옮긴 만큼 고친 지금 자리), 방향 u, 왼쪽 법선 n
+void axisOf(const SymbolInfo &info, const QPointF &ref, QPointF &a0, QPointF &u, QPointF &n)
 {
     const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
-    a0 = QPointF(info.props.value(QStringLiteral("ox")).toDouble(), info.props.value(QStringLiteral("oy")).toDouble());
+    a0 = RevolveProfile::axisOrigin(info, ref);
     u = QPointF(std::cos(ang), std::sin(ang));
     n = QPointF(-std::sin(ang), std::cos(ang));
 }
@@ -44,6 +44,26 @@ QTransform reflection(const QPointF &q, const QPointF &m)
     return QTransform(1.0 - 2.0 * m.x() * m.x(), -2.0 * m.x() * m.y(),
                       -2.0 * m.x() * m.y(), 1.0 - 2.0 * m.y() * m.y(),
                       k * m.x(), k * m.y());
+}
+
+// 단면의 축 방향 범위 가운데 (a0 에서 u 방향으로 잰 거리)
+bool axialMid(const QList<QPainterPath> &paths, const QPointF &a0, const QPointF &u, double &mid)
+{
+    double sMin = 1e300, sMax = -1e300;
+    for (int i = 0; i < paths.size(); ++i) {
+        const QList<QPolygonF> polys = paths.at(i).toSubpathPolygons();
+        for (int g = 0; g < polys.size(); ++g)
+            for (int k = 0; k < polys.at(g).size(); ++k) {
+                const QPointF d = polys.at(g).at(k) - a0;
+                const double s = d.x() * u.x() + d.y() * u.y();
+                sMin = std::min(sMin, s);
+                sMax = std::max(sMax, s);
+            }
+    }
+    if (sMax <= sMin)
+        return false;
+    mid = (sMin + sMax) / 2.0;
+    return true;
 }
 
 double pathArea(const QPainterPath &p)
@@ -123,7 +143,7 @@ bool RevolveSymmetry::detectX(MyGraphicsScene *scene, const QString &uuid, doubl
     }
     const SymbolInfo info = scene->symbolRegistry()->symbolInfo(uuid);
     QPointF a0, u, n;
-    axisOf(info, a0, u, n);
+    axisOf(info, ref, a0, u, n);
     QPainterPath all;
     for (int i = 0; i < paths.size(); ++i) {
         QPainterPath p = paths.at(i);
@@ -131,21 +151,11 @@ bool RevolveSymmetry::detectX(MyGraphicsScene *scene, const QString &uuid, doubl
         all = all.isEmpty() ? p : all.united(p);
     }
     // 축 방향 범위의 가운데 = 대칭면 후보
-    double sMin = 1e300, sMax = -1e300;
-    const QList<QPolygonF> polys = all.toSubpathPolygons();
-    for (int i = 0; i < polys.size(); ++i)
-        for (int k = 0; k < polys.at(i).size(); ++k) {
-            const QPointF d = polys.at(i).at(k) - a0;
-            const double s = d.x() * u.x() + d.y() * u.y();
-            sMin = std::min(sMin, s);
-            sMax = std::max(sMax, s);
-        }
-    if (sMax <= sMin) {
+    if (!axialMid(QList<QPainterPath>{all}, a0, u, center)) {
         if (why)
             *why = QObject::tr("회전체 단면을 찾지 못했습니다.");
         return false;
     }
-    center = (sMin + sMax) / 2.0;
     const QPainterPath mirrored = reflection(a0 + u * center, u).map(all);
     const double area = pathArea(all);
     const double diff = pathArea(all.subtracted(mirrored)) + pathArea(mirrored.subtracted(all));
@@ -208,9 +218,23 @@ QList<QTransform> RevolveSymmetry::mirrorsOf(MyGraphicsScene *scene, const QStri
         if (!sx && !sy)
             continue;
         QPointF a0, u, n;
-        axisOf(info, a0, u, n);
+        QList<QPainterPath> paths;
+        QPointF ref;
+        if (!RevolveProfile::partPaths(scene, uuids.at(i), paths, ref))
+            continue;                                   // 단면이 없음 — 뒤집을 것도 없음
+        axisOf(info, ref, a0, u, n);
+        double xc = info.props.value(QLatin1String(kSymXc)).toDouble();
+        // 예전 버전에서 부품을 옮긴 뒤 켠 기록은 옮기기 전 축에서 잰 값 — 단면 가운데와 맞는 쪽을 씀
+        double mid = 0.0;
+        if (axialMid(paths, a0, u, mid) && std::fabs(xc - mid) > 0.01) {
+            const QPointF gone = a0 - QPointF(info.props.value(QStringLiteral("ox")).toDouble(),
+                                              info.props.value(QStringLiteral("oy")).toDouble());
+            const double old = xc - (gone.x() * u.x() + gone.y() * u.y());
+            if (std::fabs(old - mid) < 0.01)
+                xc = old;
+        }
         QList<QTransform> ts;
-        const QTransform tx = reflection(a0 + u * info.props.value(QLatin1String(kSymXc)).toDouble(), u);
+        const QTransform tx = reflection(a0 + u * xc, u);
         const QTransform ty = reflection(a0, n);
         if (sx) ts << tx;
         if (sy) ts << ty;

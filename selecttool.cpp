@@ -6,6 +6,7 @@
 #include "cadcommands.h"
 #include "caditem.h"
 #include "gripitem.h"
+#include "gripeditcommand.h"
 #include "iappcontext.h"
 #include "mygraphicsscene.h"
 #include "partplacement.h"
@@ -31,7 +32,7 @@
 #include <QtMath>
 
 SelectTool::SelectTool(QObject *parent)
-    : AbstractTool(parent), m_activeGrip(nullptr), m_boxSelectPending(false) {}
+    : AbstractTool(parent), m_gripOwner(nullptr), m_boxSelectPending(false) {}
 
 SelectTool::~SelectTool() {}
 
@@ -46,7 +47,7 @@ void SelectTool::activate(MyGraphicsScene *scene) {
     clearOverlay();
   }
 
-  m_activeGrip = nullptr;
+  m_gripOwner = nullptr;
   m_boxSelectPending = false;
   m_hasLastBoxViewPos = false;
 
@@ -59,7 +60,7 @@ void SelectTool::activate(MyGraphicsScene *scene) {
 
 void SelectTool::deactivate() {
   // 진행 중인 작업 취소
-  m_activeGrip = nullptr;
+  m_gripOwner = nullptr;
   cancelBoxSelection(); // 박스 선택 상태 + 저품질 렌더링 복원
 
   AbstractTool::deactivate();
@@ -102,14 +103,14 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
   }
 
   // 1. 그립 편집 확정
-  if (m_activeGrip) {
-    CadItem *item = dynamic_cast<CadItem *>(m_activeGrip->parentItem());
+  if (m_gripOwner) {
+    CadItem *item = m_gripOwner;
     
     QPointF snappedPos = pos;
     if (ctx && ctx->snapManager() && item) {
        QPointF basePoint;
        MyVector baseVec;
-       if (item->getOrthoBasePoint(m_activeGrip->gripIndex(), baseVec)) {
+       if (item->getOrthoBasePoint(m_gripIndex, baseVec)) {
            basePoint = baseVec.toPointF();
        }
        snappedPos = ctx->snapManager()->snapPoint(pos, m_scene, basePoint).snappedPos;
@@ -119,13 +120,21 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
       // 대칭 짝 구멍: 그립으로 중심(0)·지름(1)을 바꾸면 짝도 (위치는 거울, 2026-12-05)
       const HoleItem *hole = dynamic_cast<const HoleItem *>(item);
       const QPointF before = hole ? hole->holeData().position.toPointF() : QPointF();
-      item->applyGripMove(m_activeGrip->gripIndex(), snappedPos);
+      // 실행 취소용으로 편집 전 모양을 보관한다. 스택에 남아야 창을 닫을 때 저장도 묻는다.
+      QUndoStack *stack = ctx ? ctx->undoStack() : nullptr;
+      GripEditCommand *command =
+          stack ? new GripEditCommand(GripEditCommand::affectedItems(item)) : nullptr;
+      item->applyGripMove(m_gripIndex, snappedPos);
       if (hole)
-        HoleSymLink::afterPropertyChange(item, m_activeGrip->gripIndex() == 0 ? QStringLiteral("CenterX")
+        HoleSymLink::afterPropertyChange(item, m_gripIndex == 0 ? QStringLiteral("CenterX")
                                                                                : QStringLiteral("Diameter"),
                                          before);
+      if (command) {
+        command->captureAfter();
+        stack->push(command);
+      }
     }
-    m_activeGrip = nullptr;
+    m_gripOwner = nullptr;
     clearOverlay();
     return;
   }
@@ -139,7 +148,9 @@ void SelectTool::mousePress(QPointF pos, Qt::MouseButton button) {
   // 3. 새로운 작업 시작
   // 크로스헤어 중앙 픽박스 안에 그립이 있으면 도형보다 그립을 우선 선택한다.
   if (GripItem *grip = findGripAt(pos)) {
-    m_activeGrip = grip;
+    // 그립은 선택이 풀리면 지워지므로 그립 자체가 아니라 주인과 번호를 기억한다
+    m_gripOwner = dynamic_cast<CadItem *>(grip->parentItem());
+    m_gripIndex = grip->gripIndex();
     m_lastPos = pos;
     return;
   }
@@ -229,15 +240,15 @@ void SelectTool::mouseMove(QPointF pos) {
   // =========================================================
   // Case A: 그립 편집 중 (이동 미리보기)
   // =========================================================
-  if (m_activeGrip) {
-    CadItem *item = dynamic_cast<CadItem *>(m_activeGrip->parentItem());
+  if (m_gripOwner) {
+    CadItem *item = m_gripOwner;
 
     // 1. 스냅 계산
     QPointF snappedPos = pos;
     if (ctx && ctx->snapManager() && item) {
       QPointF basePoint;
       MyVector baseVec;
-      if (item->getOrthoBasePoint(m_activeGrip->gripIndex(), baseVec)) {
+      if (item->getOrthoBasePoint(m_gripIndex, baseVec)) {
           basePoint = baseVec.toPointF();
       }
 
@@ -251,7 +262,7 @@ void SelectTool::mouseMove(QPointF pos) {
     // 2. 고스트 형상 요청
     if (item) {
       QPainterPath ghostPath =
-          item->getGhostShape(m_activeGrip->gripIndex(), snappedPos);
+          item->getGhostShape(m_gripIndex, snappedPos);
 
       // 3. 오버레이에 그리기 (아이템 레이어 색상 반영)
       updateGhostPreview(ghostPath, item->layerName());
@@ -396,8 +407,8 @@ void SelectTool::cancelBoxSelection() {
 
 void SelectTool::keyPress(QKeyEvent *event) {
   if (event->key() == Qt::Key_Escape) {
-    if (m_activeGrip) {
-      m_activeGrip = nullptr;
+    if (m_gripOwner) {
+      m_gripOwner = nullptr;
       clearOverlay();
     } else if (m_boxSelectPending) {
       cancelBoxSelection();
@@ -431,4 +442,12 @@ void SelectTool::keyPress(QKeyEvent *event) {
 
   // 부모(AbstractTool)에게 키 이벤트 전달 (F3, F8 등 처리를 위해)
   AbstractTool::keyPress(event);
+}
+
+// 그립을 잡은 채 실행 취소하면 그 객체가 사라지거나 모양이 바뀌므로 그립 편집을 그만둔다
+void SelectTool::onUndoApplied() {
+    if (!m_gripOwner)
+        return;
+    m_gripOwner = nullptr;
+    clearOverlay();
 }

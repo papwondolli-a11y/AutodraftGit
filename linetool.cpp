@@ -105,29 +105,54 @@ void LineTool::onCancel() {
   }
 }
 
+// 실행 취소 스택의 맨 위(다음에 취소될 것)가 이 선을 그린 명령인가
+bool LineTool::lastCommandAdded(const QGraphicsItem *item) const {
+  IAppContext *ctx = getContext();
+  QUndoStack *stack = ctx ? ctx->undoStack() : nullptr;
+  if (!stack || stack->index() <= 0)
+    return false;
+  const AddEntityCommand *add =
+      dynamic_cast<const AddEntityCommand *>(stack->command(stack->index() - 1));
+  return add && add->item() == item;
+}
+
 bool LineTool::undoLastSegment() {
+  // 다른 방법으로 이미 지워진 선은 건너뛴다 (실행 취소 스택이 들고 있어 아직 살아 있음)
+  while (!m_addedItems.isEmpty() && !m_addedItems.last()->scene())
+    m_addedItems.removeLast();
+
   if (m_addedItems.isEmpty()) {
     cancelDrawing();
     return false; // 더 이상 지울 게 없으면 실패 리턴 -> 전역 Undo로 넘어감
   }
 
-  QGraphicsItem *lastItem = m_addedItems.takeLast();
-
-  if (LineItem *li = dynamic_cast<LineItem *>(lastItem)) {
-    m_startPoint = li->getLine().start.toPointF();
+  // 선은 실행 취소 명령이 관리하므로 직접 delete 하지 않는다.
+  // (직접 지우면 다음 Ctrl+Z 가 지워진 선을 다시 써서 프로그램이 죽음)
+  QGraphicsItem *lastItem = m_addedItems.last();
+  IAppContext *ctx = getContext();
+  QUndoStack *stack = ctx ? ctx->undoStack() : nullptr;
+  if (lastCommandAdded(lastItem)) {
+    stack->undo(); // 목록 정리와 시작점 되돌리기는 onUndoApplied 가 함
+  } else {
+    if (LineItem *li = dynamic_cast<LineItem *>(lastItem))
+      m_startPoint = li->getLine().start.toPointF();
     m_endPoint = m_startPoint;
+    m_addedItems.removeLast();
+    if (stack) {
+      // 사이에 다른 작업이 끼었으면 그 작업은 두고 이 선만 지운다 (Ctrl+Z 로 되돌릴 수 있음)
+      stack->push(new RemoveEntityCommand(m_scene, lastItem));
+    } else {
+      if (m_scene)
+        m_scene->removeItem(lastItem);
+      delete lastItem;
+    }
   }
-
-  if (m_scene) {
-    m_scene->removeItem(lastItem);
-  }
-  delete lastItem;
 
   // Undo 후 마우스가 가만히 있어도 고스트 라인이 갱신되도록 호출
   mouseMove(m_currentMousePos);
 
-  if (getContext() && getContext()->commandDock()) {
-    getContext()->commandDock()->logMessage("Undo.", CommandDock::Info);
+  if (ctx && ctx->commandDock()) {
+    ctx->commandDock()->logMessage("Undo.", CommandDock::Info);
   }
   return true;
 }
@@ -329,4 +354,17 @@ void LineTool::cancelDrawing() {
     m_scene->setGhostLine(QLineF(), false);
     m_scene->clearOverlay();
   }
+}
+
+// 그리는 중 Ctrl+Z 로 선이 취소되면 U 와 똑같이 한 칸 앞에서 이어 그리게 한다
+void LineTool::onUndoApplied() {
+  // 끝에서부터 사라진 선을 빼면서 시작점을 그 선의 시작점으로 되돌린다
+  while (!m_addedItems.isEmpty() && !m_addedItems.last()->scene()) {
+    if (LineItem *li = dynamic_cast<LineItem *>(m_addedItems.last())) {
+      m_startPoint = li->getLine().start.toPointF();
+      m_endPoint = m_startPoint;
+    }
+    m_addedItems.removeLast();
+  }
+  dropRemovedItems(m_addedItems);
 }

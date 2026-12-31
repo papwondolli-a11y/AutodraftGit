@@ -1150,7 +1150,9 @@ bool sketchKey(const QGraphicsItem *gi, QJsonArray &out)
         return false;
     // 굵기에 따라 달라지지 않게 모양(geometryPath)의 사각을 씀
     const QRectF r = ci->sceneTransform().map(ci->geometryPath()).boundingRect();
-    out = QJsonArray{int(ci->getEntityData()->type()), r.x(), r.y(), r.width(), r.height()};
+    // 블록은 예전 도면에 선(0)으로 적혀 있으므로 같은 번호로 적어 옛 기록과 맞춘다
+    const EntityType kind = ci->getEntityData()->type();
+    out = QJsonArray{int(kind == EntityType::Block ? EntityType::Line : kind), r.x(), r.y(), r.width(), r.height()};
     return true;
 }
 } // namespace

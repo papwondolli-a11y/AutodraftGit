@@ -13,12 +13,72 @@
 #include <QLineF>
 #include <QUndoStack>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 // ── ctor ─────────────────────────────────────────────────────────────────────
 MultilineCornerTool::MultilineCornerTool(QObject *parent)
     : AbstractTool(parent)
 {}
+
+// ── 클릭한 구간만 남기기 ─────────────────────────────────────────────────────
+// 한 번에 꺾어 그린 벽은 모든 구간이 같은 그룹이다. 거르지 않으면 클릭하지 않은 먼 구간까지 짝지어져
+// 늘어나거나 잘렸다 (2026-12-31).
+//   1) 클릭한 선(ref)과 나란한 선만 남긴다.
+//   2) ㄷ자 벽의 맞은편처럼 나란하지만 떨어진 구간은 벽 폭으로 거른다. 클릭에서 가장 가까운 외곽선 두 줄이
+//      그 구간의 벽 폭이고, 몰타르선은 그 바깥에 있으므로 여유를 둔다.
+static void keepClickedSegment(QList<LineItem *> &group, LineItem *ref, const QPointF &click)
+{
+    const MyLine rl = ref->getLine();
+    const QPointF p1 = rl.start.toPointF();
+    const QPointF dir = rl.end.toPointF() - p1;
+    const double refLen = std::hypot(dir.x(), dir.y());
+    if (refLen < 1e-10)
+        return;
+    const QPointF dn = dir / refLen;
+    const double clickOff = dn.x() * (click.y() - p1.y()) - dn.y() * (click.x() - p1.x());
+
+    QList<LineItem *> kept;
+    QList<double> offsets;                      // 기준선에서 잰 간격 (부호 있음)
+    double nearest = 0.0, second = 0.0;         // 클릭에서 가까운 외곽선 두 줄의 간격
+    int outerCount = 0;
+    double taggedWidth = 0.0;
+    for (int i = 0; i < group.size(); ++i) {
+        const MyLine l = group.at(i)->getLine();
+        const QPointF a = l.start.toPointF(), v = l.end.toPointF() - a;
+        const double len = std::hypot(v.x(), v.y());
+        if (len < 1e-10 || std::fabs(QPointF::dotProduct(dn, v / len)) < 0.999)
+            continue;
+        const double off = dn.x() * (a.y() - p1.y()) - dn.y() * (a.x() - p1.x());
+        kept << group.at(i);
+        offsets << off;
+        taggedWidth = std::max(taggedWidth, group.at(i)->data(ML_DATA_SPACING).toDouble());
+        if (group.at(i)->data(ML_DATA_ROLE).toString() != QLatin1String("outer"))
+            continue;
+        // 같은 줄이 문·창으로 여러 토막 난 것은 한 줄로 센다
+        const bool sameAsNearest = outerCount > 0 && std::fabs(off - nearest) < 0.5;
+        const bool sameAsSecond = outerCount > 1 && std::fabs(off - second) < 0.5;
+        if (sameAsNearest || sameAsSecond)
+            continue;
+        if (outerCount == 0 || std::fabs(off - clickOff) < std::fabs(nearest - clickOff)) {
+            second = nearest;
+            nearest = off;
+        } else if (outerCount == 1 || std::fabs(off - clickOff) < std::fabs(second - clickOff)) {
+            second = off;
+        }
+        ++outerCount;
+    }
+    if (kept.isEmpty())
+        return;
+    if (outerCount >= 2) {
+        const double low = std::min(nearest, second), high = std::max(nearest, second);
+        const double margin = std::max((high - low) * 0.5, taggedWidth - (high - low)) + 0.5;
+        for (int i = kept.size() - 1; i >= 0; --i)
+            if (kept.at(i) != ref && (offsets.at(i) < low - margin || offsets.at(i) > high + margin))
+                kept.removeAt(i);
+    }
+    group = kept;
+}
 
 // ── activate / deactivate ────────────────────────────────────────────────────
 void MultilineCornerTool::activate(MyGraphicsScene *scene)
@@ -291,6 +351,10 @@ void MultilineCornerTool::doCornerJoin(LineItem *lineA, const QPointF &clickA,
         return;
     }
 
+    // 클릭한 구간의 선만 (꺾인 벽의 다른 구간 제외)
+    keepClickedSegment(groupA, lineA, clickA);
+    keepClickedSegment(groupB, lineB, clickB);
+
     // ── 방향 벡터 (클릭된 기준선) ────────────────────────────────────────────
     const QLineF  refAF = toLineF(lineA);
     const QLineF  refBF = toLineF(lineB);
@@ -462,4 +526,14 @@ void MultilineCornerCommand::execute()
 {
     if (!m_ctx) return;
     m_ctx->startTool(new MultilineCornerTool());
+}
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void MultilineCornerTool::onUndoApplied() {
+    if (!m_firstLine || m_firstLine->scene())
+        return;
+    resetState();
+    if (m_scene)
+        m_scene->clearOverlay();
+    showPrompt();
 }

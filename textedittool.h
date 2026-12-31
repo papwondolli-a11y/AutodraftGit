@@ -17,6 +17,7 @@ public:
 
     void activate(MyGraphicsScene *scene) override;
     void deactivate() override;
+    void onUndoApplied() override; // 취소돼 사라진 객체를 놓음
 
     void mousePress(QPointF pos, Qt::MouseButton button) override;
     void keyPress(QKeyEvent *event) override;
@@ -28,7 +29,6 @@ private:
 
     TextItem *m_targetItem;
     QGraphicsTextItem *m_editorProxy;
-    QGraphicsItem *m_originalParent;
     QPointF m_originalPos;
     QString m_originalText;
 

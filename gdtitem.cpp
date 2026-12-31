@@ -1,4 +1,5 @@
 #include "gdtitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "lineitem.h"
@@ -343,6 +344,8 @@ void GdtItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, Q
     };
 
     applyPenWeight(dimLinePen, style.dimLineLayer.isEmpty() ? layerName() : style.dimLineLayer);
+    if (!showWeight)
+        HairlinePen::apply(dimLinePen, painter->transform()); // 선·원과 같은 굵기
     applyPenWeight(textPen, style.dimTextLayer.isEmpty() ? layerName() : style.dimTextLayer);
 
     QList<MyVector> adjPoints = getAdjustedLeaderPoints();
@@ -352,7 +355,7 @@ void GdtItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, Q
 
         QPolygonF poly;
         for (int i = 0; i < adjPoints.size(); ++i) poly << adjPoints[i].toPointF();
-        painter->drawPolyline(poly);
+        HairlinePen::drawPolyline(painter, poly);
 
         MyVector p1 = adjPoints[0];
         MyVector p2 = adjPoints[1];
@@ -393,14 +396,14 @@ void GdtItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, Q
 
     painter->setPen(dimLinePen);
     painter->setBrush(Qt::NoBrush);
-    painter->drawRect(fr);
+    HairlinePen::drawRect(painter, fr);
     
     double curX = x0 + sw;
-    painter->drawLine(QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
+    HairlinePen::drawLine(painter, QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
     
     curX += tw;
     if (!m_data.datumRefs.isEmpty()) {
-        painter->drawLine(QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
+        HairlinePen::drawLine(painter, QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
     }
 
     double th_s = m_data.textHeight * finalScale;
@@ -408,7 +411,7 @@ void GdtItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, Q
         double dw_i = GdtCalculator::datumCellWidth(th_s, m_data.datumRefs[i]);
         curX += dw_i;
         if (i < (int)m_data.datumRefs.size() - 1) {
-            painter->drawLine(QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
+            HairlinePen::drawLine(painter, QPointF(curX, fr.top()), QPointF(curX, fr.bottom()));
         }
     }
 
@@ -509,6 +512,7 @@ void GdtItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, Q
 CadItem *GdtItem::clone() const {
     auto *item = new GdtItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(m_pen);
     return item;
 }
@@ -557,6 +561,16 @@ void GdtItem::applyGripMove(int index, const MyVector &pos) {
             m_data.rotation = qRadiansToDegrees(qAtan2(dir.y, dir.x));
         }
     }
+}
+
+bool GdtItem::copyShapeFrom(const CadItem *other) {
+    const GdtItem *o = dynamic_cast<const GdtItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    update();
+    return true;
 }
 
 QPainterPath GdtItem::getGhostShape(int index, const MyVector &pos) const {

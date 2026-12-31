@@ -53,6 +53,7 @@ QPainterPath TextItem::underlinePath() const {
 CadItem *TextItem::clone() const {
     auto *item = new TextItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -167,6 +168,17 @@ void TextItem::applyGripMove(int index, const MyVector &pos) {
         setPos(m_data.pos.toPointF());
         update();
     }
+}
+
+bool TextItem::copyShapeFrom(const CadItem *other) {
+    const TextItem *o = dynamic_cast<const TextItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data.pos = o->m_data.pos;
+    setPos(m_data.pos.toPointF());
+    update();
+    return true;
 }
 
 QPainterPath TextItem::getGhostShape(int index, const MyVector &pos) const {

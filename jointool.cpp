@@ -364,7 +364,7 @@ void JoinTool::executeJoin() {
         if (!merged) continue;
 
         LineItem *ref = grp[0];
-        merged->setPen(ref->pen());
+        merged->copyColorFrom(ref); merged->setPen(ref->pen());
         merged->setLayerName(ref->layerName());
 
         for (int k = 0; k < grp.size(); ++k) {
@@ -401,7 +401,7 @@ void JoinTool::executeJoin() {
             if (!merged) continue;
 
             LineItem *ref = sub[0];
-            merged->setPen(ref->pen());
+            merged->copyColorFrom(ref); merged->setPen(ref->pen());
             merged->setLayerName(ref->layerName());
             merged->setData(ML_DATA_GROUP_ID, gid);
             merged->setData(ML_DATA_ROLE,     ref->data(ML_DATA_ROLE));
@@ -438,7 +438,7 @@ void JoinTool::executeJoin() {
             ArcItem *ref = grp[0];
             MyArc refArc = ref->getArc();
             CircleItem *ci = new CircleItem(refArc.center, refArc.radius);
-            ci->setPen(ref->pen());
+            ci->copyColorFrom(ref); ci->setPen(ref->pen());
             ci->setLayerName(ref->layerName());
             if (stack) {
                 stack->push(new RemoveEntityCommand(m_scene, ref));
@@ -469,7 +469,7 @@ void JoinTool::executeJoin() {
         if (merged.isEmpty()) {
             // 360° → 원
             CircleItem *ci = new CircleItem(refArc.center, refArc.radius);
-            ci->setPen(ref->pen());
+            ci->copyColorFrom(ref); ci->setPen(ref->pen());
             ci->setLayerName(ref->layerName());
             if (stack) stack->push(new AddEntityCommand(m_scene, ci));
             else m_scene->addItem(ci);
@@ -480,7 +480,7 @@ void JoinTool::executeJoin() {
                 ArcItem *ai = new ArcItem(
                     MyArc(refArc.center, refArc.radius,
                           merged[m].first, merged[m].second));
-                ai->setPen(ref->pen());
+                ai->copyColorFrom(ref); ai->setPen(ref->pen());
                 ai->setLayerName(ref->layerName());
                 if (stack) stack->push(new AddEntityCommand(m_scene, ai));
                 else m_scene->addItem(ai);

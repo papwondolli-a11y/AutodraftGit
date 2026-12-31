@@ -551,3 +551,14 @@ void ArrayTool::finishArray() {
     clearOverlay();
     emit toolFinished();
 }
+
+// 고른 객체가 실행 취소로 사라지면 선택 목록에서 뺀다
+void ArrayTool::onUndoApplied() {
+    if (!dropRemovedItems(m_selectedItems))
+        return;
+    clearOverlay();
+    // 남은 객체가 없는데 이미 고르기 단계를 지났으면 할 일이 없으므로 끝낸다
+    if (m_selectedItems.isEmpty() && m_currentState != State_SelectingObjects &&
+        m_currentState != State_SelectingObjects_SecondCorner)
+        emit toolFinished();
+}

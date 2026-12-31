@@ -3,6 +3,7 @@
 #include "appcontext.h"
 #include "caditem.h"
 #include "layermanager.h"
+#include "layerrename.h"
 #include "linetypemanager.h"
 #include "mygraphicsscene.h"
 #include "mygraphicsview.h"
@@ -77,6 +78,8 @@ void DrawSubWindow::setContext(AppContext *ctx) {
     m_layerManager = new LayerManager(m_ctx, this);
     connect(m_layerManager, &LayerManager::layerPropertyChanged, this,
             &DrawSubWindow::onLayerPropertyChanged);
+    connect(m_layerManager, &LayerManager::layerRenameRequested, this,
+            &DrawSubWindow::onLayerRenameRequested);
 
     // [수정] 람다를 사용하지 않고 Signal to Signal 방식으로 안전하게 연결
     connect(m_layerManager, &LayerManager::currentLayerChanged, m_ctx,
@@ -94,6 +97,7 @@ void DrawSubWindow::setContext(AppContext *ctx) {
   }
   if (!m_undoStack) {
     m_undoStack = new QUndoStack(this);
+    connect(m_undoStack, &QUndoStack::indexChanged, this, &DrawSubWindow::onUndoIndexChanged);
   }
 
   if (!m_selectionManager) {
@@ -121,6 +125,8 @@ DrawSubWindow::~DrawSubWindow() {
       m_activeTool->detachFromScene(myScene);
   }
 
+  if (m_undoStack)
+    disconnect(m_undoStack, nullptr, this, nullptr);
   if (myScene)
     disconnect(myScene, nullptr, this, nullptr);
   if (myView)
@@ -157,10 +163,7 @@ void DrawSubWindow::focusInEvent(QFocusEvent *event) {
     m_ctx->setLastActiveWindow(this);
   }
 
-  if (m_activeTool && myScene) {
-    m_activeTool->activate(myScene);
-    myScene->setTool(m_activeTool);
-  }
+  resumeTool();
 
   QMdiSubWindow::focusInEvent(event);
 }
@@ -234,6 +237,25 @@ void DrawSubWindow::setTool(AbstractTool *tool) {
   }
 
   onSelectionChanged();
+}
+
+// 위치가 줄고 다시 실행할 명령이 남아 있으면 "실행 취소" 다.
+// (새 작업은 위치가 늘고, 스택 비우기는 남은 명령이 0 이라 걸리지 않는다)
+void DrawSubWindow::onUndoIndexChanged(int index) {
+  const bool undone = index < m_lastUndoIndex && m_undoStack && m_undoStack->count() > index;
+  m_lastUndoIndex = index;
+  if (undone && m_activeTool)
+    m_activeTool->onUndoApplied();
+}
+
+void DrawSubWindow::resumeTool() {
+  if (!m_activeTool || !myScene)
+    return;
+  // 씬에 등록된 도구가 다르면 setTool 이 activate 까지 하므로 먼저 부른다
+  myScene->setTool(m_activeTool);
+  // 도구가 activate 안에서 끝나 바뀌었을 수 있어 멤버를 다시 확인한다
+  if (m_activeTool)
+    m_activeTool->resumeOnScene(myScene);
 }
 
 void DrawSubWindow::onToolFinished() {
@@ -331,6 +353,14 @@ void DrawSubWindow::onLayerPropertyChanged(const QString &name) {
   myScene->setLayerVisible(name, layer->isLayerOn());
 }
 
+void DrawSubWindow::onLayerRenameRequested(const QString &oldName,
+                                           const QString &newName) {
+  if (!m_layerManager || !myScene || !m_undoStack)
+    return;
+  m_undoStack->push(
+      new RenameLayerCommand(myScene, m_layerManager, oldName, newName));
+}
+
 void DrawSubWindow::scheduleInitialViewFit() {
   // [핵심] addSubWindow() 직후에는 MDI 서브윈도우가 아직 최대화되기 전(임시
   // 크기)이라, 지금 바로 화면을 맞추면 잘못된 크기 기준으로 계산되어 최대화가
@@ -399,6 +429,9 @@ void DrawSubWindow::closeEvent(QCloseEvent *event) {
                 }
 
                 if (!saved) {
+                    // 경로가 있는데 저장이 안 됐으면 이유를 알린다 (경로가 없으면 사용자가 저장 창을 취소한 것)
+                    if (!filePath.isEmpty())
+                        QMessageBox::critical(this, tr("Error"), tr("Failed to save drawing."));
                     event->ignore();
                     return;
                 }

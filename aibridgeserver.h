@@ -30,6 +30,7 @@ struct ElevatorSpec;
 //   · 좌표는 도면 씬 좌표(mm). 위험 작업(삭제·덮어쓰기 저장)은 제공하지 않는다.
 // ─────────────────────────────────────────────────────────────────────────────
 struct ShaftPickInfo;
+struct ShaftParams;
 class AiBridgeServer : public QObject {
   Q_OBJECT
 public:
@@ -85,7 +86,9 @@ private:
   QJsonObject toolExport3DObj(const QJsonObject &args);    // [3D] OBJ 내보내기 (+ Blender)
   QJsonObject toolCreateShaft(const QJsonObject &args);     // 기계 Tools 축 (설정창 없이)
   QJsonObject toolEditShaft(const QJsonObject &args);       // 축 한 구간 고치기 (같은 자리에 다시 그림, 실행 취소 1단계)
-  QList<QGraphicsItem *> shaftItems(MyGraphicsScene *scene, const QString &uuid, const QString &bodyLayer);
+  // 축(uuid)이 그린 객체만 (저장된 값으로 다시 계산한 도형과 자리가 같은 것). outlineOut = 부품 표시가 붙은 외형선
+  QList<QGraphicsItem *> shaftItems(MyGraphicsScene *scene, const QString &uuid, const ShaftParams &params,
+                                    QGraphicsItem **outlineOut = nullptr);
   QJsonObject toolCreateBearing(const QJsonObject &args);
   QJsonObject toolCreateRevolve(const QJsonObject &args);
   QJsonObject toolCreateProjection(const QJsonObject &args);
@@ -175,7 +178,7 @@ private:
   Layer *ensureLayer(const QString &name, bool *created);
   bool placeText(MyGraphicsScene *scene, const QString &text,
                  const QPointF &center, double height);
-  void drawWallChain(const QList<QPointF> &points, bool closed,
+  void drawWallChain(const QList<QPointF> &points, bool closed, double thickness,
                      const QPointF *extFirst = nullptr,
                      const QPointF *extLast = nullptr);
   QSet<QGraphicsItem *> snapshotItems(MyGraphicsScene *scene) const;

@@ -103,8 +103,10 @@ bool InputParser::parseCoordinate(const QString& input,
             vectorLine.setAngle(0);
         }
 
-        // 직교 모드 (F8) 처리
-        if (isOrtho) {
+        // 직교 모드 (F8) 처리. Shift 임시 직교도 여기서 적용한다 — 결과 점은 아래에서
+        // "입력한 점" 으로 표시되어 SnapManager 가 다시 직교를 걸지 않기 때문이다.
+        const bool shiftOrtho = m_snap && !basePoint.isNull() && m_snap->isOrthoActive();
+        if (isOrtho || shiftOrtho) {
             double dx = qAbs(mousePos.x() - basePoint.x());
             double dy = qAbs(mousePos.y() - basePoint.y());
 
@@ -121,6 +123,10 @@ bool InputParser::parseCoordinate(const QString& input,
         // 방향은 유지하되, 길이는 입력받은 값으로 설정
         vectorLine.setLength(dist);
         resultPoint = vectorLine.p2();
+        // 거리를 직접 입력했으므로 가까운 객체 스냅·그리드로 끌려가 길이가 달라지지 않게 한다
+        // (방향을 몰라 길이를 못 준 경우는 제외)
+        if (m_snap && !vectorLine.isNull())
+            m_snap->setTypedPoint(resultPoint);
         return true;
     }
 

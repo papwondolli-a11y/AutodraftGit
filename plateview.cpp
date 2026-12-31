@@ -4027,6 +4027,130 @@ bool PlateView::filletFits(MyGraphicsScene *scene, const EdgeCorner &c, double r
     return true;
 }
 
+void PlateView::stampFilletSize(const ExtrudeInfo &plate, QMap<QString, QVariant> &pr)
+{
+    const QRectF b = ringsBox(plate.rings);
+    pr[QStringLiteral("FilletPw")] = b.width();
+    pr[QStringLiteral("FilletPh")] = b.height();
+    pr[QStringLiteral("FilletPz0")] = plate.x0;
+    pr[QStringLiteral("FilletPz1")] = plate.x1;
+}
+
+namespace {
+// 판 바깥 끝(±옛 반폭)에 있던 값은 새 반폭으로. 아니면 그대로 (over = 끝보다 조금 내민 값까지 끝으로 봄)
+bool followEdge(double &v, double oldHalf, double newHalf, double over)
+{
+    if (v > oldHalf - 0.01 && v < oldHalf + over) {
+        v += newHalf - oldHalf;
+        return true;
+    }
+    if (v < -oldHalf + 0.01 && v > -oldHalf - over) {
+        v -= newHalf - oldHalf;
+        return true;
+    }
+    return false;
+}
+
+// 앞뒤 Z: 판 앞면·뒷면에 있던 값은 새 앞면·뒷면으로
+void followZ(double &z, double o0, double o1, double n0, double n1)
+{
+    if (std::fabs(z - o1) < 0.01)
+        z = n1;
+    else if (std::fabs(z - o0) < 0.01)
+        z = n0;
+}
+} // namespace
+
+void PlateView::filletPlace(MyGraphicsScene *scene, const QString &plateUuid, const ExtrudeInfo &plate,
+                            const QMap<QString, QVariant> &pr, double &s, double &z, double &w0, double &w1)
+{
+    s = pr.value(QStringLiteral("FilletS")).toDouble();
+    z = pr.value(QStringLiteral("FilletZ")).toDouble();
+    w0 = pr.value(QStringLiteral("FilletW0")).toDouble();
+    w1 = pr.value(QStringLiteral("FilletW1")).toDouble();
+    if (!pr.contains(QStringLiteral("FilletPw")))
+        return;                                         // 크기를 남기지 않은 기록
+    const QRectF nb = ringsBox(plate.rings);
+    const double ow = pr.value(QStringLiteral("FilletPw")).toDouble() / 2.0, oh = pr.value(QStringLiteral("FilletPh")).toDouble() / 2.0;
+    const double nw = nb.width() / 2.0, nh = nb.height() / 2.0;
+    const double o0 = pr.value(QStringLiteral("FilletPz0")).toDouble(), o1 = pr.value(QStringLiteral("FilletPz1")).toDouble();
+    const bool sizeXy = std::fabs(ow - nw) > 1e-6 || std::fabs(oh - nh) > 1e-6;
+    const bool sizeZ = std::fabs(o0 - plate.x0) > 1e-6 || std::fabs(o1 - plate.x1) > 1e-6;
+    if (!sizeXy && !sizeZ)
+        return;
+    const bool front = pr.value(QStringLiteral("FilletFront")).toBool();
+    if (sizeZ) {
+        if (front) {
+            followZ(w0, o0, o1, plate.x0, plate.x1);
+            followZ(w1, o0, o1, plate.x0, plate.x1);
+        } else {
+            followZ(z, o0, o1, plate.x0, plate.x1);
+        }
+    }
+    if (!sizeXy)
+        return;
+    // 안쪽 단 모서리: 판 가운데(기준점)가 옮겨진 만큼 도면에서는 제자리 → 지금 고리에 그 꼭짓점이 있는 쪽을 고름
+    const QPointF c = nb.center();
+    QList<QPointF> verts;                               // 판·합친 판 고리 꼭짓점 (판 가운데에서 잰 값)
+    {
+        QList<QPolygonF> rings = plate.rings;
+        const QMap<QString, SymbolInfo> &all = scene->symbolRegistry()->allSymbols();
+        for (QMap<QString, SymbolInfo>::const_iterator it = all.constBegin(); it != all.constEnd(); ++it) {
+            ExtrudeInfo bi;
+            if (it.value().type == QLatin1String("MechExtrude") &&
+                it.value().props.value(QStringLiteral("BoolInto")).toString() == plateUuid &&
+                ExtrudeFeature::resolve(scene, it.key(), bi) && bi.boolRole == ExtrudeInfo::BoolMerged)
+                rings << bi.rings;
+        }
+        for (int r = 0; r < rings.size(); ++r)
+            for (int k = 0; k < rings.at(r).size(); ++k)
+                verts << rings.at(r).at(k) - c;
+    }
+    const double tol = 0.02;
+    if (front) {
+        const double dx = nw - ow, dy = nh - oh;
+        double fx = s, fy = z;
+        const bool ex = followEdge(fx, ow, nw, 0.01), ey = followEdge(fy, oh, nh, 0.01);
+        QList<QPointF> tries;                           // 앞에 있는 것부터 맞는지 봄
+        const double xs[4] = {fx, s, s + dx, s - dx}, ys[4] = {fy, z, z + dy, z - dy};
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 4; ++k)
+                tries << QPointF(xs[i], ys[k]);
+        for (int t = 0; t < tries.size(); ++t)
+            for (int k = 0; k < verts.size(); ++k)
+                if (QLineF(tries.at(t), verts.at(k)).length() < tol) {
+                    s = tries.at(t).x();
+                    z = tries.at(t).y();
+                    return;
+                }
+        if (ex)
+            s = fx;
+        if (ey)
+            z = fy;
+        return;
+    }
+    const double ang = qDegreesToRadians(pr.value(QStringLiteral("FilletAngle")).toDouble());
+    const QPointF n(std::cos(ang), std::sin(ang)), u(-n.y(), n.x());
+    // 비스듬한 뷰는 사각의 반폭으로 끝을 알 수 없음 → 가로·세로 방향 뷰만
+    if (std::fabs(n.x() * n.y()) > 1e-6)
+        return;
+    const double ou = std::fabs(u.x()) * ow + std::fabs(u.y()) * oh, nu = std::fabs(u.x()) * nw + std::fabs(u.y()) * nh;
+    const double on = std::fabs(n.x()) * ow + std::fabs(n.y()) * oh, nn = std::fabs(n.x()) * nw + std::fabs(n.y()) * nh;
+    if (!followEdge(s, ou, nu, 0.01)) {
+        const double tries[3] = {s, s + (nu - ou), s - (nu - ou)};
+        bool found = false;
+        for (int t = 0; t < 3 && !found; ++t)
+            for (int k = 0; k < verts.size() && !found; ++k)
+                if (std::fabs(verts.at(k).x() * u.x() + verts.at(k).y() * u.y() - tries[t]) < tol) {
+                    s = tries[t];
+                    found = true;
+                }
+    }
+    // 모서리 길이: 판 끝까지 가던 쪽은 새 끝까지 (깎기는 끝보다 조금 내밀기도 함)
+    followEdge(w0, on, nn, 1.0);
+    followEdge(w1, on, nn, 1.0);
+}
+
 bool PlateView::filletSection(MyGraphicsScene *scene, const QString &plateUuid, const QMap<QString, QVariant> &pr,
                               ExtrudeInfo &info)
 {
@@ -4087,10 +4211,12 @@ bool PlateView::filletSection(MyGraphicsScene *scene, const QString &plateUuid, 
         info.viewId.clear();
         return true;
     }
-    const double w0 = pr.value(QStringLiteral("FilletW0")).toDouble(), w1 = pr.value(QStringLiteral("FilletW1")).toDouble();
-    if (r <= 1e-6 || w1 - w0 <= 1e-6)
+    if (r <= 1e-6)
         return false;
     if (pr.value(QStringLiteral("FilletFree")).toBool()) {
+        const double w0 = pr.value(QStringLiteral("FilletW0")).toDouble(), w1 = pr.value(QStringLiteral("FilletW1")).toDouble();
+        if (w1 - w0 <= 1e-6)
+            return false;
         // 원호–직선 R: 조각 고리(뷰 s, Z)를 그대로 (2026-12-05). 살 붙이기 조각 — 모서리 방향 n 으로 w0~w1
         const QJsonArray rj = QJsonDocument::fromJson(pr.value(QStringLiteral("FilletRing")).toString().toUtf8()).array();
         QPolygonF ring;
@@ -4121,7 +4247,11 @@ bool PlateView::filletSection(MyGraphicsScene *scene, const QString &plateUuid, 
     }
     // 꼭짓점: 측면·평면 R = 판 기준 (s, Z). 정면 R 은 도면 X, Y — FilletRel 이면 판 기준점 a0 에서 잰 값
     //   (판을 MOVE 로 옮기면 a0 가 따라가므로 R 도 따라감. 옛 기록은 절대 좌표 — 파일 열 때 EdgeFillet::migrate 가 바꿈)
-    double fs = pr.value(QStringLiteral("FilletS")).toDouble(), fz = pr.value(QStringLiteral("FilletZ")).toDouble();
+    //   판 크기를 바꾼 뒤에는 그 모서리를 따라 고친 자리
+    double fs = 0.0, fz = 0.0, w0 = 0.0, w1 = 0.0;
+    filletPlace(scene, plateUuid, pe, pr, fs, fz, w0, w1);
+    if (w1 - w0 <= 1e-6)
+        return false;
     const bool front = pr.value(QStringLiteral("FilletFront")).toBool();
     if (front && pr.value(QStringLiteral("FilletRel")).toBool()) {
         fs += a0.x();

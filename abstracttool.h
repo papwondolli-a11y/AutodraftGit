@@ -27,6 +27,9 @@ public:
 
   // 도구가 활성화될 때 호출 (Scene 연결)
   virtual void activate(MyGraphicsScene *scene);
+  // 창이 다시 활성화될 때 호출. 이미 이 씬에서 실행 중인 도구는 그대로 두고,
+  // 여러 창이 함께 쓰는 기본 도구처럼 다른 씬에 붙어 있을 때만 activate 한다
+  void resumeOnScene(MyGraphicsScene *scene);
 
   // 도구가 비활성화될 때 호출 (정리 작업)
   virtual void deactivate();
@@ -64,6 +67,13 @@ public:
 
   // 키보드 키를 눌렀을 때 (ESC 취소, Delete 삭제 등)
   virtual void keyPress(QKeyEvent *event);
+
+  // 실행 취소(Ctrl+Z, 명령 U, AI 연결)가 끝난 직후 창이 불러 준다.
+  // 도구가 골라 둔 객체가 방금 취소돼 도면에서 빠졌다면 여기서 반드시 놓아야 한다.
+  // 빠진 객체는 지금은 살아 있지만, 다음 작업이 실행 취소 스택에 들어가는 순간 지워진다.
+  // 그 뒤에는 포인터를 검사하는 것만으로도 프로그램이 죽는다.
+  // 객체 포인터를 멤버로 들고 있는 도구는 모두 재정의할 것.
+  virtual void onUndoApplied() {}
 
   // [신규 추가] IAppContext를 명시적으로 주입받는 함수
   void setContext(IAppContext *ctx);
@@ -119,6 +129,22 @@ protected:
   IAppContext *m_appContext;
 
   IAppContext *getContext() const;
+
+  // 도면에서 빠진 객체를 목록에서 뺀다 (onUndoApplied 전용: 아직 지워지기 전이라 안전).
+  // 하나라도 뺐으면 true.
+  template <typename List> static bool dropRemovedItems(List &items) {
+    bool dropped = false;
+    typename List::iterator it = items.begin();
+    while (it != items.end()) {
+      if (*it && !(*it)->scene()) {
+        it = items.erase(it);
+        dropped = true;
+      } else {
+        ++it;
+      }
+    }
+    return dropped;
+  }
 
   // [신규] 픽박스(Pickbox) 기반 점 클릭 선택 헬퍼
   // 커서 중앙 네모박스 범위(약 5px 반경) 내에서 가장 가까운 객체를 반환

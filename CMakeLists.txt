@@ -160,6 +160,13 @@ set(SOURCES
     jointool.cpp
     multilinetagutil.cpp
     spacefinish.cpp
+    openingtrim.cpp
+    openingfollow.cpp
+    holesectionfollow.cpp
+    sceneextents.cpp
+    canvasviewport.cpp
+    scenelookup.cpp
+    layerrename.cpp
     spacefinishgroupbox.cpp
     offsettool.cpp
     offsetbothtool.cpp
@@ -210,6 +217,7 @@ set(SOURCES
     dimbasereftool.cpp
     dimflipsidetool.cpp
     modifyentitycommand.cpp
+    gripeditcommand.cpp
     severtool.cpp
     cadpicker.cpp
     dxfmanager.cpp
@@ -225,6 +233,7 @@ set(SOURCES
     dxfmultileaderhandler.cpp
     dxfgdthandler.cpp
     dxfhatchhandler.cpp
+    dxfoldshapes.cpp
     dxfdispatcher.cpp
     windowgeometrycontroller.cpp
     dxfdimensionparser.cpp
@@ -356,6 +365,28 @@ set(SOURCES
     geardrawsink.cpp
     geartool.cpp
     gearsectiondims.cpp
+    ksparallelkeyway.cpp
+    vpulleygroovedata.cpp
+    pulleysection.cpp
+    pulleysectiondims.cpp
+    pulleypreview.cpp
+    pulleydialog.cpp
+    pulleytool.cpp
+    retainingringdata.cpp
+    retainingringshape.cpp
+    retainingringpreview.cpp
+    retainingringdialog.cpp
+    retainingringtool.cpp
+    layerselectbox.cpp
+    steelsectiondata.cpp
+    steelsectionshape.cpp
+    steelsectionpreview.cpp
+    steelsectiondialog.cpp
+    steelsectiontool.cpp
+    coilspringshape.cpp
+    coilspringpreview.cpp
+    coilspringdialog.cpp
+    coilspringtool.cpp
     revolvesymmetry.cpp
     autodimensioner.cpp
     smartdimensiontool.cpp
@@ -493,6 +524,7 @@ set(HEADERS
     mdicontroller.h
     lineitem.h
     hairlinepen.h
+    hairlinepen.cpp
     linetool.h
     linetypedock.h
     linetypeeditdialog.h
@@ -541,6 +573,13 @@ set(HEADERS
     jointool.h
     multilinetagutil.h
     spacefinish.h
+    openingtrim.h
+    openingfollow.h
+    holesectionfollow.h
+    sceneextents.h
+    canvasviewport.h
+    scenelookup.h
+    layerrename.h
     spacefinishgroupbox.h
     offsettool.h
     offsetbothtool.h
@@ -593,6 +632,7 @@ set(HEADERS
     dimbasereftool.h
     dimflipsidetool.h
     modifyentitycommand.h
+    gripeditcommand.h
     severtool.h
     cadpicker.h
     dxfmanager.h
@@ -610,6 +650,7 @@ set(HEADERS
     dxfmultileaderhandler.h
     dxfgdthandler.h
     dxfhatchhandler.h
+    dxfoldshapes.h
     dxfdispatcher.h
     windowgeometrycontroller.h
     dxfdimensionparser.h
@@ -745,6 +786,28 @@ set(HEADERS
     geardrawsink.h
     geartool.h
     gearsectiondims.h
+    ksparallelkeyway.h
+    vpulleygroovedata.h
+    pulleysection.h
+    pulleysectiondims.h
+    pulleypreview.h
+    pulleydialog.h
+    pulleytool.h
+    retainingringdata.h
+    retainingringshape.h
+    retainingringpreview.h
+    retainingringdialog.h
+    retainingringtool.h
+    layerselectbox.h
+    steelsectiondata.h
+    steelsectionshape.h
+    steelsectionpreview.h
+    steelsectiondialog.h
+    steelsectiontool.h
+    coilspringshape.h
+    coilspringpreview.h
+    coilspringdialog.h
+    coilspringtool.h
     revolvesymmetry.h
     autodimensioner.h
     smartdimensiontool.h

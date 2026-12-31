@@ -26,6 +26,7 @@ public:
     void mousePress(QPointF pos, Qt::MouseButton button) override;
     void mouseMove(QPointF pos) override;
     void mouseRelease(QPointF pos, Qt::MouseButton button) override;
+    void keyPress(QKeyEvent *event) override;
     bool processCommand(const QString &command) override;
 
     static double  globalSpacing();
@@ -117,6 +118,7 @@ private:
     static QPointF lineLineIntersect(QPointF P, QPointF d1, QPointF Q, QPointF d2, bool *ok);
 
     void removeAllSegmentsFromScene();
+    void    removePairsFromScene(QList<SegmentPair> &pairs);
     void commitToUndoStack();
     void commitPairs(QList<SegmentPair> &pairs, const QString &macroName);
     void cancelDrawing();

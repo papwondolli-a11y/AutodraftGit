@@ -240,7 +240,7 @@ void MultilineCCornerTool::collectSplitOps(
         const QPointF origP2  = ql.p2();
 
         LineItem *nl = new LineItem(MyVector(cutFar), MyVector(origP2));
-        nl->setPen(line->pen());
+        nl->copyColorFrom(line); nl->setPen(line->pen());
         nl->setLayerName(line->layerName());
         nl->setData(ML_DATA_GROUP_ID, line->data(ML_DATA_GROUP_ID));
         nl->setData(ML_DATA_ROLE,     line->data(ML_DATA_ROLE));
@@ -457,4 +457,14 @@ void MultilineCCornerCommand::execute()
 {
     if (!m_ctx) return;
     m_ctx->startTool(new MultilineCCornerTool());
+}
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void MultilineCCornerTool::onUndoApplied() {
+    if (!m_firstLine || m_firstLine->scene())
+        return;
+    resetState();
+    if (m_scene)
+        m_scene->clearOverlay();
+    showPrompt();
 }

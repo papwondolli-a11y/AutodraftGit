@@ -191,3 +191,11 @@ bool DimMoveTextTool::processCommand(const QString &command) {
 void DimMoveTextTool::onSelectionFinished() {
  //   qDebug() << "DimMoveTextTool 작업이 안전하게 종료되었습니다.";
 }
+
+// 고른 객체가 실행 취소로 사라지면 도구를 끝낸다
+void DimMoveTextTool::onUndoApplied() {
+    if (!m_selectedDim || m_selectedDim->scene())
+        return;
+    resetTool();
+    emit toolFinished();
+}

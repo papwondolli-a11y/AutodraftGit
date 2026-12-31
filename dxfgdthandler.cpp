@@ -104,6 +104,10 @@ CadItem* DxfGdtHandler::restore(const DxfEntityData& data,
         GdtData g;
         g.position  = MyVector(data.x1, data.y1);
         g.rotation  = rot;
+        if (data.gdtFrame) {            // AutoDraft 가 저장한 틀: 원래 기준점과 방향으로 되돌린다
+            g.position = g.position + MyVector(data.gdtFrameDx, data.gdtFrameDy);
+            g.rotation = data.gdtFrameRot;
+        }
         g.useLeader = false;
 
         // [tol-autocad.dxf 전체 14개 기호 실증 확인 - 최종]
@@ -214,6 +218,18 @@ static void writeHeaderWithHandle(QTextStream& out, DxfManager* manager,
         writeGC(out, 330, msHandle);
     writeGC(out, 100, QString("AcDbEntity"));
     writeGC(out, 8,   toGdtDxfLayerName(layerName.isEmpty() ? QStringLiteral("0") : layerName));
+    manager->writeItemColor(out);
+}
+
+// 글자 높이 오버라이드 (XDATA DSTYLE DIMTXT). 이것이 없으면 다시 읽을 때 치수 스타일의 높이로 바뀐다.
+static void writeTextHeightXdata(QTextStream& out, double textHeight)
+{
+    writeGC(out, 1001, QString("ACAD"));
+    writeGC(out, 1000, QString("DSTYLE"));
+    writeGC(out, 1002, QString("{"));
+    writeGC(out, 1070, 140);
+    writeGC(out, 1040, textHeight);
+    writeGC(out, 1002, QString("}"));
 }
 
 bool DxfGdtHandler::canExport(CadItem* item) const
@@ -271,6 +287,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
             writeGC(out,  30, 0.0);
             writeGC(out,  11, 1.0); writeGC(out, 21, 0.0); writeGC(out, 31, 0.0);
             writeGC(out,   1, QString("%%v%%v%1%%v%%v").arg(d.text.trimmed()));
+            writeTextHeightXdata(out, tH);
             return;
         }
 
@@ -359,6 +376,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
         writeGC(out, 211, 0.0); writeGC(out, 221, 1.0); writeGC(out, 231, 0.0);
         writeGC(out, 212, 0.0); writeGC(out, 222, 0.0); writeGC(out, 232, 0.0);
         writeGC(out, 213, 0.0); writeGC(out, 223, 0.0); writeGC(out, 233, 0.0);
+        writeLeaderAsIs(out);
 
         // TOLERANCE: gc60=1 비가시, gc1 형식 "%%v%%vB%%v%%v" → restore()에서 DatumItem 판별
         writeGC(out, 0,   QString("TOLERANCE"));
@@ -372,6 +390,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
         }
         writeGC(out, 100, QString("AcDbEntity"));
         writeGC(out, 8,   toGdtDxfLayerName(lyr.isEmpty() ? QStringLiteral("0") : lyr));
+        manager->writeItemColor(out);
         writeGC(out,  60, 1);
         writeGC(out, 100, QString("AcDbFcf"));
         writeGC(out,   3, QString("Standard"));
@@ -380,6 +399,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
         writeGC(out,  30, 0.0);
         writeGC(out,  11, 1.0); writeGC(out, 21, 0.0); writeGC(out, 31, 0.0);
         writeGC(out,   1, QString("%%v%%v%1%%v%%v").arg(d.text.trimmed()));
+        writeTextHeightXdata(out, tH);
         return;
     }
 
@@ -405,7 +425,9 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
         while (sections.size() > 3 && sections.last().isEmpty()) sections.removeLast();
         gc1Text = sections.join("%%v");
         textHeight = g.textHeight;
-        leaderPoints = gdtItem->getAdjustedLeaderPoints();
+        // 화면용으로 틀 경계까지 자른 점(getAdjustedLeaderPoints)은 화면 글자 폭으로 계산한 값이라
+        // 쓰지 않는다. AutoCAD 의 틀 폭과 달라 저장할 때마다 끝점이 밀린다.
+        leaderPoints = g.leaderPoints;
         useLeader = g.useLeader && (leaderPoints.size() >= 2);
         position = useLeader ? leaderPoints.last() : g.position;
         // AutoCAD용 너비 계산
@@ -432,6 +454,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
     bool hasLeader = useLeader && !leaderPoints.isEmpty();
 
     MyVector exportPos = position;
+    bool bendInserted = false;      // 사선 지시선을 꺾은선으로 바꿨는지
     if (hasLeader && datumItem) {
         // [수정] 아래 공통 처리 블록(line 323 부근)에서 이미 처리하므로 여기서는 초기화만 유지하여 이중 감산을 방지합니다.
         exportPos = position; 
@@ -448,6 +471,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
                 if (std::abs(p0.x - p1.x) > 1e-4 && std::abs(p0.y - p1.y) > 1e-4) {
                     MyVector bendPoint(p0.x, p1.y); // 수직 상승 후 수평 꺾임
                     leaderPoints.insert(1, bendPoint);
+                    bendInserted = true;
                 }
             } else if (datumItem) {
                 // 데이텀 지시선이 비스듬해지는 사선 오류 방지 (완벽한 수직선 강제)
@@ -462,7 +486,14 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
             double rot = MyMath::normalizeAngle(gdtItem->gdtData().rotation);
             bool isRotated180 = (rot > 135.0 && rot < 225.0);
 
-            if (dx < -1e-4) { 
+            if (rot < 1.0 || rot > 359.0) {
+                // 가로로 놓인 틀: 기준점이 곧 왼쪽 끝이므로 그대로 쓴다 (AutoCAD 도면에서 읽은 틀도 이렇다)
+                exportPos = gdtItem->gdtData().position;
+                // 지시선이 오른쪽 테두리에 닿을 때, 내용을 고쳐 폭이 많이 달라졌으면 끝점만 새 폭에 맞춘다
+                const double right = exportPos.x + autocad_w;
+                if (dx < -1e-4 && std::abs(leaderPoints.last().x - right) > 0.15 * autocad_w)
+                    leaderPoints.last().x = right;
+            } else if (dx < -1e-4) { 
                 // 지시선이 오른쪽에서 왼쪽으로 진행 (박스의 오른쪽 테두리에 닿음)
                 // TOLERANCE 삽입점 = 박스 왼쪽 끝, LEADER 마지막 vertex도 동일하게 이동
 //                exportPos.x = leaderPoints.last().x ;
@@ -563,6 +594,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
         writeGC(out, 1070, 41);
         writeGC(out, 1040, textHeight);
         writeGC(out, 1002, QString("}"));
+        writeLeaderAsIs(out);
 
         // --- TOLERANCE 엔티티 헤더 — REACTORS로 LEADER와 역방향 연결 ---
         writeGC(out, 0,   QString("TOLERANCE"));
@@ -577,6 +609,7 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
             writeGC(out, 330, msHandle);
         writeGC(out, 100, QString("AcDbEntity"));
         writeGC(out, 8,   toGdtDxfLayerName(layerName.isEmpty() ? QStringLiteral("0") : layerName));
+        manager->writeItemColor(out);
     } else {
         // --- TOLERANCE 엔티티 헤더 (지시선 없음) ---
         manager->writeEntityAcDbHeader(out, "TOLERANCE", layerName);
@@ -606,4 +639,16 @@ void DxfGdtHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager* manag
     writeGC(out, 1070, 41);  // 화살촉 크기 복원
     writeGC(out, 1040, textHeight);
     writeGC(out, 1002, QString("}"));
+
+    // AutoCAD 의 삽입점은 항상 가로 틀의 왼쪽 끝이다. AutoDraft 의 기준점과 방향이 이와 다르면
+    // 함께 적어 두었다가 되돌린다. 삽입점에서의 거리이므로 AutoCAD 에서 옮긴 뒤에도 맞다.
+    if (gdtItem && !bendInserted) {
+        const GdtData& g = gdtItem->gdtData();
+        const MyVector off = g.position - exportPos;
+        if (off.magnitude() > 1e-6 || std::abs(g.rotation) > 1e-6) {
+            writeGC(out, 1001, QString("AUTODRAFT"));
+            writeGC(out, 1000, QString("GDT_FRAME:%1,%2,%3")
+                               .arg(off.x, 0, 'f', 6).arg(off.y, 0, 'f', 6).arg(g.rotation, 0, 'f', 6));
+        }
+    }
 }

@@ -1,5 +1,10 @@
 #include "holeitem.h"
+#include "hairlinepen.h"
+#include "arcitem.h"
+#include "circleitem.h"
 #include "gripitem.h"
+#include "iappcontext.h"
+#include "layermanager.h"
 #include "holecalloutlink.h"
 #include "mygraphicsscene.h"
 #include "mymath.h"
@@ -26,10 +31,7 @@ constexpr double kThreadArcSpanDeg = 270.0;
 HoleItem::HoleItem(const MyHole &data, QGraphicsItem *parent)
     : CadItem(parent), m_data(data) {
     m_pen = QPen(Qt::black, 0);
-    m_grips.append(new GripItem(0, this)); // Center
-    m_grips.append(new GripItem(1, this)); // 반지름 핸들
-    updateGrips();
-    setGripsVisible(false);
+    // 그립은 선택해서 보일 때만 만든다 (setGripsVisible)
 }
 
 HoleItem::~HoleItem() {}
@@ -87,6 +89,51 @@ void HoleItem::addCircleOrHalf(QPainterPath &path, const QPointF &c, double r) c
         path.arcMoveTo(rect, start);
         path.arcTo(rect, start, span);
     }
+}
+
+void HoleItem::addPlainCircle(QList<CadItem *> &shapes, double r, const QString &layer, bool thread) const {
+    double start = 0.0, span = 0.0;
+    int how = visibleArc(r, start, span);
+    if (how == 0)
+        return;
+    if (how == 2 && thread) {       // 온전히 보이는 나사산은 270° 호
+        start = kThreadArcStartDeg;
+        span = kThreadArcSpanDeg;
+        how = 1;
+    }
+    CadItem *shape = nullptr;
+    if (how == 2) {
+        shape = new CircleItem(m_data.position, r);
+    } else {
+        // Qt 각도는 도면 각도(Y 위쪽 +)와 부호가 반대다. 끝 각도가 도면에서는 시작 각도가 된다.
+        double first = std::fmod(-(start + span), 360.0);
+        if (first < 0.0)
+            first += 360.0;
+        shape = new ArcItem(MyArc(m_data.position, r, first, span));
+    }
+    // 없는 레이어를 적으면 다른 CAD 가 파일을 잘못 읽으므로 구멍의 레이어로 돌린다 (paint 와 같은 색 규칙)
+    MyGraphicsScene *myScene = qobject_cast<MyGraphicsScene *>(scene());
+    LayerManager *layers = (myScene && myScene->context()) ? myScene->context()->layerManager() : nullptr;
+    if (!layer.isEmpty() && layers && layers->getLayer(layer)) {
+        shape->setLayerName(layer);
+    } else {
+        shape->setLayerName(layerName());
+        shape->copyColorFrom(this);
+    }
+    shapes.append(shape);
+}
+
+QList<CadItem *> HoleItem::plainShapes() const {
+    // paint() 와 같은 순서·조건
+    QList<CadItem *> shapes;
+    addPlainCircle(shapes, m_data.diameter / 2.0, m_data.baseLayer, false);
+    if (m_data.isThreaded)
+        addPlainCircle(shapes, m_data.threadMajorRadius(), m_data.threadLayer, true);
+    if (m_data.hasCounterbore && m_data.cbDiameter > 0)
+        addPlainCircle(shapes, m_data.cbDiameter / 2.0, m_data.cbLayer, false);
+    if (m_data.hasCountersink && m_data.csDiameter > 0)
+        addPlainCircle(shapes, m_data.csDiameter / 2.0, m_data.csLayer, false);
+    return shapes;
 }
 
 void HoleItem::setHalfClip(bool on, double f, const QPointF &n) {
@@ -157,8 +204,7 @@ void HoleItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     bool showWeight = myScene ? myScene->showLineWeight() : false;
 
     if (!showWeight) {
-        currentPen.setCosmetic(true);
-        currentPen.setWidthF(1.0);
+        HairlinePen::apply(currentPen, painter->transform()); // 선·원과 같은 굵기
     } else {
         currentPen.setCosmetic(false);
         qreal s = qAbs(painter->transform().m11());
@@ -172,7 +218,7 @@ void HoleItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         painter->save();
         QPen glowPen(QColor(0, 255, 255, 80));
         glowPen.setCosmetic(true);
-        glowPen.setWidthF(currentPen.widthF() + 4.0);
+        glowPen.setWidthF(HairlinePen::glowWidth(currentPen, painter->transform()));
         painter->setPen(glowPen);
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(buildPath(m_data.position));
@@ -280,6 +326,18 @@ void HoleItem::applyGripMove(int index, const MyVector &pos) {
     if (index != 0) HoleCalloutLink::refreshCalloutsForHole(this); // 지름 그립
 }
 
+bool HoleItem::copyShapeFrom(const CadItem *other) {
+    const HoleItem *o = dynamic_cast<const HoleItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    m_isShapeValid = false;
+    updateGrips();
+    update();
+    return true;
+}
+
 QPainterPath HoleItem::getGhostShape(int index, const MyVector &pos) const {
     MyHole tmp = m_data;
     if (index == 0) {
@@ -310,8 +368,19 @@ void HoleItem::updateGrips() {
 }
 
 void HoleItem::setGripsVisible(bool visible) {
+    // 숨길 때는 지운다 (LineItem 과 같음 — 큰 도면의 객체 찾기 속도)
+    if (!visible) {
+        qDeleteAll(m_grips);
+        m_grips.clear();
+        return;
+    }
+    if (m_grips.isEmpty()) {
+        m_grips.append(new GripItem(0, this)); // Center
+        m_grips.append(new GripItem(1, this)); // 반지름 핸들
+        updateGrips();
+    }
     for (auto grip : std::as_const(m_grips))
-        grip->setVisible(visible);
+        grip->setVisible(true);
 }
 
 void HoleItem::setHoleData(const MyHole &data) {
@@ -400,6 +469,7 @@ QPainterPath HoleItem::getStretchedPath(const QList<int> &indices, const MyVecto
 CadItem *HoleItem::clone() const {
     auto *item = new HoleItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(pen());
     return item;
 }
@@ -433,6 +503,15 @@ QMap<QString, QVariant> HoleItem::getProperties() const {
     props["CbLayer"] = m_data.cbLayer;
     props["CsLayer"] = m_data.csLayer;
     return props;
+}
+
+void HoleItem::renameLayer(const QString &oldName, const QString &newName) {
+    CadItem::renameLayer(oldName, newName);
+    // 구멍은 원마다 레이어가 따로 있다
+    if (m_data.baseLayer == oldName)   m_data.baseLayer = newName;
+    if (m_data.threadLayer == oldName) m_data.threadLayer = newName;
+    if (m_data.cbLayer == oldName)     m_data.cbLayer = newName;
+    if (m_data.csLayer == oldName)     m_data.csLayer = newName;
 }
 
 bool HoleItem::setProperty(const QString &key, const QVariant &value) {

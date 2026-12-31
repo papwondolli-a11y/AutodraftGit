@@ -90,6 +90,7 @@ bool DwgExporter::exportToDwg(const QString &dwgPath, MyGraphicsScene *scene,
     const QString tempDwg = tempDir.filePath(QStringLiteral("export.dwg"));
 
     DxfManager manager;
+    manager.setWriteTrueColor(true);    // DWG 에는 레이어 색을 그대로(트루컬러) 담을 수 있다
     if (!manager.exportToDxf(tempDxf, scene)) {
         if (errorMessage)
             *errorMessage = tr("중간 DXF 파일 생성에 실패했습니다.");

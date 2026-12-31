@@ -8,6 +8,7 @@
 #include "mygraphicsscene.h"
 #include "mygraphicsview.h"
 #include "pickdistancetool.h"
+#include "tooldefaults.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -31,6 +32,12 @@ static void loadCenterLineLayerSetting() {
     DrawingSettingsCommand::s_centerLineLayer =
         s.value("CenterLineLayer", QString()).toString();
     s.endGroup();
+}
+
+void DrawingSettingsCommand::syncCenterLineLayer(MyGraphicsScene *scene)
+{
+    // 도면에 적힌 값이 먼저, 없으면 프로그램 전체 설정
+    s_centerLineLayer = ToolDefaults("DrawingSettings", scene).getString("CenterLineLayer", QString());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -145,6 +152,10 @@ void DrawingSettingsCommand::execute()
         // 중심선 레이어 저장
         s_centerLineLayer = dlg.centerLineLayer();
         saveCenterLineLayerSetting();
+        // 이 도면만의 값이 있으면 그것도 새로 고른 값으로 (없으면 전체 설정만 쓴다)
+        const QString docKey = QStringLiteral("DrawingSettings/CenterLineLayer");
+        if (scene->documentSettings()->contains(docKey))
+            scene->documentSettings()->setValue(docKey, s_centerLineLayer);
     }
 }
 

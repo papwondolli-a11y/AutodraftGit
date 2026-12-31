@@ -1,4 +1,5 @@
 #include "revolveprofile.h"
+#include "sceneextents.h"
 #include "cylinderpart.h"
 #include <QUuid>
 #include "isodrawtool.h"
@@ -59,6 +60,7 @@
 #include "abstracttool.h"
 #include "filecommands.h"
 #include "filemanager.h"
+#include "basedimensionitem.h"
 #include "lineardimensionitem.h"
 #include "radialdimensionitem.h"
 #include "circleitem.h"
@@ -97,6 +99,7 @@
 #include "planwindowtool.h"
 #include "planarchdata.h"
 #include "openingheights.h"
+#include "openingfollow.h"
 #include "openingheights.h"
 #include "buildingmodel3d.h"
 #include "model3dview.h"
@@ -196,6 +199,12 @@ struct ScreenCaptureGuard {
   ~ScreenCaptureGuard() { ScenePrinter::setScreenCaptureMode(false); }
 };
 } // namespace
+
+// 벽 두께를 따로 주지 않았을 때 쓰는 값: 지금 도면의 다중선 간격.
+//   TwoLineTool::globalSpacing() 은 마지막에 쓴 도면의 값일 수 있어 직접 읽지 않는다.
+static double docWallSpacing(MyGraphicsScene *scene) {
+  return ToolDefaults(QStringLiteral("TwoLineTool"), scene).getDouble(QStringLiteral("spacing"), 200.0);
+}
 
 AiBridgeServer::AiBridgeServer(IAppContext *ctx, QObject *parent)
     : QObject(parent), m_ctx(ctx), m_server(new QLocalServer(this)) {
@@ -1484,7 +1493,7 @@ bool AiBridgeServer::readWallOpening(const QJsonObject &args, QPointF &p1,
   }
   thickness = args.contains(QStringLiteral("wallThickness"))
                   ? args.value(QStringLiteral("wallThickness")).toDouble()
-                  : TwoLineTool::globalSpacing();
+                  : docWallSpacing(m_ctx->activeScene());
   if (thickness < 10.0) {
     errorOut = fail(QStringLiteral("wallThickness(벽 두께, mm)는 10 이상이어야 "
                                    "합니다."));
@@ -2097,7 +2106,8 @@ bool AiBridgeServer::placeText(MyGraphicsScene *scene, const QString &text,
 // 점 목록을 다중선(2-Line) 한 묶음으로 그린다. closed 면 마지막에서 처음으로 닫는다.
 //   extFirst/extLast: 열린 끝이 이웃 벽의 면에서 멈추도록 벽선을 물렸을 때, 그 끝의 "중심선"만
 //   이웃 벽의 중심선(교차점)까지 늘린다 — 중심선 격자가 교차점까지 이어지게 한다.
-void AiBridgeServer::drawWallChain(const QList<QPointF> &points, bool closed,
+//   thickness: 벽 두께(두 벽선 사이 간격). 이번 벽에만 쓰고 도면의 다중선 설정은 바꾸지 않는다.
+void AiBridgeServer::drawWallChain(const QList<QPointF> &points, bool closed, double thickness,
                                    const QPointF *extFirst, const QPointF *extLast) {
   if (points.size() < 2)
     return;
@@ -2111,12 +2121,16 @@ void AiBridgeServer::drawWallChain(const QList<QPointF> &points, bool closed,
     SnapSuspender guard(m_ctx->snapManager());
     TwoLineTool *tool = new TwoLineTool(false, false, false);
     m_ctx->startTool(tool);
+    // startTool 이 도면의 간격을 다시 읽으므로 두께는 그 뒤에 정하고, 그린 다음 되돌린다
+    const double docSpacing = TwoLineTool::globalSpacing();
+    TwoLineTool::setGlobalSpacing(thickness);
     for (int i = 0; i < points.size(); ++i)
       tool->mousePress(points.at(i), Qt::LeftButton);
     if (closed)
       tool->processCommand(QStringLiteral("c"));
     else
       tool->mousePress(points.last(), Qt::RightButton);
+    TwoLineTool::setGlobalSpacing(docSpacing);
   }
 
   if (!extend)
@@ -2161,7 +2175,7 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
                                "합니다."));
   const double t = args.contains(QStringLiteral("wallThickness"))
                        ? args.value(QStringLiteral("wallThickness")).toDouble()
-                       : TwoLineTool::globalSpacing();
+                       : docWallSpacing(m_ctx->activeScene());
   if (t < 10.0)
     return fail(QStringLiteral("wallThickness(벽 두께, mm)는 10 이상이어야 합니다."));
   const QString dimMode =
@@ -2215,7 +2229,7 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
     QList<QPointF> pts;
     for (int i = 0; i < 4; ++i)
       pts.append(corner[i]);
-    drawWallChain(pts, true);
+    drawWallChain(pts, true, t);
     wallChains = 1;
   } else {
     for (int i = 0; i < 4; ++i) {
@@ -2245,7 +2259,7 @@ QJsonObject AiBridgeServer::toolCreateRoom(const QJsonObject &args) {
         }
       }
       // 중심선은 이웃 벽 중심선(원래 모서리)까지 이어 둔다
-      drawWallChain(pts, false, pulled ? &origFirst : nullptr, pulled ? &origLast : nullptr);
+      drawWallChain(pts, false, t, pulled ? &origFirst : nullptr, pulled ? &origLast : nullptr);
       ++wallChains;
     }
   }
@@ -2590,7 +2604,7 @@ QJsonObject AiBridgeServer::toolCreateCore(const QJsonObject &args) {
                                "{\"origin\":[0,0],\"persons\":8}"));
   const double t = args.contains(QStringLiteral("wallThickness"))
                        ? args.value(QStringLiteral("wallThickness")).toDouble()
-                       : TwoLineTool::globalSpacing();
+                       : docWallSpacing(m_ctx->activeScene());
   if (t < 10.0)
     return fail(QStringLiteral("wallThickness(벽 두께, mm)는 10 이상이어야 합니다."));
   const double sw = args.value(QStringLiteral("stairWidth")).toDouble(2400.0);
@@ -2988,7 +3002,7 @@ QJsonObject AiBridgeServer::toolListBlocks(const QJsonObject &args) {
         if (items.at(k)->getProperties().value(QStringLiteral("isAttribute"), false).toBool())
           hasAttr = true;
       }
-      const QRectF r = temp.itemsBoundingRect();
+      const QRectF r = SceneExtents::itemsRect(&temp);
       for (int k = 0; k < items.size(); ++k)
         temp.removeItem(items.at(k));
       QJsonArray size;
@@ -4019,7 +4033,7 @@ QJsonObject AiBridgeServer::toolEditGdt(const QJsonObject &args) {
   }
   CadItem *oldCad = dynamic_cast<CadItem *>(item);
   newItem->setLayerName(oldCad->layerName());
-  newItem->setPen(oldCad->pen());
+  newItem->copyColorFrom(oldCad); newItem->setPen(oldCad->pen());
   newItem->setParentItem(item->parentItem());
 
   if (m_ctx->undoStack()) {
@@ -4996,25 +5010,11 @@ int AiBridgeServer::releaseGroupOpenings(MyGraphicsScene *scene, const QString &
       stack->push(new RemoveEntityCommand(scene, closingLines.at(i)));
 
     // b. 벽 개구부 복원 (좌·우 벽 조각을 한 선으로 합친다)
-    const QString wallGroupId = info.props.value(QStringLiteral("wallGroupId")).toString();
-    if (!wallGroupId.isEmpty()) {
-      const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
-      // 문은 H, 창(미서기문 포함 PlanWindow)은 W 가 개구부 너비
-      const bool windowType = OpeningHeights::isWindowType(info.type);
-      const double openingW = windowType ? info.props.value(QStringLiteral("W")).toDouble()
-                                         : info.props.value(QStringLiteral("H")).toDouble();
-      PlanDoorTool::restoreWallOpening(
-          scene, wallGroupId,
-          info.props.value(QStringLiteral("ox")).toDouble(),
-          info.props.value(QStringLiteral("oy")).toDouble(),
-          std::cos(ang), std::sin(ang),
-          openingW,
-          info.props.value(QStringLiteral("trimYLow")).toDouble(),
-          info.props.value(QStringLiteral("trimYHigh")).toDouble(),
-          stack,
-          info.props.value(QStringLiteral("SpaceExtL")).toDouble(),
-          info.props.value(QStringLiteral("SpaceExtR")).toDouble());
-    }
+    //    문은 H, 창(미서기문 포함 PlanWindow)은 W 가 개구부 너비
+    OpeningFollow::restoreWall(scene, info,
+                               info.props.value(OpeningHeights::isWindowType(info.type) ? QStringLiteral("W")
+                                                                                        : QStringLiteral("H")).toDouble(),
+                               stack);
     // b-2. 일반 선 벽의 개구부 복원 (기본 배치 aptwalls 처럼 create_line 으로 그린 벽)
     {
       const double ang = qDegreesToRadians(info.props.value(QStringLiteral("angleDeg")).toDouble());
@@ -5179,7 +5179,7 @@ QRectF AiBridgeServer::blockBounds(const QString &category, const QString &name)
     MyGraphicsScene temp;
     for (int i = 0; i < items.size(); ++i)
       temp.addItem(items.at(i));
-    r = temp.itemsBoundingRect();
+    r = SceneExtents::itemsRect(&temp);
     for (int i = 0; i < items.size(); ++i)
       temp.removeItem(items.at(i));
   }
@@ -5451,7 +5451,7 @@ QJsonObject AiBridgeServer::toolBuildPlan(const QJsonObject &spec) {
     }
     const double gap = ad.value(QStringLiteral("gap")).toDouble(700.0);
     const double overallGap = ad.value(QStringLiteral("overallGap")).toDouble(600.0);
-    const double tt = hasWallT ? wallT : TwoLineTool::globalSpacing();
+    const double tt = hasWallT ? wallT : docWallSpacing(m_ctx->activeScene());
     // 기준 선에서 벽 바깥 면까지의 거리: 중심선 기준이면 t/2, 내부 면 기준이면 t
     const double toOuterFace = useInterior ? tt : tt * 0.5;
     if (rects.isEmpty()) {
@@ -5648,14 +5648,11 @@ QJsonObject AiBridgeServer::toolCreateMultiline(const QJsonObject &args) {
   if (lines != 2 && lines != 4 && lines != 6)
     return fail(QStringLiteral("lines 는 2, 4, 6 중 하나여야 합니다."));
 
-  const double oldSpacing = TwoLineTool::globalSpacing();
   const bool overrideSpacing = args.contains(QStringLiteral("spacing"));
-  if (overrideSpacing) {
-    const double s = args.value(QStringLiteral("spacing")).toDouble(0.0);
-    if (s <= 0.0)
-      return fail(QStringLiteral("spacing(선 사이 간격, mm)은 0 보다 커야 합니다."));
-    TwoLineTool::setGlobalSpacing(s);
-  }
+  const double spacing = overrideSpacing ? args.value(QStringLiteral("spacing")).toDouble(0.0)
+                                         : docWallSpacing(scene);
+  if (spacing <= 0.0)
+    return fail(QStringLiteral("spacing(선 사이 간격, mm)은 0 보다 커야 합니다."));
 
   // 이미 있던 객체를 기억해 두었다가 새로 생긴 것만 돌려준다
   QSet<QGraphicsItem *> before;
@@ -5669,14 +5666,16 @@ QJsonObject AiBridgeServer::toolCreateMultiline(const QJsonObject &args) {
 
   TwoLineTool *tool = new TwoLineTool(lines == 4, lines == 6, false);
   m_ctx->startTool(tool);
+  // 도구가 켜질 때 도면의 간격을 다시 읽으므로, 이번에 쓸 간격은 반드시 그 뒤에 정한다
+  const double docSpacing = TwoLineTool::globalSpacing();
+  TwoLineTool::setGlobalSpacing(spacing);
   for (int i = 0; i < points.size(); ++i)
     tool->mousePress(points.at(i), Qt::LeftButton);
   tool->mousePress(points.last(), Qt::RightButton); // 확정 (실행 취소 1단위)
+  TwoLineTool::setGlobalSpacing(docSpacing); // 사용자의 다음 다중선에는 남기지 않는다
 
   if (snap)
     snap->setSuspended(false);
-  if (overrideSpacing)
-    TwoLineTool::setGlobalSpacing(oldSpacing);
 
   QJsonArray created;
   int createdCount = 0;
@@ -5696,9 +5695,7 @@ QJsonObject AiBridgeServer::toolCreateMultiline(const QJsonObject &args) {
   QJsonObject result;
   result.insert(QStringLiteral("ok"), true);
   result.insert(QStringLiteral("createdCount"), createdCount);
-  result.insert(QStringLiteral("spacingUsed"), overrideSpacing
-                                                    ? args.value(QStringLiteral("spacing")).toDouble()
-                                                    : oldSpacing);
+  result.insert(QStringLiteral("spacingUsed"), spacing);
   result.insert(QStringLiteral("entities"), created);
   if (createdCount > created.size())
     result.insert(QStringLiteral("note"),
@@ -6614,7 +6611,7 @@ QJsonObject AiBridgeServer::toolCreateRevolve(const QJsonObject &args) {
                                           o.value(QStringLiteral("diameter")).toDouble()),
                   o.value(QStringLiteral("fit")).toString());
     }
-    const QString existing = RevolveProfile::findExisting(scene, QList<QGraphicsItem *>(), a0, a1, region.boundingRect());
+    const QString existing = RevolveProfile::findExisting(scene, QList<QGraphicsItem *>(), a0, a1, region);
     QString name = args.value(QStringLiteral("name")).toString().trimmed();
     if (!existing.isEmpty()) {
       const SymbolInfo info = scene->symbolRegistry()->symbolInfo(existing);
@@ -6846,40 +6843,137 @@ QJsonObject AiBridgeServer::toolShaftInfo(const QJsonObject &args) {
       result.insert(it.key(), it.value());
   // 이 축이 만든 객체(외형·선·중심선·치수) id — 축을 다시 그릴 때 erase_entities 로 지운다(undo 대신)
   QJsonArray ids;
-  for (QGraphicsItem *it : shaftItems(scene, info.uuid, info.params.bodyLayer))
+  for (QGraphicsItem *it : shaftItems(scene, info.uuid, info.params))
     ids.append(idForItem(it));
   if (!ids.isEmpty())
     result.insert(QStringLiteral("itemIds"), ids);
   return result;
 }
 
-// 축(uuid)이 만든 객체: 외형 + 외형 둘레(치수 간격 포함)의 축 레이어 선·중심선·치수·해칭
-QList<QGraphicsItem *> AiBridgeServer::shaftItems(MyGraphicsScene *scene, const QString &uuid,
-                                                  const QString &bodyLayer) {
+namespace {
+const double kShaftTol = 0.02;   // 같은 자리로 볼 거리 (mm)
+
+bool nearPt(const MyVector &a, const QPointF &b) {
+  return std::fabs(a.x - b.x()) < kShaftTol && std::fabs(a.y - b.y()) < kShaftTol;
+}
+
+// 두 점이 같은가 (순서 무관)
+bool sameEnds(const MyVector &a, const MyVector &b, const QPointF &p, const QPointF &q) {
+  return (nearPt(a, p) && nearPt(b, q)) || (nearPt(a, q) && nearPt(b, p));
+}
+
+bool samePoints(const std::vector<MyVector> &a, const std::vector<MyVector> &b) {
+  if (a.empty() || a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (!nearPt(a[i], b[i].toPointF()))
+      return false;
+  return true;
+}
+
+// 축이 그린 도형 하나와 도면 객체가 같은 것인가
+bool isShaftLine(CadItem *cad, const QLineF &l) {
+  LineItem *li = dynamic_cast<LineItem *>(cad);
+  if (!li)
+    return false;
+  const MyLine line = li->getLine();
+  return sameEnds(line.start, line.end, l.p1(), l.p2());
+}
+
+bool isShaftPolyline(CadItem *cad, const std::vector<MyVector> &pts) {
+  const MyPolyline *pl = dynamic_cast<const MyPolyline *>(cad->getEntityData());
+  return pl && samePoints(pl->vertices, pts);
+}
+
+bool isShaftHatch(CadItem *cad, const QPainterPath &path) {
+  HatchItem *h = dynamic_cast<HatchItem *>(cad);
+  if (!h)
+    return false;
+  const QRectF a = h->sceneTransform().map(h->geometryPath()).boundingRect(), b = path.boundingRect();
+  return std::fabs(a.left() - b.left()) < kShaftTol && std::fabs(a.right() - b.right()) < kShaftTol &&
+         std::fabs(a.top() - b.top()) < kShaftTol && std::fabs(a.bottom() - b.bottom()) < kShaftTol;
+}
+
+// 치수는 재는 두 점으로 (치수선 자리는 사용자가 옮겼을 수 있음)
+bool isShaftDim(CadItem *cad, const MyDimension &d) {
+  BaseDimensionItem *di = dynamic_cast<BaseDimensionItem *>(cad);
+  return di && sameEnds(di->data().start, di->data().end, d.start.toPointF(), d.end.toPointF());
+}
+} // namespace
+
+// 축(uuid)이 만든 객체. 예전엔 외형 둘레의 축 레이어 선·치수·해칭을 모두 골라 옆에 있는 다른 부품·투상도·
+//   사용자가 그린 선까지 지웠음 → 저장된 값으로 도형을 다시 계산해 자리가 같은 객체만 (도형 하나에 객체 하나)
+QList<QGraphicsItem *> AiBridgeServer::shaftItems(MyGraphicsScene *scene, const QString &uuid, const ShaftParams &params,
+                                                  QGraphicsItem **outlineOut) {
   QList<QGraphicsItem *> out;
-  QGraphicsItem *outline = nullptr;
-  for (QGraphicsItem *it : scene->items())
-    if (it->data(MECH_DATA_PART_ID).toString() == uuid) {
-      outline = it;
-      break;
-    }
-  if (!outline)
+  QPointF a0;
+  double ang = 0.0;
+  QString nm;
+  if (!ProjectionView::partFrame(scene, uuid, a0, ang, nm))
     return out;
-  const QRectF ob = outline->sceneBoundingRect();
-  const double margin = qMax(60.0, ob.height() * 2.0);
-  const QRectF zone = ob.adjusted(-margin, -margin, margin, margin);
-  for (QGraphicsItem *it : scene->items(zone, Qt::ContainsItemBoundingRect)) {
-    if (dynamic_cast<BlockItem *>(it->parentItem()) != nullptr)
+  QList<CadItem *> pool;
+  const QList<QGraphicsItem *> all = scene->items();
+  for (int i = 0; i < all.size(); ++i) {
+    CadItem *cad = dynamic_cast<CadItem *>(all.at(i));
+    if (!cad || dynamic_cast<BlockItem *>(all.at(i)->parentItem()) != nullptr)
       continue;
-    CadItem *cad = dynamic_cast<CadItem *>(it);
-    if (!cad)
-      continue;
-    const QString ty = cad->getProperties().value(QStringLiteral("Type")).toString();
-    const QString ly = cad->layerName();
-    if (it == outline || ty == QLatin1String("Dimension") || ly.startsWith(QLatin1String("SHAFT")) ||
-        ly == QStringLiteral("중심선") || (!bodyLayer.isEmpty() && ly == bodyLayer) ||
-        ty == QLatin1String("Hatch"))
-      out << it;
+    const QString part = all.at(i)->data(MECH_DATA_PART_ID).toString();
+    if (part == uuid) {
+      if (outlineOut)
+        *outlineOut = all.at(i);
+      out << all.at(i);                 // 외형은 표시로 (사용자가 다듬었어도 이 축의 외형)
+    } else if (part.isEmpty() && all.at(i)->data(MECH_VIEW_ID).toString().isEmpty()) {
+      pool << cad;                      // 다른 부품의 선·투상도 선은 후보가 아님
+    }
+  }
+  if (out.isEmpty() || std::abs(ang) > 1e-6)
+    return out;                         // 기울어진 축은 자리를 맞춰 볼 수 없으므로 외형만
+
+  const ShaftGeometry geo = ShaftBuilder::build(params, a0);
+  QList<QLineF> lines = geo.edgeLines + geo.threadLines;
+  if (geo.hasCenterLine)
+    lines << geo.centerLine;
+  QList<std::vector<MyVector>> polys;
+  for (int i = 0; i < geo.keyways.size(); ++i)
+    polys << geo.keyways.at(i).pts;
+  for (int i = 0; i < geo.breakLines.size(); ++i)
+    polys << geo.breakLines.at(i).pts;
+  const QList<MyDimension> dims = geo.diameterDims + geo.lengthDims;
+
+  for (int i = 0; i < pool.size(); ++i) {
+    CadItem *cad = pool.at(i);
+    bool mine = false;
+    for (int k = 0; k < lines.size() && !mine; ++k)
+      if (isShaftLine(cad, lines.at(k))) {
+        lines.removeAt(k);
+        mine = true;
+      }
+    for (int k = 0; k < polys.size() && !mine; ++k)
+      if (isShaftPolyline(cad, polys.at(k))) {
+        polys.removeAt(k);
+        mine = true;
+      }
+    for (int k = 0; k < geo.hatchPaths.size() && !mine; ++k)
+      mine = isShaftHatch(cad, geo.hatchPaths.at(k));
+    if (mine)
+      out << cad;
+  }
+  // 치수: 같은 두 점을 재는 것이 여럿이면(사용자가 따로 넣은 치수) 치수선 자리가 가장 가까운 것 하나
+  for (int k = 0; k < dims.size(); ++k) {
+    CadItem *best = nullptr;
+    double bestD = 1e300;
+    for (int i = 0; i < pool.size(); ++i) {
+      if (out.contains(pool.at(i)) || !isShaftDim(pool.at(i), dims.at(k)))
+        continue;
+      const MyDimension &d = static_cast<BaseDimensionItem *>(pool.at(i))->data();
+      const double dist = std::hypot(d.dimLine.x - dims.at(k).dimLine.x, d.dimLine.y - dims.at(k).dimLine.y);
+      if (dist < bestD) {
+        bestD = dist;
+        best = pool.at(i);
+      }
+    }
+    if (best)
+      out << best;
   }
   return out;
 }
@@ -6979,7 +7073,7 @@ QJsonObject AiBridgeServer::toolEditShaft(const QJsonObject &args) {
   if (!problems.isEmpty())
     return fail(QStringLiteral("축 입력 오류: %1").arg(problems.join(QStringLiteral(" / "))));
 
-  const QList<QGraphicsItem *> gone = shaftItems(scene, info.uuid, info.params.bodyLayer);
+  const QList<QGraphicsItem *> gone = shaftItems(scene, info.uuid, info.params);
   ShaftPick::clearOverlay(scene);
   ShaftPick::clearLast();
   QUndoStack *undo = m_ctx->undoStack();
@@ -6990,7 +7084,6 @@ QJsonObject AiBridgeServer::toolEditShaft(const QJsonObject &args) {
     if (undo)
       undo->push(new RemoveEntityCommand(scene, it));
   }
-  ProjectionView::syncAfterErase(m_ctx, scene, touched);
   const QSet<QGraphicsItem *> before = snapshotItems(scene);
   {
     SnapSuspender guard(m_ctx->snapManager());
@@ -7001,13 +7094,62 @@ QJsonObject AiBridgeServer::toolEditShaft(const QJsonObject &args) {
     tool->mousePress(a0, Qt::LeftButton);
     m_ctx->finishCurrentTool();
   }
+  // 새로 그린 축을 원래 부품으로: 이름·투상도·배치가 원래 부품을 가리키므로 새 부품 기록 대신 원래 기록의 값을 고침
+  SceneSymbolRegistry *reg = scene->symbolRegistry();
+  QGraphicsItem *newOutline = nullptr;
+  const QList<QGraphicsItem *> drawn = scene->items();
+  for (int i = 0; i < drawn.size() && !newOutline; ++i)
+    if (!before.contains(drawn.at(i)) && !drawn.at(i)->data(MECH_DATA_PART_ID).toString().isEmpty())
+      newOutline = drawn.at(i);
+  const QString newId = newOutline ? newOutline->data(MECH_DATA_PART_ID).toString() : QString();
+  if (!newId.isEmpty() && newId != info.uuid && reg->hasSymbol(newId) && reg->hasSymbol(info.uuid)) {
+    const SymbolInfo made = reg->symbolInfo(newId), oldInfo = reg->symbolInfo(info.uuid);
+    SymbolInfo ni = oldInfo;
+    const char *const keys[] = {"Params", "ox", "oy", "angleDeg", "refX", "refY"};
+    for (int k = 0; k < int(sizeof(keys) / sizeof(keys[0])); ++k)
+      ni.props[QLatin1String(keys[k])] = made.props.value(QLatin1String(keys[k]));
+    // 측면도 자리는 부품 기준점에서 잰 값 — 기준점이 달라진 만큼 고쳐 투상도가 제자리에 있게
+    QPointF ref0;
+    {
+      const QPointF oldRef(oldInfo.props.value(QStringLiteral("refX")).toDouble(), oldInfo.props.value(QStringLiteral("refY")).toDouble());
+      const QPointF oldOrg(oldInfo.props.value(QStringLiteral("ox")).toDouble(), oldInfo.props.value(QStringLiteral("oy")).toDouble());
+      ref0 = oldRef + (a0 - oldOrg);    // 옛 외형의 지금 기준점
+    }
+    const QPointF ref1(made.props.value(QStringLiteral("refX")).toDouble(), made.props.value(QStringLiteral("refY")).toDouble());
+    QJsonArray views = QJsonDocument::fromJson(oldInfo.props.value(QStringLiteral("Views")).toString().toUtf8()).array();
+    for (int i = 0; i < views.size(); ++i) {
+      QJsonObject v = views.at(i).toObject();
+      if (!v.contains(QStringLiteral("rx")))
+        continue;
+      v.insert(QStringLiteral("rx"), v.value(QStringLiteral("rx")).toDouble() + ref1.x() - ref0.x());
+      v.insert(QStringLiteral("ry"), v.value(QStringLiteral("ry")).toDouble() + ref1.y() - ref0.y());
+      views[i] = v;
+    }
+    if (!views.isEmpty())
+      ni.props[QStringLiteral("Views")] = QString::fromUtf8(QJsonDocument(views).toJson(QJsonDocument::Compact));
+    ItemDataCommand *tag = new ItemDataCommand();
+    tag->add(newOutline, MECH_DATA_PART_ID, info.uuid);
+    ItemDataCommand::apply(tag, undo);
+    if (undo) {
+      undo->push(new UpdateRegistryCommand(reg, info.uuid, oldInfo, ni));
+      undo->push(new UnregisterSymbolCommand(reg, newId, made));
+    } else {
+      reg->registerSymbol(info.uuid, ni);
+      reg->unregisterSymbol(newId);
+    }
+  }
+  // 지운 선 뒷정리는 새 외형이 원래 부품이 된 뒤에 — 먼저 하면 원본이 없는 배치로 보고 배치를 지웠음
+  ProjectionView::syncAfterErase(m_ctx, scene, touched);
+  ProjectionView::regeneratePart(m_ctx, scene, info.uuid);
+  if (PartPlacement::redrawAll(m_ctx, scene) > 0)
+    PartPlacement::refreshHousings(m_ctx, scene, true);
   if (undo)
     undo->endMacro();
   QJsonObject result = newItemsResult(scene, before, QStringLiteral("축을 다시 그리지 못했습니다."));
   result.remove(QStringLiteral("entities"));
   // 다시 그린 축 외형 id (이어서 고칠 때 이 id 를 쓴다)
   for (QGraphicsItem *it : scene->items())
-    if (!before.contains(it) && !it->data(MECH_DATA_PART_ID).toString().isEmpty()) {
+    if (!before.contains(it) && it->data(MECH_DATA_PART_ID).toString() == info.uuid) {
       result.insert(QStringLiteral("shaftId"), idForItem(it));
       break;
     }

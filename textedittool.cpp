@@ -23,7 +23,7 @@
 
 TextEditTool::TextEditTool(TextItem *target, QObject *parent)
     : AbstractTool(parent), m_targetItem(target), m_editorProxy(nullptr),
-    m_originalParent(nullptr), m_boxTolerance(0.0) {
+    m_boxTolerance(0.0) {
     if (m_targetItem) {
         m_originalPos = m_targetItem->pos();
         m_originalText = m_targetItem->getProperties().value("Content").toString();
@@ -46,11 +46,9 @@ void TextEditTool::activate(MyGraphicsScene *scene) {
 
     m_scene->clearSelection();
 
-    m_originalParent = m_targetItem->parentItem();
-    if (m_targetItem->scene()) {
-        m_scene->removeItem(m_targetItem);
-    }
-    m_targetItem->setParentItem(nullptr);
+    // 편집하는 동안 원래 글자는 숨기기만 한다. 도면에서 빼 두면 그 사이 실행 취소가
+    // "이미 빠진 글자" 를 다루게 되어 취소한 글자가 되살아나고, 뒤에 지워진 글자를 쓰게 된다.
+    m_targetItem->setVisible(false);
 
     m_editorProxy = new QGraphicsTextItem();
     m_editorProxy->setPlainText(m_originalText);
@@ -97,10 +95,6 @@ void TextEditTool::deactivate() {
     }
 
     if (m_targetItem && m_scene) {
-        m_targetItem->setParentItem(m_originalParent);
-        if (!m_originalParent) {
-            m_scene->addItem(m_targetItem);
-        }
         m_targetItem->setVisible(true);
         m_targetItem->update();
     }
@@ -250,4 +244,13 @@ void TextEditTool::updatePos() {
             }
         }
     }
+}
+
+// 고른 객체가 실행 취소로 사라지면 편집을 그만둔다
+void TextEditTool::onUndoApplied() {
+    if (!m_targetItem || m_targetItem->scene())
+        return;
+    m_targetItem->setVisible(true); // 다시 실행(Ctrl+Y)으로 돌아올 때 보이게
+    m_targetItem = nullptr;
+    emit toolFinished();
 }

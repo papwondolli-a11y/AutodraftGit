@@ -22,6 +22,45 @@
 //   4   → 반지름(Radial)
 // =============================================================================
 
+// ─── 내부 헬퍼: 옮긴 치수 글자 위치를 되살린다 ───────────────────────────────
+// 지시선으로 뺀 글자는 AUTODRAFT XDATA 로, 치수선을 따라 옮긴 글자는 DXF 표준 방식
+// (gc70 의 128 비트 = 글자 위치를 사용자가 정함, gc11/21 = 글자 중심)으로 읽는다.
+static void restoreTextPosition(MyDimension& dim, const DxfEntityData& data)
+{
+    const MyVector textMid(data.dx11, data.dy11);
+
+    if (data.dimLeader) {
+        dim.useCustomTextPos = true;
+        dim.useLeader        = true;
+        dim.customTextPos    = textMid + MyVector(data.dimLeaderDx, data.dimLeaderDy);
+        dim.hideArrow1       = data.dimHideArrow1;
+        dim.hideArrow2       = data.dimHideArrow2;
+        return;
+    }
+
+    if (dim.dimensionType != DimensionType::Linear &&
+        dim.dimensionType != DimensionType::HalfDimension) return;
+    if (!(data.dimType & 128)) return;
+    if (data.dx11 == 0.0 && data.dy11 == 0.0) return; // 글자 위치가 적혀 있지 않음
+
+    MyVector dir;
+    if (dim.useFixedAngle) {
+        const double rad = qDegreesToRadians(dim.fixedAngle);
+        dir = MyVector(qCos(rad), qSin(rad));
+    } else {
+        const MyVector diff = dim.end - dim.start;
+        if (diff.magnitude() < 1e-9) return;
+        dir = diff.normalized();
+    }
+    const MyVector perp(-dir.y, dir.x);
+
+    // 글자는 치수선 위로 떠 있으므로, 치수선 위로 내린 점을 글자 위치로 쓴다.
+    const double along = MyMath::dotProduct(textMid - dim.start, dir);
+    const double h     = MyMath::dotProduct(dim.dimLine - dim.start, perp);
+    dim.useCustomTextPos = true;
+    dim.customTextPos    = dim.start + dir * along + perp * h;
+}
+
 CadItem* DxfDimensionHandler::restore(const DxfEntityData& data,
                                        EntityFactory& factory,
                                        MyGraphicsScene* scene,
@@ -211,6 +250,9 @@ CadItem* DxfDimensionHandler::restore(const DxfEntityData& data,
         measurement = (type == 3) ? r * 2.0 : r; // 지름 또는 반지름
     }
 
+    // 옮긴 글자 위치를 되살린다.
+    restoreTextPosition(dim, data);
+
     // DimStyle 및 엔티티 오버라이드 값을 MyDimension에 병합한다.
     mergeProperties(dim, mData, measurement, dimStyles, sceneDimScale);
 
@@ -250,7 +292,7 @@ void DxfDimensionHandler::mergeProperties(MyDimension& target,
                    ? ToleranceType::Symmetrical
                    : ToleranceType::Deviation);
             target.tolUpper = ds.dimTp;
-            target.tolLower = std::abs(ds.dimTm);
+            target.tolLower = ds.dimTm; // 음수면 하한도 + 쪽 (예: k6) — 부호를 지우면 안 된다
         }
     }
 
@@ -262,6 +304,10 @@ void DxfDimensionHandler::mergeProperties(MyDimension& target,
         sceneDimScale > 0.0 && !qFuzzyCompare(sceneDimScale, 1.0)) {
         target.dimScaleOverride = sceneDimScale;
     }
+
+    // 1-c단계: 치수에 직접 적힌 DIMSCALE(XDATA)이 스타일·헤더 값보다 우선한다.
+    if (source.dimScale > 0.0)
+        target.dimScaleOverride = source.dimScale;
 
     // 2단계: 텍스트에 DimStyle의 dimPost(접미사 형식)를 적용한다.
     QString fTxt = source.text.isEmpty() ? "<>" : source.text;
@@ -304,13 +350,13 @@ void DxfDimensionHandler::mergeProperties(MyDimension& target,
                 target.tolType = ToleranceType::Limits;
             } else {
                 double tp = source.hasDimTp ? source.dimTp : target.tolUpper;
-                double tm = source.hasDimTm ? std::abs(source.dimTm) : target.tolLower;
+                double tm = source.hasDimTm ? source.dimTm : target.tolLower;
                 target.tolType = (tp == tm && tp != 0)
                     ? ToleranceType::Symmetrical
                     : ToleranceType::Deviation;
             }
             if (source.hasDimTp) target.tolUpper = source.dimTp;
-            if (source.hasDimTm) target.tolLower = std::abs(source.dimTm);
+            if (source.hasDimTm) target.tolLower = source.dimTm;
         }
 
         // 엔티티 단위 정밀도 오버라이드 적용
@@ -388,6 +434,47 @@ static QString buildDxfText(const MyDimension& d)
     return full.isEmpty() ? "<>" : full;
 }
 
+// ─── 내부 헬퍼: 옮긴 글자의 중심점(gc11/21)을 계산한다 ────────────────────────
+// lineMid: 옮기지 않았을 때의 글자 위치(치수선 가운데), dir: 치수선 방향.
+// 글자 높이·간격은 dxfmanager 가 내보내는 STANDARD 스타일 값(DIMTXT 2.5, DIMGAP 0.625)과 맞춘다.
+static MyVector calcCustomTextMid(const MyDimension& d, const MyVector& lineMid,
+                                  const MyVector& dir, double measurement, double dimScale)
+{
+    const double lift = (0.625 + 2.5 * 0.5) * dimScale; // 선에서 글자 가운데까지
+
+    if (d.useLeader) {
+        // 꺾임점 옆으로 뻗은 수평선 위에 글자가 놓인다. 글자 폭은 글자 수로 어림한다.
+        QString shown = d.text.isEmpty()
+            ? QString::number(measurement, 'f', d.precision >= 0 ? d.precision : 2) : d.text;
+        shown = d.prefix + shown + d.suffix;
+        const double halfWidth = shown.length() * 2.5 * 0.7 * 0.5 * dimScale;
+        const double sign = (d.customTextPos.x >= lineMid.x) ? 1.0 : -1.0;
+        return d.customTextPos + MyVector(sign * (dimScale + halfWidth), lift);
+    }
+
+    // 화면과 같은 규칙: 가로 치수는 선 위쪽, 세로 치수는 선 왼쪽
+    MyVector normal(-dir.y, dir.x);
+    if (qAbs(dir.y) > qAbs(dir.x)) {
+        if (normal.x > 1e-9) normal = normal * -1.0;
+    } else {
+        if (normal.y < -1e-9) normal = normal * -1.0;
+    }
+    const double along = MyMath::dotProduct(d.customTextPos - lineMid, dir);
+    return lineMid + dir * along + normal * lift;
+}
+
+// ─── 내부 헬퍼: 지시선으로 뺀 글자의 꺾임점을 AUTODRAFT XDATA 로 적는다 ─────────
+// textMid(gc11)에서의 거리로 적어, 다른 CAD 에서 치수를 옮겨도 함께 따라간다.
+static void writeLeaderXdata(QTextStream& out, const MyDimension& d, const MyVector& textMid)
+{
+    if (!d.useCustomTextPos || !d.useLeader) return;
+    const MyVector off = d.customTextPos - textMid;
+    writeGC(out, 1001, QString("AUTODRAFT"));
+    writeGC(out, 1000, QString("DIM_LEADER:%1,%2,%3,%4")
+                           .arg(off.x, 0, 'f', 6).arg(off.y, 0, 'f', 6)
+                           .arg(d.hideArrow1 ? 1 : 0).arg(d.hideArrow2 ? 1 : 0));
+}
+
 // ─── 내부 헬퍼: 치수 XDATA 블록을 출력한다 ──────────────────────────────────
 // R2000+(AC1015)에서는 치수 스타일 오버라이드(공차·연장선 억제 등)를
 // 평문 그룹코드가 아닌 "1001 ACAD / 1000 DSTYLE" XDATA 블록으로 표현한다.
@@ -397,7 +484,11 @@ static QString buildDxfText(const MyDimension& d)
 // measurement: 이 치수의 측정값(gc42와 동일한 값). 끼워맞춤(FitCode) 공차의 상/하한을
 // 내보내기 직전에 계산하는 데 사용한다(AutoCAD는 "H7" 등급기호 자체를 모르므로
 // 계산된 숫자 공차로 변환해서 DIMTP/DIMTM에 실어 보낸다).
-static void writeDimXdata(QTextStream& out, const MyDimension& d, bool suppressExt2, double measurement)
+//
+// dimScale: 화면에서 이 치수의 글자·화살표에 곱하는 축척. 스타일(STANDARD)은 GD&T·지시선도 함께 쓰므로
+// 1.0 으로 두고, 치수마다 DIMSCALE 을 재정의한다(치수마다 축척이 다른 도면도 그대로 저장된다).
+static void writeDimXdata(QTextStream& out, const MyDimension& d, bool suppressExt2, double measurement,
+                          double dimScale)
 {
     // 쓸 내용이 없으면 XDATA 블록 자체를 생략한다.
     // [주의] 끼워맞춤(FitCode)인데 fitShowValues==false("30H7"처럼 기호만 표기하는 기본 모드)면
@@ -406,11 +497,28 @@ static void writeDimXdata(QTextStream& out, const MyDimension& d, bool suppressE
     bool hasTol  = (d.tolType != ToleranceType::None) &&
                    !(d.tolType == ToleranceType::FitCode && !d.fitShowValues);
     bool hasPrec = (d.precision >= 0);
-    if (!suppressExt2 && !hasTol && !hasPrec) return;
+    // 축척 1 은 스타일 값과 같으므로 생략한다. 단, 자기 축척이 1 로 정해진 치수는 그대로 적는다.
+    bool hasScale = d.dimScaleOverride > 0.0 || !qFuzzyCompare(dimScale, 1.0);
+    // 지시선으로 뺀 글자 (글자 중심을 따로 적는 선형·반치수만)
+    bool hasMove = d.useCustomTextPos && d.useLeader &&
+                   (d.dimensionType == DimensionType::Linear || d.dimensionType == DimensionType::HalfDimension);
+    if (!suppressExt2 && !hasTol && !hasPrec && !hasScale && !hasMove) return;
 
     writeGC(out, 1001, QString("ACAD"));
     writeGC(out, 1000, QString("DSTYLE"));
     writeGC(out, 1002, QString("{"));
+
+    // ── 치수 축척 ──
+    if (hasScale) {
+        writeGC(out, 1070, 40); // DIMSCALE
+        writeGC(out, 1040, dimScale);
+    }
+
+    // ── 글자를 옮기면 지시선을 붙인다 ──
+    if (hasMove) {
+        writeGC(out, 1070, 279); // DIMTMOVE
+        writeGC(out, 1070, 1);
+    }
 
     // ── 치수선 및 연장선 억제 (반치수용) ──
     if (suppressExt2) {
@@ -436,10 +544,12 @@ static void writeDimXdata(QTextStream& out, const MyDimension& d, bool suppressE
         double effUpper = d.tolUpper;
         double effLower = d.tolLower;
         if (d.tolType == ToleranceType::FitCode) {
-            FitToleranceResult fitResult = FitToleranceCalculator::calculate(measurement, d.fitCode);
+            // 상세도 치수는 확대된 형상을 재므로, 화면 표시와 같이 원래 크기로 되돌려 표를 찾는다
+            const double nominal = measurement * (d.measureScale > 0.0 ? d.measureScale : 1.0);
+            FitToleranceResult fitResult = FitToleranceCalculator::calculate(nominal, d.fitCode);
             if (fitResult.valid) {
                 effUpper = fitResult.upper;
-                effLower = fitResult.lower;
+                effLower = fitResult.lowerForDimension(); // DIMTM 은 "빼는 양"
             }
         }
 
@@ -475,7 +585,20 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
     BaseDimensionItem* dimItem = dynamic_cast<BaseDimensionItem*>(item);
     if (!dimItem) return;
 
-    const MyDimension& d = dimItem->data();
+    MyDimension d = dimItem->data();
+    // 끼워맞춤은 자릿수를 따로 정하지 않았어도 화면과 같은 자릿수(최소 3자리)를 치수에 적는다
+    if (d.tolType == ToleranceType::FitCode && d.tolPrecision < 0) {
+        const MyGraphicsScene* styleScene = dynamic_cast<MyGraphicsScene*>(dimItem->scene());
+        d.tolPrecision = dimItem->effectiveTolPrecision(styleScene ? styleScene->dimensionStyle()
+                                                                   : DimensionStyle());
+    }
+
+    // 화면과 같은 축척: 불러온 치수는 자기 축척, 나머지는 도면 축척 (BaseDimensionItem::getDimStyle 과 같은 규칙)
+    double dimScale = d.dimScaleOverride;
+    if (dimScale <= 0.0) {
+        const MyGraphicsScene* dimScene = dynamic_cast<MyGraphicsScene*>(dimItem->scene());
+        dimScale = (dimScene && dimScene->drawingScale() > 0.0) ? dimScene->drawingScale() : 1.0;
+    }
 
     // ── AC1015 공통 헤더: 0 DIMENSION + 5 handle + 330 owner + 100 AcDbEntity + 8 layer ──
     manager->writeEntityAcDbHeader(out, "DIMENSION", dimItem->layerName());
@@ -493,6 +616,9 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         MyVector dir, perp;
         calcDimDirections(d, dir, perp);
         MyVector textMid = calcLinearTextMid(d.start, d.end, d.dimLine, perp);
+        if (d.useCustomTextPos)
+            textMid = calcCustomTextMid(d, textMid, dir,
+                                        std::abs(MyMath::dotProduct(d.end - d.start, dir)), dimScale);
 
         writeGC(out, 10, d.dimLine.x);
         writeGC(out, 20, d.dimLine.y);
@@ -502,7 +628,7 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         writeGC(out, 31, 0.0);
         double measurement = std::abs(MyMath::dotProduct(d.end - d.start, dir)); // 실제 측정값
         writeGC(out, 42, measurement);
-        writeGC(out, 70, dimType | 32); // Bit 5(32): 블록을 이 치수 전용으로 사용 (익명 블록)
+        writeGC(out, 70, dimType | 32 | (d.useCustomTextPos ? 128 : 0)); // 128: 글자 위치를 사용자가 정함, 32: 이 치수 전용 익명 블록
         writeGC(out, 71, 5);
         writeGC(out, 73, 0);
         writeGC(out, 74, 0);
@@ -523,7 +649,8 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
             writeGC(out, 50, d.fixedAngle);
         }
         writeGC(out, 100, QString("AcDbRotatedDimension"));
-        writeDimXdata(out, d, false, measurement);
+        writeDimXdata(out, d, false, measurement, dimScale);
+        writeLeaderXdata(out, d, textMid);
         break;
     }
 
@@ -537,6 +664,9 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         MyVector dir, perp;
         calcDimDirections(d, dir, perp);
         MyVector textMid = calcLinearTextMid(d.start, fullEnd, d.dimLine, perp);
+        if (d.useCustomTextPos)
+            textMid = calcCustomTextMid(d, textMid, dir,
+                                        std::abs(MyMath::dotProduct(fullEnd - d.start, dir)), dimScale);
 
         writeGC(out, 10, d.dimLine.x);
         writeGC(out, 20, d.dimLine.y);
@@ -546,7 +676,7 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         writeGC(out, 31, 0.0);
         double measurement = std::abs(MyMath::dotProduct(fullEnd - d.start, dir));
         writeGC(out, 42, measurement);
-        writeGC(out, 70, dimType | 32);
+        writeGC(out, 70, dimType | 32 | (d.useCustomTextPos ? 128 : 0)); // 128: 글자 위치를 사용자가 정함
         writeGC(out, 71, 5);
         writeGC(out, 73, 0);
         writeGC(out, 74, 0);
@@ -567,7 +697,8 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         }
         writeGC(out, 100, QString("AcDbRotatedDimension"));
 
-        writeDimXdata(out, d, true, measurement);
+        writeDimXdata(out, d, true, measurement, dimScale);
+        writeLeaderXdata(out, d, textMid);
         break;
     }
 
@@ -632,7 +763,8 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         writeGC(out, 26, d.dimLine.y);
         writeGC(out, 36, 0.0);
 
-        writeDimXdata(out, d, false, angle);
+        writeDimXdata(out, d, false, angle, dimScale);
+        writeLeaderXdata(out, d, d.dimLine);
         break;
     }
 
@@ -672,7 +804,8 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         // 리더 길이: 호 점에서 텍스트 위치까지 거리 (안쪽이면 0)
         writeGC(out, 40, qMax(0.0, (d.dimLine - nearPt).magnitude()));
 
-        writeDimXdata(out, d, false, measurement);
+        writeDimXdata(out, d, false, measurement, dimScale);
+        writeLeaderXdata(out, d, d.dimLine);
         break;
     }
 
@@ -710,7 +843,8 @@ void DxfDimensionHandler::exportDxf(QTextStream& out, CadItem* item, DxfManager*
         // 리더 길이: 호 점에서 텍스트 위치까지 거리 (안쪽이면 0)
         writeGC(out, 40, qMax(0.0, (d.dimLine - arcPt).magnitude()));
 
-        writeDimXdata(out, d, false, radius);
+        writeDimXdata(out, d, false, radius, dimScale);
+        writeLeaderXdata(out, d, d.dimLine);
         break;
     }
 

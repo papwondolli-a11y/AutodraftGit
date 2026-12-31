@@ -186,7 +186,7 @@ void DimMergeTool::createTotalDimension() {
     LinearDimensionItem *first = m_totalSel.first();
     LinearDimensionItem *item = new LinearDimensionItem(data);
     item->setLayerName(first->layerName());
-    item->setPen(first->pen());
+    item->copyColorFrom(first); item->setPen(first->pen());
     item->setGripsVisible(false);
 
     // 토탈 치수보조선과 겹치는 기존 치수보조선은 숨김 (start=ext1, end=ext2)
@@ -313,7 +313,7 @@ void DimMergeTool::mergeDimensions(LinearDimensionItem *a, LinearDimensionItem *
 
     LinearDimensionItem *item = new LinearDimensionItem(data);
     item->setLayerName(a->layerName());
-    item->setPen(a->pen());
+    item->copyColorFrom(a); item->setPen(a->pen());
     item->setGripsVisible(false);
 
     // 병합 구간 사이에 끼어 있는 같은 방향·같은 치수선 높이의 치수도 함께 삭제
@@ -362,4 +362,12 @@ void DimMergeTool::mergeDimensions(LinearDimensionItem *a, LinearDimensionItem *
         ctx->commandDock()->logMessage(tr("치수가 병합되었습니다."), CommandDock::Info);
     }
     finishTool();
+}
+
+// 고른 객체가 실행 취소로 사라지면 목록에서 빼고, 남은 것이 없으면 도구를 끝낸다
+void DimMergeTool::onUndoApplied() {
+    const bool lostFirst = m_first && !m_first->scene();
+    const bool lostSelected = dropRemovedItems(m_totalSel);
+    if (lostFirst || (lostSelected && m_totalSel.isEmpty()))
+        finishTool();
 }

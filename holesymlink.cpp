@@ -456,7 +456,7 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
                 data.renderMode = swappedMode(data.renderMode);   // 반원 표시는 거울에서 좌·우가 바뀜
             HoleItem *copy = new HoleItem(data);
             copy->setLayerName(h->layerName());
-            copy->setPen(h->pen());
+            copy->copyColorFrom(h); copy->setPen(h->pen());
             if (h->parentItem())
                 copy->setParentItem(h->parentItem());
             const QString gid = QUuid::createUuid().toString();
@@ -483,7 +483,7 @@ int HoleSymLink::mirrorNew(IAppContext *ctx, MyGraphicsScene *scene, const QList
                 if (!cl)
                     continue;
                 cl->setLayerName(src->layerName());
-                cl->setPen(src->pen());
+                cl->copyColorFrom(src); cl->setPen(src->pen());
                 if (src->parentItem())
                     cl->setParentItem(src->parentItem());
                 mapLine(cl, src->sceneTransform(), t);
@@ -747,7 +747,7 @@ void HoleSymLink::afterPropertyChange(CadItem *item, const QString &key, const Q
                                 : s == QLatin1String("Right") ? QStringLiteral("Left") : s);
         } else if (key == QLatin1String("Layer")) {
             p->setLayerName(value.toString());
-            p->setPen(src->pen());
+            p->copyColorFrom(src); p->setPen(src->pen());
         } else {
             p->setProperty(key, value);
         }

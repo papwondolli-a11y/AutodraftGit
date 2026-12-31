@@ -39,6 +39,8 @@ public:
     QMap<QString, QVariant> getProperties() const override;
 
     void applyGripMove(int index, const MyVector &pos) override;
+    // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+    bool copyShapeFrom(const CadItem *other) override;
     double distanceTo(const MyVector &pos) const override;
     void move(const MyVector &delta) override;
     void mirror(const MyVector &p1, const MyVector &p2) override;

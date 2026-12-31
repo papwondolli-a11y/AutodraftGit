@@ -37,7 +37,11 @@ public:
     bool importFromDwg(const QString &dwgPath, MyGraphicsScene *scene,
                        QProgressDialog *progress, QString *errorMessage);
 
+    // 마지막으로 읽은 파일에서 빠진 객체 (DxfManager::skippedSummary 와 같음)
+    QString skippedSummary() const { return m_skipped; }
+
 private:
+    QString m_skipped;
     // 변환기를 실행하고 끝날 때까지 이벤트 루프를 돌리며 기다린다.
     bool runConverter(const QString &dwgPath, const QString &dxfPath,
                       QString *errorMessage);

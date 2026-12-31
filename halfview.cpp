@@ -588,7 +588,7 @@ void HalfView::applyAfterDraw(IAppContext *ctx, MyGraphicsScene *scene, const QS
                 CadItem *copy = ci->clone();
                 if (!copy)
                     continue;
-                copy->setPen(ci->pen());
+                copy->copyColorFrom(ci); copy->setPen(ci->pen());
                 copy->setData(HOLE_DATA_GROUP_ID, QVariant());
                 copy->setData(MECH_CONCEALED_HOLE, QVariant());
                 copy->setData(MECH_HALF_SKETCH, QVariant());

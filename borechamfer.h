@@ -23,6 +23,8 @@ class MyGraphicsScene;
 //   · PlateView::computeHoles 끝에서 apply() 가 같은 축·같은 면의 구멍에 입구(edgeChamfer)·출구(exitChamfer) 모따기를 붙인다
 //   · 단면 해칭 빼기·3D 커터는 HoleFeature::cutProfile 이 모따기를 포함하므로 그대로 반영, 측면도 원은 그대로
 // ─────────────────────────────────────────────────────────────────────────────
+struct SymbolInfo;
+
 class BoreChamfer {
 public:
     // 저장된 모따기 하나
@@ -70,6 +72,12 @@ public:
     // 찾은 구멍 모서리에 R·C 넣기 (undo + 다시 그리기 — 계산 캐시 밖에서 부름)
     static bool applyViewCorner(IAppContext *ctx, MyGraphicsScene *scene, const ViewCorner &vc, bool round,
                                 double size1, double size2, bool oneSide, QString &message, bool &ok);
+
+    // 판을 옮겼을 때: 기록의 자리(도면 X·Y)를 d 만큼 옮김
+    static void shift(SymbolInfo &info, const QPointF &d);
+    // MOVE 마지막에: 판은 두고 구멍만(또는 구멍은 두고 판만) 옮겨 어느 구멍에도 안 맞게 된 기록을 맞는 자리로.
+    //   delta = 옮긴 양. 반환 = 고친 판 수 (고친 판은 다시 그림)
+    static int settle(IAppContext *ctx, MyGraphicsScene *scene, const QPointF &delta);
 
     // 판 기록의 모따기 목록
     static QList<Item> itemsOf(MyGraphicsScene *scene, const QString &plateUuid);

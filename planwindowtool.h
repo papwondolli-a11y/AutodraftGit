@@ -152,10 +152,6 @@ private:
     void      addWallClosingLines(double ox, double oy, double c, double s2,
                                   double wallNearLy, double wallFarLy, bool flipY,
                                   const QString &winUuid, QUndoStack *stack);
-    void      trimGeneralLines(const QList<LineItem *> &candidates,
-                               double ox, double oy, double c, double s2,
-                               double yLow, double yHigh,
-                               QUndoStack *stack);
 
     static double  s_w;
     static double  s_w3;         // 3짝 창문 넓이 (초기 2400)

@@ -1,4 +1,5 @@
 #include "sceneprinter.h"
+#include "sceneextents.h"
 #include "mygraphicsscene.h"
 #include "caditem.h"
 #include "iappcontext.h"
@@ -68,7 +69,7 @@ bool ScenePrinter::renderPage(QGraphicsScene* scene, QPrinter* printer, QPainter
     }
 
     // 객체들이 포함된 실제 영역 (빈 씬 판정 및, windowRect 미지정 시 출력 영역으로 사용)
-    QRectF itemsRect = scene->itemsBoundingRect();
+    QRectF itemsRect = SceneExtents::itemsRect(scene);
     if (itemsRect.isNull() || itemsRect.isEmpty()) {
         return false;
     }
@@ -181,7 +182,7 @@ void ScenePrinter::print(QGraphicsScene* scene, QWidget* parent, const QRectF &w
     }
 
     // 객체들이 포함된 실제 영역만 계산 (빈 씬인 경우 리턴)
-    QRectF sceneRect = scene->itemsBoundingRect();
+    QRectF sceneRect = SceneExtents::itemsRect(scene);
     if (sceneRect.isNull() || sceneRect.isEmpty()) {
         QMessageBox::information(parent, QObject::tr("알림"), QObject::tr("출력할 객체가 없습니다."));
         return;

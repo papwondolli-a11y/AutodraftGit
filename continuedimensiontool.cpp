@@ -71,7 +71,9 @@ void ContinuedimensionTool::mousePress(QPointF pos, Qt::MouseButton button) {
 
     QPointF snappedPos = pos;
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitInitialOption && m_state != WaitFirstOrigin) ? m_firstOrigin.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitInitialOption && m_state != WaitFirstOrigin && m_state != WaitDimLinePoint) ? m_firstOrigin.toPointF() : QPointF();
         snappedPos = ctx->snapManager()->snapPoint(pos, m_scene, base).snappedPos;
     }
 
@@ -103,7 +105,9 @@ void ContinuedimensionTool::mouseMove(QPointF pos) {
     SnapType snapType = SnapType::None;
 
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state == WaitNextOrigins || m_state == WaitDimLinePoint) ? m_firstOrigin.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state == WaitNextOrigins) ? m_firstOrigin.toPointF() : QPointF();
         SnapManager::SnapResult result = ctx->snapManager()->snapPoint(pos, m_scene, base);
         finalPos = result.snappedPos;
         snapType = result.type;
@@ -469,4 +473,14 @@ bool ContinuedimensionTool::processCommand(const QString &command) {
         }
     }
     return false;
+}
+
+// 전체 치수(Y/N)를 묻는 동안 방금 그린 치수를 취소하면 끝점이 남은 치수와 맞지 않으므로 여기서 끝낸다
+void ContinuedimensionTool::onUndoApplied() {
+    if (!dropRemovedItems(m_chainItems))
+        return;
+    IAppContext *ctx = getContext();
+    if (ctx && ctx->commandDock())
+        ctx->commandDock()->logMessage(tr("연속 치수를 취소해 전체 치수선은 그리지 않습니다."), CommandDock::Info);
+    onCancel();
 }

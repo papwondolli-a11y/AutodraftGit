@@ -345,6 +345,9 @@ void ChamferTool::tryChamfer(CadItem *item1, CadItem *item2, const QPointF &p1,
                              const QPointF &p2, bool trimLines) {
     if (!item1 || !item2 || item1 == item2)
         return;
+    // 데이텀처럼 선 자료가 없는 객체는 모따기할 수 없다
+    if (!item1->getEntityData() || !item2->getEntityData())
+        return;
     // 판(돌출)의 측면도·평면도·정면 외형 선 두 개 → 선을 자르지 않고 그 모서리에 모서리 C(모따기) 기록
     //   (FILLET 의 모서리 R 과 같은 경로 — 기록으로 넣어야 3D·Blender·단면까지 반영, 2026-12-07 사용자 보고:
     //    둥근 모따기는 3D 에 들어가는데 직각 모따기는 무시됨)
@@ -510,6 +513,11 @@ void ChamferTool::updateHoverPreview(const QPointF &pos) {
 
     const MyEntity *e1 = m_firstItem->getEntityData();
     const MyEntity *e2 = cadItem->getEntityData();
+    // 데이텀처럼 선·원·호 자료가 없는 객체 위에서는 미리보기를 그리지 않는다
+    if (!e1 || !e2) {
+        clearHoverPreview();
+        return;
+    }
 
     if (e1->type() == EntityType::Line && e2->type() == EntityType::Line) {
         const MyLine *l1 = static_cast<const MyLine *>(e1);
@@ -556,3 +564,14 @@ void ChamferTool::clearHoverPreview() {
     }
 }
 
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void ChamferTool::onUndoApplied() {
+    if (!m_firstItem || m_firstItem->scene())
+        return;
+    m_firstItem->setGripsEnabled(true);
+    m_firstItem = nullptr;
+    m_currentState = State_WaitingForFirst;
+    clearHoverPreview();
+    updatePrompt();
+}

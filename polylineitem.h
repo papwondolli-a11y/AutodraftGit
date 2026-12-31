@@ -31,6 +31,8 @@ public:
   QList<SnapPoint> getSnapPoints() const override;
   QList<QPointF> getGripPoints() const override;
   void applyGripMove(int index, const MyVector &pos) override;
+  // 복제본에서 자리와 모양을 되돌린다 (그립 편집 실행 취소)
+  bool copyShapeFrom(const CadItem *other) override;
   QPainterPath getGhostShape(int index, const MyVector &pos) const override;
   double distanceTo(const MyVector &pos) const override;
   SnapPoint getNearestSnap(const MyVector &pos) const override;
@@ -55,6 +57,7 @@ public:
 
   void updateEndpoint(const QPointF &newPos, bool isFirstEnd) override;
   void setGripsVisible(bool visible) override;
+  void setPen(const QPen &pen) override; // 선 굵기가 boundingRect 여백에 들어감
 
   void setPolyline(const MyPolyline &poly);
   MyPolyline getPolyline() const { return m_data; }
@@ -72,6 +75,7 @@ protected:
 private:
   void updatePath();
   void updateGrips();
+  void syncGrips();
 
   MyPolyline m_data;
   QPainterPath m_path;

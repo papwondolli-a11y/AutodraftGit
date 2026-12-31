@@ -18,6 +18,7 @@ enum class EntityType {
   Spline,
   Hole,      // 구멍 (드릴/탭/카운터보어/카운터싱크)
   Ellipse,   // 타원 / 타원호
+  Block,     // 블록 (여러 객체의 묶음 — 자체 좌표가 없음). 번호가 파일에 남는 곳이 있어 맨 끝에 추가
 };
 
 class MyEntity {

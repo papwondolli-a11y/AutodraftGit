@@ -1,4 +1,7 @@
 #include "stretchtool.h"
+#include "openingfollow.h"
+#include "holesectionfollow.h"
+#include "projectionview.h"
 #include "cadcommands.h"
 #include "caditem.h"
 #include "commanddock.h"
@@ -259,12 +262,22 @@ void StretchTool::executeStretch(const QPointF &targetPoint) {
 
   if (m_ctx && m_ctx->undoStack()) {
     m_ctx->undoStack()->beginMacro("Stretch Items");
+    // 점이 모두 상자 안에 든 객체는 모양이 그대로 옮겨진다. 그런 객체로만 된 문·창은 자리 기록도 함께
+    QList<CadItem *> wholeItems;
+    for (QMap<CadItem *, QList<int>>::const_iterator w = m_stretchMap.constBegin(); w != m_stretchMap.constEnd(); ++w)
+      if (w.key() && w.value().size() == int(w.key()->getSnapPoints().size()))
+        wholeItems << w.key();
+    OpeningFollow::moved(m_scene, OpeningFollow::wholeOpenings(m_scene, wholeItems), delta, m_ctx->undoStack());
+    const QList<QGraphicsItem *> sections = HoleSectionFollow::wholeSections(m_scene, wholeItems);
+    HoleSectionFollow::moved(sections, delta, m_ctx->undoStack());
     QMapIterator<CadItem *, QList<int>> it(m_stretchMap);
     while (it.hasNext()) {
       it.next();
       m_ctx->undoStack()->push(
           new StretchEntityCommand(it.key(), it.value(), delta));
     }
+    if (!sections.isEmpty())
+      ProjectionView::syncHoleLinks(m_ctx, m_scene);
     m_ctx->undoStack()->endMacro();
   } else {
     QMapIterator<CadItem *, QList<int>> it(m_stretchMap);
@@ -282,3 +295,20 @@ void StretchTool::clearOverlay() {
 
 void StretchTool::onFinish() { clearOverlay(); }
 void StretchTool::onCancel() { clearOverlay(); }
+
+// 고른 객체가 실행 취소로 사라지면 신축 대상에서 뺀다
+void StretchTool::onUndoApplied() {
+    const QList<CadItem *> keys = m_stretchMap.keys();
+    bool dropped = false;
+    for (int i = 0; i < keys.size(); ++i) {
+        if (!keys.at(i)->scene()) {
+            m_stretchMap.remove(keys.at(i));
+            dropped = true;
+        }
+    }
+    if (!dropped)
+        return;
+    clearOverlay();
+    if (m_stretchMap.isEmpty() && m_currentState != State_Selecting)
+        emit toolFinished();
+}

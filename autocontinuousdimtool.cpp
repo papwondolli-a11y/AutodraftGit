@@ -9,6 +9,7 @@
 #include "lineardimensionitem.h"
 #include "myline.h"
 #include "mymath.h"
+#include "mypolyline.h"
 #include "mygraphicsscene.h"
 #include "snapmanager.h"
 #include <QUndoStack>
@@ -55,7 +56,9 @@ void AutoContinuousDimTool::mousePress(QPointF pos, Qt::MouseButton button) {
 
     QPointF snapped = pos;
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitStartPoint) ? m_pt1.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitStartPoint && m_state != WaitDimLinePoint) ? m_pt1.toPointF() : QPointF();
         snapped = ctx->snapManager()->snapPoint(pos, m_scene, base).snappedPos;
     }
 
@@ -97,7 +100,9 @@ void AutoContinuousDimTool::mouseMove(QPointF pos) {
     QPointF finalPos = pos;
     SnapType snapType = SnapType::None;
     if (ctx && ctx->snapManager()) {
-        QPointF base = (m_state != WaitStartPoint) ? m_pt1.toPointF() : QPointF();
+        // 치수선 위치를 정할 때는 기준점을 주지 않는다: 직교(F8)가 켜져 있으면 첫 점 높이로 끌려가
+        // 치수보조선 길이가 0 이 되어 사라진다
+        QPointF base = (m_state != WaitStartPoint && m_state != WaitDimLinePoint) ? m_pt1.toPointF() : QPointF();
         SnapManager::SnapResult res = ctx->snapManager()->snapPoint(pos, m_scene, base);
         finalPos = res.snappedPos;
         snapType = res.type;
@@ -147,6 +152,47 @@ static double snappedGhostAngle(const MyVector &p1, const MyVector &p2)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 교점 하나의 치수보조선 기점 후보
+//   선     : 그립 점(양 끝) — 지금까지와 같음
+//   폴리라인: 교점이 놓인 변의 두 끝점만. 꼭짓점을 모두 주면 사각형의 왼쪽·오른쪽 변이
+//            같은 꼭짓점을 골라 폭 치수가 빠지고, 대각선이 객체 방향으로 잡혔다.
+//   호·원  : 후보 없음(교점 그대로). 호의 그립에는 중심이 있어 엉뚱한 점이 골라진다.
+// ─────────────────────────────────────────────────────────────────────────────
+static QList<QPointF> extensionCandidates(const CadItem *item, const MyEntity *ent,
+                                          const MyVector &hit, const MyVector &ghostDir)
+{
+    QList<QPointF> points;
+    if (ent->type() == EntityType::Arc || ent->type() == EntityType::Circle ||
+        ent->type() == EntityType::Ellipse)
+        return points;
+    if (ent->type() != EntityType::Polyline)
+        return item->getGripPoints();
+
+    const MyPolyline *poly = static_cast<const MyPolyline *>(ent);
+    const double tolerance = 1e-4;
+    double bestAlong = 2.0; // 가상선과 나란한 정도(0 = 직각). 꼭짓점을 지나면 더 직각인 변을 고른다
+    for (size_t i = 0; i < poly->segmentCount(); ++i) {
+        double dist = 0.0;
+        poly->segmentProject(i, hit, dist);
+        if (dist > tolerance)
+            continue;
+        const MyVector a = poly->vertices[i];
+        const MyVector b = poly->vertices[(i + 1) % poly->vertices.size()];
+        const double length = (b - a).magnitude() * ghostDir.magnitude();
+        if (length < 1e-9)
+            continue;
+        const double along = qAbs(MyMath::dotProduct(b - a, ghostDir)) / length;
+        if (along >= bestAlong)
+            continue;
+        bestAlong = along;
+        points.clear();
+        if (qAbs(poly->segmentBulge(i)) < 1e-9)
+            points << a.toPointF() << b.toPointF();
+    }
+    return points;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 교점 계산 + m_ghostNormal 결정
 // m_ghostNormal = 가상선에 수직인 방향 → pickExtOrigin의 측면 결정에 사용
 // ─────────────────────────────────────────────────────────────────────────────
@@ -183,7 +229,7 @@ void AutoContinuousDimTool::computeIntersections() {
                 if (qAbs(ex.t - t) * ghostLen < 0.5) { dup = true; break; }
             if (dup) continue;
 
-            hits.append({t, cadItem->getGripPoints()});
+            hits.append({t, extensionCandidates(cadItem, ent, p, ghostDir)});
         }
     }
 
@@ -450,4 +496,14 @@ bool AutoContinuousDimTool::processCommand(const QString &command) {
         }
     }
     return false;
+}
+
+// 전체 치수(Y/N)를 묻는 동안 방금 그린 치수를 취소하면 끝점이 남은 치수와 맞지 않으므로 여기서 끝낸다
+void AutoContinuousDimTool::onUndoApplied() {
+    if (!dropRemovedItems(m_chainItems))
+        return;
+    IAppContext *ctx = getContext();
+    if (ctx && ctx->commandDock())
+        ctx->commandDock()->logMessage(tr("연속 치수를 취소해 전체 치수선은 그리지 않습니다."), CommandDock::Info);
+    onCancel();
 }

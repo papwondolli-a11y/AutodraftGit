@@ -1,4 +1,5 @@
 #include "datumitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "mygraphicsscene.h"
 #include "lineitem.h"
@@ -127,6 +128,8 @@ void DatumItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     };
 
     applyPenWeight(dimLinePen, style.dimLineLayer.isEmpty() ? layerName() : style.dimLineLayer);
+    if (!showWeight)
+        HairlinePen::apply(dimLinePen, painter->transform()); // 선·원과 같은 굵기
     applyPenWeight(textPen, style.dimTextLayer.isEmpty() ? layerName() : style.dimTextLayer);
 
     QList<MyVector> pts = m_data.leaderPoints;
@@ -159,7 +162,7 @@ void DatumItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     }
     MyVector lineEndPoint = pEnd - lastDir * (boxSize / 2.0);
     leaderPoly << lineEndPoint.toPointF();
-    painter->drawPolyline(leaderPoly);
+    HairlinePen::drawPolyline(painter, leaderPoly);
 
     // 삼각형 채우기 (베이스가 부착점, 꼭지점이 지시선 방향)
     painter->setBrush(dimLinePen.color());
@@ -181,7 +184,7 @@ void DatumItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     painter->setBrush(boxBrush);
     double h = boxSize / 2.0;
     QRectF boxRect(pEnd.x - h, pEnd.y - h, boxSize, boxSize);
-    painter->drawRect(boxRect);
+    HairlinePen::drawRect(painter, boxRect);
     painter->restore();
 
     // 텍스트 그리기
@@ -235,6 +238,7 @@ void DatumItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
 CadItem *DatumItem::clone() const {
     auto *item = new DatumItem(m_data);
     item->setLayerName(layerName());
+    item->copyColorFrom(this);
     item->setPen(m_pen);
     return item;
 }
@@ -270,6 +274,16 @@ void DatumItem::applyGripMove(int index, const MyVector &pos) {
         m_data.startPoint = m_data.leaderPoints.first();
         m_data.endPoint = m_data.leaderPoints.last();
     }
+}
+
+bool DatumItem::copyShapeFrom(const CadItem *other) {
+    const DatumItem *o = dynamic_cast<const DatumItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    update();
+    return true;
 }
 
 QPainterPath DatumItem::getGhostShape(int index, const MyVector &pos) const {

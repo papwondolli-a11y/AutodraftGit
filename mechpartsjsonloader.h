@@ -9,6 +9,9 @@
 #include "sphericalrollerbearingdata.h"
 #include "taperedrollerbearingdata.h"
 #include "thrustbearingdata.h"
+#include "vpulleygroovedata.h"
+#include "retainingringdata.h"
+#include "steelsectiondata.h"
 
 #include <QList>
 #include <QString>
@@ -39,6 +42,13 @@ QVector<HHBoltSize>     loadHHBoltSizesFromJson(const QString &fileName = QStrin
 QVector<HBBoltSize>     loadHBBoltSizesFromJson(const QString &fileName = QStringLiteral("bolt/hbbolt.json"));
 // 육각너트 — 치수가 성립하지 않는 행(d <= 0, s <= d, m <= 0)은 건너뛴다.
 QVector<HexNutSize>     loadHexNutSizesFromJson(const QString &fileName = QStringLiteral("nut/hexnut.json"));
+// 일반 V벨트 풀리 홈 (M·A~E) — 치수가 성립하지 않는 행(폭·깊이·각도)은 건너뛴다.
+QVector<VPulleyGroove>  loadVPulleyGroovesFromJson(const QString &fileName = QStringLiteral("pulley/vgroove.json"));
+QVector<VPulleyBody>    loadVPulleyBodiesFromJson(const QString &fileName = QStringLiteral("pulley/vbody.json"));
+// C형 멈춤링 (KS B 1336) — 홈·링 치수의 크기 순서가 맞지 않는 행은 건너뛴다.
+QVector<RetainingRingSize> loadRetainingRingsFromJson(const QString &fileName = QStringLiteral("retainingring/ctype.json"));
+// 형강 (KS D 3502)
+QVector<steel::Size> loadSteelSectionsFromJson(const QString &fileName = QStringLiteral("steelsection/ksd3502.json"));
 // 와셔 — 평와셔·스프링 와셔가 같은 형식이라 파일 이름만 다르다.
 // 치수가 성립하지 않는 행(안지름 <= 0, 바깥지름 <= 안지름, 두께 <= 0)은 건너뛴다.
 QVector<WasherSize>     loadWasherSizesFromJson(const QString &fileName);

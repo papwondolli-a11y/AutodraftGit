@@ -515,3 +515,13 @@ void MultilineRaycastLCornerCommand::execute()
     if (!m_ctx) return;
     m_ctx->startTool(new MultilineRaycastLCornerTool());
 }
+
+// 고른 객체가 실행 취소로 사라지면 처음부터 다시 고르게 한다 (지워질 객체를 붙들지 않음)
+void MultilineRaycastLCornerTool::onUndoApplied() {
+    if (!m_firstLine || m_firstLine->scene())
+        return;
+    resetState();
+    if (m_scene)
+        m_scene->clearOverlay();
+    showPrompt();
+}

@@ -441,13 +441,16 @@ bool CylinderPart::update(IAppContext *ctx, MyGraphicsScene *scene, const QStrin
             if (olds.at(i)->data(MECH_DATA_PART_ID).toString() != uuid || dynamic_cast<HatchItem *>(olds.at(i)))
                 continue;
             const CadItem *ci = dynamic_cast<const CadItem *>(olds.at(i));
-            if (!ci || ci->layerName().isEmpty() || ci->layerName() == DrawingSettingsCommand::s_centerLineLayer)
+            // 설정에 중심선 레이어를 안 정했으면 기본 이름("중심선")으로 그려져 있음 — 그것도 뺀다
+            //   (안 빼면 외형선 1개 : 중심선 1개로 비겨, 다시 그릴 때 외형·해칭이 중심선 레이어로 바뀌곤 했음)
+            if (!ci || ci->layerName().isEmpty() || ci->layerName() == DrawingSettingsCommand::s_centerLineLayer ||
+                ci->layerName() == QStringLiteral("중심선"))
                 continue;
             ++votes[ci->layerName()];
         }
         int best = 0;
         for (QHash<QString, int>::const_iterator v = votes.constBegin(); v != votes.constEnd(); ++v)
-            if (v.value() > best) {
+            if (v.value() > best || (v.value() == best && v.key() < prevBody)) {   // 비기면 이름순 (QHash 순서는 실행마다 다름)
                 best = v.value();
                 prevBody = v.key();
             }

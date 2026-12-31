@@ -270,3 +270,9 @@ void HoleCalloutTool::finalizeLeader() {
     // 연속 배치: 다시 구멍 선택 단계로 복귀 (ESC/빈 선택 우클릭으로 도구 종료)
     resetToSelect();
 }
+
+void HoleCalloutTool::onUndoApplied() {
+    // 구멍 하나라도 사라졌으면 표기할 사양·개수가 달라지므로 처음부터 다시 고른다
+    if (dropRemovedItems(m_pickedItems))
+        resetToSelect();
+}

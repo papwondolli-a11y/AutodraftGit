@@ -88,7 +88,6 @@ public:
     //   짝이 뒷면 구멍뿐이면 그 뒷면 구멍을 지움 (이 면에만 구멍) — 2026-12-07
     static void unlink(IAppContext *ctx, HoleItem *hole);
 
-private:
     // 구멍과 함께 만든 중심선들 (같은 HOLE_DATA_GROUP_ID 의 선)
     static QList<QGraphicsItem *> centerLines(const HoleItem *hole);
 };

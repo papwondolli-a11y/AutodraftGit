@@ -300,3 +300,9 @@ void DimBaseRefTool::execute() {
     }
     finishTool();
 }
+
+// 고른 객체가 실행 취소로 사라지면 목록에서 빼고 강조 표시를 다시 그린다
+void DimBaseRefTool::onUndoApplied() {
+    if (dropRemovedItems(m_selected))
+        updateSelectionGhost();
+}

@@ -1,8 +1,10 @@
 #include "layermanager.h"
 #include "iappcontext.h"
+#include "layerrename.h"
 #include "resourcemanager.h"
 #include "stylemanager.h"
 #include <QIcon>
+#include <QMetaMethod>
 #include <QPixmap>
 
 LayerManager::LayerManager(IAppContext *ctx, QObject *parent)
@@ -151,8 +153,8 @@ Qt::ItemFlags LayerManager::flags(const QModelIndex &index) const {
 
   Qt::ItemFlags f = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
   if (index.column() == Name) {
-    // Default 레이어는 이름을 변경할 수 없도록 수정
-    if (m_layers[index.row()].name() != "Default") {
+    // Default 와 0 레이어는 이름을 변경할 수 없다 (블록 안의 객체가 이 이름으로 블록을 따라간다)
+    if (!LayerRename::isFixedName(m_layers[index.row()].name())) {
       f |= Qt::ItemIsEditable;
     }
   }
@@ -168,15 +170,20 @@ bool LayerManager::setData(const QModelIndex &index, const QVariant &value,
   bool changed = false;
 
   if (role == Qt::EditRole && index.column() == Name) {
-    QString newName = value.toString();
-    // Default 레이어 보호 및 중복 이름 체크
-    if (layer.name() != "Default" && !newName.isEmpty() &&
-        newName != layer.name()) {
-      if (findRowByName(newName) == -1) {
-        layer.setName(newName);
-        changed = true;
-      }
-    }
+    const QString oldName = layer.name();
+    const QString newName = value.toString().trimmed();
+    // 고정 이름(Default, 0) 보호, 빈 이름과 중복 이름 막기
+    if (newName.isEmpty() || newName == oldName || LayerRename::isFixedName(oldName) ||
+        LayerRename::isFixedName(newName) || findRowByName(newName) != -1)
+      return false;
+
+    // 이름은 객체와 도면 설정에도 저장되어 있으므로 도면창이 실행 취소 명령으로 한꺼번에 바꾼다.
+    // 도면창에 속하지 않은 표는 표만 바꾼다.
+    if (isSignalConnected(QMetaMethod::fromSignal(&LayerManager::layerRenameRequested)))
+      emit layerRenameRequested(oldName, newName);
+    else
+      renameLayer(oldName, newName);
+    return true;
   } else if (role == Qt::EditRole) {
     if (index.column() == Color) {
       layer.setColor(value.value<QColor>());
@@ -257,10 +264,11 @@ bool LayerManager::renameLayer(const QString &oldName, const QString &newName) {
   if (row == -1 || findRowByName(newName) != -1)
     return false;
 
-  QString old = oldName;
+  // 표의 이름만 바꾼다. 객체와 도면 설정은 LayerRename::apply 가 함께 바꾼다.
   m_layers[row].setName(newName);
   emit dataChanged(index(row, Name), index(row, Name));
-  emit layerPropertyChanged(newName); // 새 이름으로 스타일 동기화 유도
+  if (m_layers[row].isCurrent())
+    emit currentLayerChanged(newName);
   return true;
 }
 

@@ -19,6 +19,7 @@ public:
   // 툴 활성화/비활성화 (상태 초기화 보강)
   void activate(MyGraphicsScene *scene) override;
   void deactivate() override;
+  void onUndoApplied() override; // 취소돼 사라진 객체를 놓음
 
   // 마우스 이벤트
   void mousePress(QPointF pos, Qt::MouseButton button) override;
@@ -35,7 +36,8 @@ private:
   // =========================================================
 
   // [1] 그립 편집 모드
-  GripItem *m_activeGrip;
+  CadItem *m_gripOwner; // 끌고 있는 그립의 주인 (없으면 nullptr)
+  int m_gripIndex = 0;  // 그 그립의 번호
   QPointF m_lastPos;
 
   // [2] 박스 선택 모드

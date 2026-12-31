@@ -1,4 +1,5 @@
 #include "splineitem.h"
+#include "hairlinepen.h"
 #include "mymath.h"
 #include "myline.h"
 #include "mygraphicsscene.h"
@@ -22,6 +23,7 @@ SplineItem::SplineItem(const MySpline &spline, QGraphicsItem *parent)
 
 CadItem *SplineItem::clone() const {
     SplineItem *cloned = new SplineItem(m_data);
+    cloned->copyColorFrom(this);
     cloned->setPen(pen());
     cloned->setLayerName(layerName());
     return cloned;
@@ -71,9 +73,8 @@ void SplineItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
     bool showWeight = myScene ? myScene->showLineWeight() : false;
 
     if (!showWeight) {
-        // 가중치 끄기: 무조건 1픽셀 코스메틱 펜
-        currentPen.setCosmetic(true);
-        currentPen.setWidthF(1.0);
+        // 가중치 끄기: 선·원과 같은 화면 가는 선 (hairlinepen.h 참고)
+        HairlinePen::apply(currentPen, painter->transform());
     } else {
         // 가중치 켜기: 실제 두께 반영하되 화면에서 1픽셀 미만으로 흐려지는 것 방지
         currentPen.setCosmetic(false);
@@ -89,7 +90,7 @@ void SplineItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
         painter->save();
         QPen glowPen(QColor(0, 255, 255, 80));
         glowPen.setCosmetic(true);
-        glowPen.setWidthF(currentPen.widthF() + 4.0);
+        glowPen.setWidthF(HairlinePen::glowWidth(currentPen, painter->transform()));
         painter->setPen(glowPen);
         painter->drawPath(m_path);
 
@@ -137,6 +138,17 @@ void SplineItem::applyGripMove(int index, const MyVector &pos) {
         m_data.controlPoints[index] = pos;
         updatePath();
     }
+}
+
+bool SplineItem::copyShapeFrom(const CadItem *other) {
+    const SplineItem *o = dynamic_cast<const SplineItem *>(other);
+    if (!o)
+        return false;
+    prepareGeometryChange();
+    m_data = o->m_data;
+    updatePath();
+    update();
+    return true;
 }
 
 QPainterPath SplineItem::getGhostShape(int index, const MyVector &pos) const {
