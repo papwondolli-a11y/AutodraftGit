@@ -1,4 +1,5 @@
 #include "mechpartstandards.h"
+#include <cmath>
 #include "mechpartsjsonloader.h"
 
 #include <algorithm>
@@ -390,6 +391,207 @@ QVector<int> computeKeyLengths() {
     return loaded.isEmpty() ? keyLengthDefaults() : loaded;
 }
 
+// 핀 — 값의 출처: CHANGHO INC (changhoinc.com) 부품 도면 자료실. 순서: 호칭, d, c, r1 최소, r1 최대, 길이 최소, 길이 최대
+QVector<PinSize> parallelPinDefaults() {
+    return {
+        { QStringLiteral("1"), 1, 0.2, 0, 0, 4, 10 },
+        { QStringLiteral("1.5"), 1.5, 0.3, 0, 0, 4, 16 },
+        { QStringLiteral("2"), 2, 0.35, 0, 0, 6, 20 },
+        { QStringLiteral("2.5"), 2.5, 0.4, 0, 0, 6, 24 },
+        { QStringLiteral("3"), 3, 0.5, 0, 0, 8, 30 },
+        { QStringLiteral("4"), 4, 0.63, 0, 0, 8, 40 },
+        { QStringLiteral("5"), 5, 0.8, 0, 0, 10, 50 },
+        { QStringLiteral("6"), 6, 1.2, 0, 0, 12, 60 },
+        { QStringLiteral("8"), 8, 1.6, 0, 0, 14, 80 },
+        { QStringLiteral("10"), 10, 2, 0, 0, 18, 95 },
+        { QStringLiteral("12"), 12, 2.5, 0, 0, 22, 140 },
+        { QStringLiteral("16"), 16, 3, 0, 0, 26, 180 },
+        { QStringLiteral("20"), 20, 3.5, 0, 0, 35, 200 },
+    };
+}
+QVector<PinSize> dowelPinDefaults() {
+    return {
+        { QStringLiteral("1"), 1, 0.5, 0, 0, 3, 10 },
+        { QStringLiteral("1.5"), 1.5, 0.6, 0.2, 0.6, 4, 16 },
+        { QStringLiteral("2"), 2, 0.8, 0.2, 0.6, 5, 20 },
+        { QStringLiteral("2.5"), 2.5, 1, 0.3, 0.7, 6, 24 },
+        { QStringLiteral("3"), 3, 1.2, 0.3, 0.8, 8, 30 },
+        { QStringLiteral("4"), 4, 1.4, 0.4, 0.9, 10, 40 },
+        { QStringLiteral("5"), 5, 1.7, 0.4, 1, 12, 50 },
+        { QStringLiteral("6"), 6, 2.1, 0.4, 1.1, 14, 60 },
+        { QStringLiteral("8"), 8, 2.6, 0.5, 1.3, 18, 80 },
+        { QStringLiteral("10"), 10, 3, 0.6, 1.4, 22, 100 },
+        { QStringLiteral("12"), 12, 3.8, 0.6, 1.6, 26, 100 },
+        { QStringLiteral("16"), 16, 4.6, 0.8, 1.8, 40, 100 },
+        { QStringLiteral("20"), 20, 6, 0.8, 2, 50, 100 },
+    };
+}
+// 테이퍼 핀 — ISO 2339 / DIN EN 22339. 마지막 값 = 양 끝의 볼록한 부분 길이 a
+QVector<PinSize> taperPinDefaults() {
+    return {
+        { QStringLiteral("0.6"), 0.6, 0, 0, 0, 4, 8, 0.08 },
+        { QStringLiteral("0.8"), 0.8, 0, 0, 0, 5, 12, 0.1 },
+        { QStringLiteral("1"), 1, 0, 0, 0, 6, 16, 0.12 },
+        { QStringLiteral("1.2"), 1.2, 0, 0, 0, 6, 20, 0.16 },
+        { QStringLiteral("1.5"), 1.5, 0, 0, 0, 8, 24, 0.2 },
+        { QStringLiteral("2"), 2, 0, 0, 0, 10, 35, 0.25 },
+        { QStringLiteral("2.5"), 2.5, 0, 0, 0, 10, 35, 0.3 },
+        { QStringLiteral("3"), 3, 0, 0, 0, 12, 45, 0.4 },
+        { QStringLiteral("4"), 4, 0, 0, 0, 14, 55, 0.5 },
+        { QStringLiteral("5"), 5, 0, 0, 0, 18, 60, 0.63 },
+        { QStringLiteral("6"), 6, 0, 0, 0, 22, 90, 0.8 },
+        { QStringLiteral("8"), 8, 0, 0, 0, 22, 120, 1 },
+        { QStringLiteral("10"), 10, 0, 0, 0, 26, 160, 1.2 },
+        { QStringLiteral("12"), 12, 0, 0, 0, 32, 180, 1.6 },
+        { QStringLiteral("16"), 16, 0, 0, 0, 40, 200, 2 },
+        { QStringLiteral("20"), 20, 0, 0, 0, 45, 200, 2.5 },
+        { QStringLiteral("25"), 25, 0, 0, 0, 50, 200, 3 },
+        { QStringLiteral("30"), 30, 0, 0, 0, 55, 200, 4 },
+        { QStringLiteral("40"), 40, 0, 0, 0, 60, 200, 5 },
+        { QStringLiteral("50"), 50, 0, 0, 0, 65, 200, 6.3 },
+    };
+}
+// 스프링 핀 — ISO 8752. 마지막 네 값 = 모따기 길이 a(범위의 가운데), 두께 s, 끼우기 전 바깥지름 최소, 최대
+QVector<PinSize> springPinDefaults() {
+    return {
+        { QStringLiteral("1"), 1, 0, 0, 0, 4, 20, 0.25, 0.2, 1.2, 1.3 },
+        { QStringLiteral("1.5"), 1.5, 0, 0, 0, 4, 20, 0.35, 0.3, 1.7, 1.8 },
+        { QStringLiteral("2"), 2, 0, 0, 0, 4, 30, 0.45, 0.4, 2.3, 2.4 },
+        { QStringLiteral("2.5"), 2.5, 0, 0, 0, 4, 30, 0.5, 0.5, 2.8, 2.9 },
+        { QStringLiteral("3"), 3, 0, 0, 0, 4, 40, 0.6, 0.6, 3.3, 3.5 },
+        { QStringLiteral("3.5"), 3.5, 0, 0, 0, 4, 40, 0.7, 0.75, 3.8, 4 },
+        { QStringLiteral("4"), 4, 0, 0, 0, 4, 50, 0.75, 0.8, 4.4, 4.6 },
+        { QStringLiteral("4.5"), 4.5, 0, 0, 0, 5, 50, 0.9, 1, 4.9, 5.1 },
+        { QStringLiteral("5"), 5, 0, 0, 0, 5, 80, 1, 1, 5.4, 5.6 },
+        { QStringLiteral("6"), 6, 0, 0, 0, 10, 100, 1.3, 1.2, 6.4, 6.7 },
+        { QStringLiteral("8"), 8, 0, 0, 0, 10, 120, 1.8, 1.5, 8.5, 8.8 },
+        { QStringLiteral("10"), 10, 0, 0, 0, 10, 160, 2.2, 2, 10.5, 10.8 },
+        { QStringLiteral("12"), 12, 0, 0, 0, 10, 180, 2, 2.5, 12.5, 12.8 },
+        { QStringLiteral("13"), 13, 0, 0, 0, 10, 180, 2, 2.5, 13.5, 13.8 },
+        { QStringLiteral("14"), 14, 0, 0, 0, 10, 200, 2, 3, 14.5, 14.8 },
+        { QStringLiteral("16"), 16, 0, 0, 0, 10, 200, 2, 3, 16.5, 16.8 },
+        { QStringLiteral("18"), 18, 0, 0, 0, 10, 200, 2, 3.5, 18.5, 18.9 },
+        { QStringLiteral("20"), 20, 0, 0, 0, 10, 200, 3, 4, 20.5, 20.9 },
+        { QStringLiteral("21"), 21, 0, 0, 0, 14, 200, 3, 4, 21.5, 21.9 },
+        { QStringLiteral("25"), 25, 0, 0, 0, 14, 200, 3, 5, 25.5, 25.9 },
+        { QStringLiteral("28"), 28, 0, 0, 0, 14, 200, 3, 5.5, 28.5, 28.9 },
+        { QStringLiteral("30"), 30, 0, 0, 0, 14, 200, 3, 6, 30.5, 30.9 },
+        { QStringLiteral("32"), 32, 0, 0, 0, 20, 200, 3, 6, 32.5, 32.9 },
+        { QStringLiteral("35"), 35, 0, 0, 0, 20, 200, 3, 7, 35.5, 35.9 },
+        { QStringLiteral("38"), 38, 0, 0, 0, 20, 200, 4, 7.5, 38.5, 38.9 },
+        { QStringLiteral("40"), 40, 0, 0, 0, 20, 200, 4, 7.5, 40.5, 40.9 },
+        { QStringLiteral("45"), 45, 0, 0, 0, 20, 200, 4, 8.5, 45.5, 45.9 },
+        { QStringLiteral("50"), 50, 0, 0, 0, 20, 200, 4, 9.5, 50.5, 50.9 },
+    };
+}
+// 분할 핀 — ISO 1234. a = 긴 다리가 더 나온 길이(범위의 가운데), 끝의 다섯 값 = 다리 굵기 최소, 최대, 고리 길이, 고리 폭 최소, 최대
+QVector<PinSize> splitPinDefaults() {
+    return {
+        { QStringLiteral("0.6"), 0.6, 0, 0, 0, 4, 12, 1.2, 0, 0.4, 0.5, 2, 0.9, 1 },
+        { QStringLiteral("0.8"), 0.8, 0, 0, 0, 5, 16, 1.2, 0, 0.6, 0.7, 2.4, 1.2, 1.4 },
+        { QStringLiteral("1"), 1, 0, 0, 0, 6, 20, 1.2, 0, 0.8, 0.9, 3, 1.6, 1.8 },
+        { QStringLiteral("1.2"), 1.2, 0, 0, 0, 8, 25, 1.875, 0, 0.9, 1, 3, 1.7, 2 },
+        { QStringLiteral("1.6"), 1.6, 0, 0, 0, 8, 32, 1.875, 0, 1.3, 1.4, 3.2, 2.4, 2.8 },
+        { QStringLiteral("2"), 2, 0, 0, 0, 10, 40, 1.875, 0, 1.7, 1.8, 4, 3.2, 3.6 },
+        { QStringLiteral("2.5"), 2.5, 0, 0, 0, 12, 50, 1.875, 0, 2.1, 2.3, 5, 4, 4.6 },
+        { QStringLiteral("3.2"), 3.2, 0, 0, 0, 14, 63, 2.4, 0, 2.7, 2.9, 6.4, 5.1, 5.8 },
+        { QStringLiteral("4"), 4, 0, 0, 0, 18, 80, 3, 0, 3.5, 3.7, 8, 6.5, 7.4 },
+        { QStringLiteral("5"), 5, 0, 0, 0, 22, 100, 3, 0, 4.4, 4.6, 10, 8, 9.2 },
+        { QStringLiteral("6.3"), 6.3, 0, 0, 0, 32, 125, 3, 0, 5.7, 5.9, 12.6, 10.3, 11.8 },
+        { QStringLiteral("8"), 8, 0, 0, 0, 40, 160, 3, 0, 7.3, 7.5, 16, 13.1, 15 },
+        { QStringLiteral("10"), 10, 0, 0, 0, 45, 200, 4.725, 0, 9.3, 9.5, 20, 16.6, 19 },
+        { QStringLiteral("13"), 13, 0, 0, 0, 71, 250, 4.725, 0, 12.1, 12.4, 26, 21.7, 24.8 },
+        { QStringLiteral("16"), 16, 0, 0, 0, 112, 280, 4.725, 0, 15.1, 15.4, 32, 27, 30.8 },
+        { QStringLiteral("20"), 20, 0, 0, 0, 160, 280, 4.725, 0, 19, 19.3, 40, 33.8, 38.5 },
+    };
+}
+QVector<int> splitPinLengthDefaults() {
+    return { 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 28, 32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 100, 112, 125, 140, 160, 180, 200, 224, 250, 280 };
+}
+// 나사붙이 테이퍼 핀 한 줄. 암나사: a, t1, t2, d3, t3, 0 / 수나사: 0, b, 0, d3, z, 목 길이
+PinSize threadPinDefault(const QString &label, double d, double major, double pitch, double a, double threadLen,
+                         double holeLen, double pilotD, double pilotLen, double neck, double lMin, double lMax) {
+    PinSize s;
+    s.label = label;
+    s.d = d;
+    s.major = major;
+    s.pitch = pitch;
+    s.a = a;
+    s.threadLen = threadLen;
+    s.holeLen = holeLen;
+    s.pilotD = pilotD;
+    s.pilotLen = pilotLen;
+    s.neck = neck;
+    s.lMin = lMin;
+    s.lMax = lMax;
+    return s;
+}
+QVector<PinSize> taperInnerDefaults() {
+    return {
+        threadPinDefault(QStringLiteral("6"), 6, 4, 0.7, 0.8, 6, 10, 4.3, 1, 0, 16, 60),
+        threadPinDefault(QStringLiteral("8"), 8, 5, 0.8, 1, 8, 12, 5.3, 1.2, 0, 18, 80),
+        threadPinDefault(QStringLiteral("10"), 10, 6, 1, 1.2, 10, 16, 6.4, 1.2, 0, 22, 100),
+        threadPinDefault(QStringLiteral("12"), 12, 8, 1.25, 1.6, 12, 20, 8.4, 1.2, 0, 26, 120),
+        threadPinDefault(QStringLiteral("16"), 16, 10, 1.5, 2, 16, 25, 10.5, 1.5, 0, 32, 160),
+        threadPinDefault(QStringLiteral("20"), 20, 12, 1.75, 2.5, 18, 28, 13, 1.5, 0, 40, 200),
+        threadPinDefault(QStringLiteral("25"), 25, 16, 2, 3, 24, 35, 17, 2, 0, 50, 200),
+        threadPinDefault(QStringLiteral("30"), 30, 20, 2.5, 4, 30, 40, 21, 2, 0, 60, 200),
+        threadPinDefault(QStringLiteral("40"), 40, 20, 2.5, 5, 30, 40, 21, 2.5, 0, 80, 200),
+        threadPinDefault(QStringLiteral("50"), 50, 24, 3, 6.3, 36, 50, 25, 2.5, 0, 100, 200),
+    };
+}
+QVector<PinSize> taperOuterDefaults() {
+    return {
+        threadPinDefault(QStringLiteral("5"), 5, 5, 0.8, 0, 14.8, 0, 3.375, 1.375, 2.4, 40, 50),
+        threadPinDefault(QStringLiteral("6"), 6, 6, 1, 0, 19, 0, 3.85, 1.625, 3, 45, 60),
+        threadPinDefault(QStringLiteral("8"), 8, 8, 1.25, 0, 23.25, 0, 5.35, 2.125, 4, 55, 75),
+        threadPinDefault(QStringLiteral("10"), 10, 10, 1.5, 0, 25.5, 0, 6.8, 2.625, 4.5, 65, 100),
+        threadPinDefault(QStringLiteral("12"), 12, 12, 1.75, 0, 28.75, 0, 8.3, 3.125, 5.3, 85, 120),
+        threadPinDefault(QStringLiteral("16"), 16, 16, 2, 0, 37, 0, 11.75, 4.15, 6, 100, 160),
+        threadPinDefault(QStringLiteral("20"), 20, 16, 2, 0, 37, 0, 11.75, 4.15, 6, 120, 190),
+        threadPinDefault(QStringLiteral("25"), 25, 20, 2.5, 0, 42.5, 0, 14.75, 5.15, 7.5, 140, 250),
+        threadPinDefault(QStringLiteral("30"), 30, 24, 3, 0, 49, 0, 17.75, 6.15, 9, 160, 280),
+        threadPinDefault(QStringLiteral("40"), 40, 30, 3.5, 0, 61.5, 0, 22.75, 7.25, 10.5, 190, 320),
+        threadPinDefault(QStringLiteral("50"), 50, 36, 4, 0, 74, 0, 27.75, 9.2, 12, 220, 400),
+    };
+}
+QVector<int> taperOuterLengthDefaults() {
+    return { 40, 45, 50, 55, 60, 65, 75, 85, 100, 120, 140, 160, 190, 220, 250, 280, 320, 360, 400 };
+}
+QVector<int> pinLengthDefaults() {
+    return { 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 120, 140, 160, 180, 200 };
+}
+QVector<PinSize> computePinTable(PinType type) {
+    QString file = QStringLiteral("pin/parallelpin.json");
+    if (type == PinType::Dowel) file = QStringLiteral("pin/dowelpin.json");
+    if (type == PinType::Taper) file = QStringLiteral("pin/taperpin.json");
+    if (type == PinType::Spring) file = QStringLiteral("pin/springpin.json");
+    if (type == PinType::Split) file = QStringLiteral("pin/splitpin.json");
+    if (type == PinType::TaperInner) file = QStringLiteral("pin/taperpininner.json");
+    if (type == PinType::TaperOuter) file = QStringLiteral("pin/taperpinouter.json");
+    const QVector<PinSize> loaded = loadPinSizesFromJson(file);
+    if (!loaded.isEmpty()) return loaded;
+    if (type == PinType::Dowel) return dowelPinDefaults();
+    if (type == PinType::Taper) return taperPinDefaults();
+    if (type == PinType::Spring) return springPinDefaults();
+    if (type == PinType::Split) return splitPinDefaults();
+    if (type == PinType::TaperInner) return taperInnerDefaults();
+    if (type == PinType::TaperOuter) return taperOuterDefaults();
+    return parallelPinDefaults();
+}
+QVector<int> computePinLengths() {
+    QVector<int> loaded = loadBoltLengthsFromJson(QStringLiteral("pin/pinlengths.json"));   // 같은 정수 배열 형식
+    return loaded.isEmpty() ? pinLengthDefaults() : loaded;
+}
+QVector<int> computeTaperOuterLengths() {
+    const QVector<int> loaded = loadBoltLengthsFromJson(QStringLiteral("pin/taperpinouterlengths.json"));
+    return loaded.isEmpty() ? taperOuterLengthDefaults() : loaded;
+}
+QVector<int> computeSplitPinLengths() {
+    const QVector<int> loaded = loadBoltLengthsFromJson(QStringLiteral("pin/splitpinlengths.json"));
+    return loaded.isEmpty() ? splitPinLengthDefaults() : loaded;
+}
+
 } // namespace
 
 // ── 공개 접근자 — 함수 호출 시점(첫 호출)에 한 번만 JSON을 읽어 캐시한다 ──
@@ -448,6 +650,87 @@ const QVector<KeySize> &kKsWoodruffKeys() {
 const QVector<int> &kKsKeyLengths() {
     static const QVector<int> cache = computeKeyLengths();
     return cache;
+}
+
+const QVector<PinSize> &kKsPins(PinType type) {
+    static const QVector<PinSize> parallel = computePinTable(PinType::Parallel);
+    static const QVector<PinSize> dowel    = computePinTable(PinType::Dowel);
+    static const QVector<PinSize> taper    = computePinTable(PinType::Taper);
+    static const QVector<PinSize> spring   = computePinTable(PinType::Spring);
+    static const QVector<PinSize> split    = computePinTable(PinType::Split);
+    static const QVector<PinSize> inner    = computePinTable(PinType::TaperInner);
+    static const QVector<PinSize> outer    = computePinTable(PinType::TaperOuter);
+    if (type == PinType::Dowel) return dowel;
+    if (type == PinType::Taper) return taper;
+    if (type == PinType::Spring) return spring;
+    if (type == PinType::Split) return split;
+    if (type == PinType::TaperInner) return inner;
+    if (type == PinType::TaperOuter) return outer;
+    return parallel;
+}
+
+SpringPinShape springPinShape(const PinSize &size, bool inserted) {
+    const double freeD = (size.d1Min + size.d1Max) / 2.0;
+    const double drop = freeD - 0.95 * size.d;     // 모따기 끝이 구멍보다 조금 가늘어야 구멍에 들어간다
+    SpringPinShape p;
+    p.outerD = inserted ? size.d : freeD;
+    p.innerD = p.outerD - 2.0 * size.s;
+    p.endD = p.outerD - drop;
+    p.slot = inserted ? 0.10 * size.d : 0.15 * size.d;   // 끼우면 홈이 좁아지지만 완전히 닫히지 않는다
+    return p;
+}
+
+SplitPinShape splitPinShape(const PinSize &size) {
+    SplitPinShape p;
+    p.legD = (size.d1Min + size.d1Max) / 2.0;
+    p.eyeD = (size.eyeMin + size.eyeMax) / 2.0;
+    p.holeD = p.eyeD - p.legD;                     // 철사 두께 = 다리 굵기의 절반
+    p.eyeAt = size.b - p.eyeD / 2.0;
+    p.tail = size.a;
+    p.cut = 0.7 * std::min(p.tail, p.legD / 2.0);  // 긴 다리가 짧은 다리보다 나온 부분 안에서만 자른다
+    return p;
+}
+
+ThreadPinShape threadPinShape(PinType type, const PinSize &size, double length) {
+    ThreadPinShape p;
+    p.pilotD = size.pilotD;
+    if (type == PinType::TaperInner) {
+        p.minorD = size.major - size.pitch;                          // 탭 드릴 지름
+        const double chamfer = std::min(size.a, 0.45 * length);
+        const double cone = 0.5 * p.minorD * 0.60086061902756038;    // tan 31° (드릴 끝 118°)
+        // 구멍이 핀을 뚫고 나가지 않게 한다. 표준 길이에서는 줄어들지 않는다
+        const double k = std::min(1.0, 0.95 * (length - chamfer) / (size.holeLen + cone));
+        p.tipA = chamfer;
+        p.taperAt = chamfer;
+        p.thickD = size.d + (length - 2.0 * chamfer) * kPinTaper;
+        p.faceD = p.thickD - 2.0 * chamfer;
+        p.pilotTo = k * size.pilotLen;
+        p.threadTo = k * size.threadLen;
+        p.holeTo = k * size.holeLen;
+        p.coneTo = k * (size.holeLen + cone);
+        return p;
+    }
+    p.minorD = size.major - 1.0825 * size.pitch;
+    const double k = std::min(1.0, 0.8 * length / (size.threadLen + size.neck));
+    p.crown = k * size.pilotD * 0.13397459621556135;                 // 반지름 d3 인 원호가 지름 d3 에서 나온 높이
+    p.pilotTo = k * size.pilotLen;
+    p.shoulder = k * (size.pilotLen + 0.5 * (size.major - size.pilotD));
+    p.threadTo = k * size.threadLen;
+    p.taperAt = k * (size.threadLen + size.neck);
+    p.thickD = size.d + (length - p.taperAt) * kPinTaper;
+    return p;
+}
+
+double splitPinNeckAngle(double eyeAt, double side, double radius) {
+    return std::atan2(side, eyeAt) + std::acos(std::min(1.0, radius / std::hypot(eyeAt, side)));
+}
+
+const QVector<int> &kKsPinLengths(PinType type) {
+    static const QVector<int> common = computePinLengths();
+    static const QVector<int> split = computeSplitPinLengths();
+    static const QVector<int> outer = computeTaperOuterLengths();
+    if (type == PinType::TaperOuter) return outer;
+    return type == PinType::Split ? split : common;
 }
 
 double hexBoltThreadLength(double d, double L) {

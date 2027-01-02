@@ -1,0 +1,14 @@
+[
+    { "source": "CHANGHO INC (changhoinc.com) 부품 도면 자료실, 기준 KS B 1308. DIN EN 28737 표(fasten.it)와 대조" },
+    { "label": "5", "d": 5, "M": 5, "P": 0.8, "neck": 2.4, "bMin": 14, "bMax": 15.6, "d3Min": 3.25, "d3Max": 3.5, "zMin": 1.25, "zMax": 1.5, "lMin": 40, "lMax": 50 },
+    { "label": "6", "d": 6, "M": 6, "P": 1, "neck": 3, "bMin": 18, "bMax": 20, "d3Min": 3.7, "d3Max": 4, "zMin": 1.5, "zMax": 1.75, "lMin": 45, "lMax": 60 },
+    { "label": "8", "d": 8, "M": 8, "P": 1.25, "neck": 4, "bMin": 22, "bMax": 24.5, "d3Min": 5.2, "d3Max": 5.5, "zMin": 2, "zMax": 2.25, "lMin": 55, "lMax": 75 },
+    { "label": "10", "d": 10, "M": 10, "P": 1.5, "neck": 4.5, "bMin": 24, "bMax": 27, "d3Min": 6.6, "d3Max": 7, "zMin": 2.5, "zMax": 2.75, "lMin": 65, "lMax": 100 },
+    { "label": "12", "d": 12, "M": 12, "P": 1.75, "neck": 5.3, "bMin": 27, "bMax": 30.5, "d3Min": 8.1, "d3Max": 8.5, "zMin": 3, "zMax": 3.25, "lMin": 85, "lMax": 120 },
+    { "label": "16", "d": 16, "M": 16, "P": 2, "neck": 6, "bMin": 35, "bMax": 39, "d3Min": 11.5, "d3Max": 12, "zMin": 4, "zMax": 4.3, "lMin": 100, "lMax": 160 },
+    { "label": "20", "d": 20, "M": 16, "P": 2, "neck": 6, "bMin": 35, "bMax": 39, "d3Min": 11.5, "d3Max": 12, "zMin": 4, "zMax": 4.3, "lMin": 120, "lMax": 190 },
+    { "label": "25", "d": 25, "M": 20, "P": 2.5, "neck": 7.5, "bMin": 40, "bMax": 45, "d3Min": 14.5, "d3Max": 15, "zMin": 5, "zMax": 5.3, "lMin": 140, "lMax": 250 },
+    { "label": "30", "d": 30, "M": 24, "P": 3, "neck": 9, "bMin": 46, "bMax": 52, "d3Min": 17.5, "d3Max": 18, "zMin": 6, "zMax": 6.3, "lMin": 160, "lMax": 280 },
+    { "label": "40", "d": 40, "M": 30, "P": 3.5, "neck": 10.5, "bMin": 58, "bMax": 65, "d3Min": 22.5, "d3Max": 23, "zMin": 7, "zMax": 7.5, "lMin": 190, "lMax": 320 },
+    { "label": "50", "d": 50, "M": 36, "P": 4, "neck": 12, "bMin": 70, "bMax": 78, "d3Min": 27.5, "d3Max": 28, "zMin": 9, "zMax": 9.4, "lMin": 220, "lMax": 400 }
+]

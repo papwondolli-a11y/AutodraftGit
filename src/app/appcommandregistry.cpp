@@ -94,6 +94,7 @@
 #include "nuttool.h"
 #include "washertool.h"
 #include "keytool.h"
+#include "pintool.h"
 #include "geartool.h"
 #include "pulleytool.h"
 #include "retainingringtool.h"
@@ -101,6 +102,8 @@
 #include "coilspringtool.h"
 #include "bearingpickerdialog.h"
 #include "polygontool.h"
+#include "slottool.h"
+#include "slot2tool.h"
 #include "angledlinetool.h"
 #include "placeparttool.h"
 #include "rectangletool.h"
@@ -131,6 +134,14 @@
 #include "taperedrollerbearingtool.h"
 #include "thrustbearingtool.h"
 #include "bearinginserttool.h"
+
+static CommandBase *createSlotCommand(IAppContext *c) {
+  return new ToolCommand<SlotTool>(c);
+}
+
+static CommandBase *createSlot2Command(IAppContext *c) {
+  return new ToolCommand<Slot2Tool>(c);
+}
 
 static CommandBase *createDeepGrooveBearingCommand(IAppContext *c) {
   return new ToolCommand<DeepGrooveBearingTool>(c);
@@ -181,6 +192,10 @@ static CommandBase *createPulleyCommand(IAppContext *c) {
 
 static CommandBase *createKeyCommand(IAppContext *c) {
   return new ToolCommand<KeyTool>(c);
+}
+
+static CommandBase *createPinCommand(IAppContext *c) {
+  return new ToolCommand<PinTool>(c);
 }
 
 static CommandBase *createTaperedRollerBearingCommand(IAppContext *c) {
@@ -447,6 +462,8 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("draw.hole", [](IAppContext *c) {
     return new ToolCommand<HoleTool>(c);
   });
+  factory.registerCommand("draw.slot", createSlotCommand);
+  factory.registerCommand("draw.slot2", createSlot2Command);
   factory.registerCommand("draw.holesection", [](IAppContext *c) {
     return new ToolCommand<HoleSectionTool>(c);
   });
@@ -582,9 +599,7 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
   factory.registerCommand("mech.nut", createHexNutCommand);
   factory.registerCommand("mech.washer", createWasherCommand);
   factory.registerCommand("mech.key", createKeyCommand);
-  factory.registerCommand("mech.pin", [](IAppContext *c) {
-    return new NotImplementedCommand(c, tr("핀"));
-  });
+  factory.registerCommand("mech.pin", createPinCommand);
   factory.registerCommand("mech.bearing", [](IAppContext *c) {
     return new BearingPickerCommand(c);
   });
@@ -950,6 +965,22 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
                      QStringLiteral("hs"));
     mgr->registerCommand(factory.createCommand("draw.holesection", ctx), info,
                          "holesection");
+  }
+
+  {
+    CommandInfo info(QStringLiteral("tab.draw.slot"), tr("그리기"),
+                     tr("  장공  "), QString(":/icons/slot.png"),
+                     QStringLiteral("slot"));
+    mgr->registerCommand(factory.createCommand("draw.slot", ctx), info,
+                         "slot");
+  }
+
+  {
+    CommandInfo info(QStringLiteral("tab.draw.slot2"), tr("그리기"),
+                     tr("  장공2  "), QString(":/icons/slot2.png"),
+                     QStringLiteral("slot2"));
+    mgr->registerCommand(factory.createCommand("draw.slot2", ctx), info,
+                         "slot2");
   }
 
 
@@ -2014,9 +2045,9 @@ void AppCommandRegistry::registerAllCommands(CommandManager *mgr,
 
   {
     CommandInfo info(QStringLiteral("tab.mech.pin"), tr("기계 Tools"),
-                     tr("   핀   "), QString(), QString());
+                     tr("   핀   "), QString(":/icons/pin.png"), QStringLiteral("pin"));
     mgr->registerCommand(factory.createCommand("mech.pin", ctx), info,
-                         QString());
+                         QStringLiteral("pin"));
   }
 
   {

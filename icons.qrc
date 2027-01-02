@@ -229,6 +229,9 @@
         <file>icons/nut.png</file>
         <file>icons/washer.png</file>
         <file>icons/key.png</file>
+        <file>icons/slot.png</file>
+        <file>icons/slot2.png</file>
+        <file>icons/pin.png</file>
         <file>icons/spurgear.png</file>
         <file>icons/vpulley.png</file>
         <file>icons/coilspring.png</file>

@@ -2829,9 +2829,10 @@ bool ExtrudeFeature::resolveUncached(MyGraphicsScene *scene, const QString &uuid
         info.x1 = xmax - info.offset;
         info.x0 = info.x1 - info.depth;
     }
-    if (info.keepInside) {                              // 윤곽 안쪽만 남기기: 관통 = 시작 거리부터 반대쪽 끝까지
-        if (info.through)
-            (left ? info.x1 : info.x0) = left ? xmax : xmin;
+    // 관통 (윤곽 안쪽만 남기기, 장공 2027-01-02) = 시작 거리부터 반대쪽 끝까지 — 회전체 길이를 바꿔도 따라감
+    if (info.through)
+        (left ? info.x1 : info.x0) = left ? xmax : xmin;
+    if (info.keepInside) {
         info.x0 = std::max(info.x0, xmin);
         info.x1 = std::min(info.x1, xmax);
     }
@@ -3612,6 +3613,8 @@ QString ExtrudeFeature::registerExtrude(MyGraphicsScene *scene, QUndoStack *undo
     props[QStringLiteral("Depth")] = depth;
     props[QStringLiteral("Merge")] = merge && !cut;
     props[QStringLiteral("Cut")] = cut;
+    if (cut && through)
+        props[QStringLiteral("Through")] = true;
     // 등록 때 측면도 중심 — 측면도(와 스케치)를 옮기면 고른 점·모양을 그만큼 옮겨 다시 찾는다
     {
         QPointF c;

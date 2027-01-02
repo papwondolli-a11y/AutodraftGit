@@ -39,6 +39,10 @@ public:
     void setLayers(const DraftLayers &l);   // 도면에 없는 이름이면 기본값으로 둔다
     DraftLayers layers() const;
 
+    // 레이어 콤보박스 하나만 필요한 설정창도 같은 모양으로 쓰게 한다 (데이터 = 레이어 이름, 첫 줄 = 빈 문자열)
+    static void fill(QComboBox *combo, LayerManager *mgr, const QString &defaultText);
+    static void select(QComboBox *combo, const QString &name);   // 없는 이름이면 첫 줄
+
 public slots:
     void setHatchEnabled(bool on);          // 해칭이 그려지지 않을 때 끈다
     void setDimEnabled(bool on);            // 치수를 넣지 않을 때 끈다
@@ -47,9 +51,6 @@ public slots:
     void setTableEnabled(bool on);          // 표를 넣지 않을 때 끈다
 
 private:
-    static void fill(QComboBox *combo, LayerManager *mgr, const QString &defaultText);
-    static void select(QComboBox *combo, const QString &name);
-
     QComboBox *m_outline, *m_hatch, *m_dim;
     QComboBox *m_hidden = nullptr;          // withHidden 일 때만
     QComboBox *m_center = nullptr;          // addCenter() 를 부른 뒤에만

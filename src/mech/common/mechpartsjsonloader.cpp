@@ -245,6 +245,75 @@ QVector<KeySize> loadKeySizesFromJson(const QString &fileName, bool woodruff) {
     return out;
 }
 
+namespace {
+// 값 하나(key) 또는 범위(keyMin ~ keyMax)의 가운데. 없으면 0
+double midValue(const QJsonObject &o, const QString &key) {
+    if (o.contains(key)) return o.value(key).toDouble();
+    return (o.value(key + QStringLiteral("Min")).toDouble() + o.value(key + QStringLiteral("Max")).toDouble()) / 2.0;
+}
+}
+
+QVector<PinSize> loadPinSizesFromJson(const QString &fileName) {
+    QVector<PinSize> out;
+    QJsonDocument doc = readMechPartsJson(fileName);
+    if (!doc.isArray()) return out;
+    const QJsonArray arr = doc.array();
+    for (const QJsonValue &v : arr) {
+        if (!v.isObject()) continue;
+        QJsonObject o = v.toObject();
+        PinSize sz;
+        sz.label = o.value("label").toString();
+        sz.d     = o.value("d").toDouble();
+        sz.c     = o.value("c").toDouble();
+        sz.a     = o.value("a").toDouble();
+        if (o.contains("aMin")) sz.a = (o.value("aMin").toDouble() + o.value("aMax").toDouble()) / 2.0;
+        sz.s     = o.value("s").toDouble();
+        sz.d1Min = o.value("d1Min").toDouble();
+        sz.d1Max = o.value("d1Max").toDouble();
+        sz.b     = o.value("b").toDouble();
+        sz.eyeMin = o.value("eyeMin").toDouble();
+        sz.eyeMax = o.value("eyeMax").toDouble();
+        sz.major = o.value("M").toDouble();
+        if (sz.major > 0.0) {
+            sz.pitch     = o.value("P").toDouble();
+            sz.threadLen = o.contains("t1") ? o.value("t1").toDouble() : midValue(o, QStringLiteral("b"));
+            sz.holeLen   = o.value("t2").toDouble();
+            sz.pilotD    = midValue(o, QStringLiteral("d3"));
+            sz.pilotLen  = o.contains("t3") ? o.value("t3").toDouble() : midValue(o, QStringLiteral("z"));
+            sz.neck      = o.value("neck").toDouble();
+        }
+        sz.r1Min = o.value("r1Min").toDouble();
+        sz.r1Max = o.value("r1Max").toDouble();
+        sz.lMin  = o.value("lMin").toDouble();
+        sz.lMax  = o.value("lMax").toDouble();
+        if (sz.label.isEmpty() || sz.d <= 0.0 || sz.c < 0.0) continue;
+        if (sz.r1Min < 0.0 || sz.r1Max < sz.r1Min || sz.lMin <= 0.0 || sz.lMax < sz.lMin) continue;
+        // 모따기와 둥글기는 반지름보다 작아야 하고, 가장 짧은 핀에서도 양 끝이 겹치지 않아야 한다
+        if (2.0 * sz.chamferDrop() >= sz.d || 2.0 * sz.r1() >= sz.d || 2.0 * sz.c >= sz.lMin) continue;
+        if (sz.a < 0.0) continue;
+        if (sz.b > 0.0) {
+            // 분할 핀: 다리는 구멍보다 가늘고, 고리는 다리보다 넓고, 고리 길이는 고리 폭보다 길어야 한다
+            if (sz.a <= 0.0 || sz.d1Min <= 0.0 || sz.d1Max < sz.d1Min || sz.d1Max >= sz.d) continue;
+            if (sz.eyeMin <= sz.d1Max || sz.eyeMax < sz.eyeMin || sz.b < sz.eyeMax) continue;
+        } else if (2.0 * sz.a >= sz.d || 2.0 * sz.a >= sz.lMin) {
+            continue;
+        }
+        // 나사붙이 테이퍼 핀: 나사가 가장 짧은 핀 안에 들고, 넓힌 입구·가는 끝이 나사와 맞아야 한다
+        if (sz.major > 0.0) {
+            if (sz.pitch <= 0.0 || sz.pitch >= 0.5 * sz.major || sz.pilotD <= 0.0 || sz.pilotLen <= 0.0) continue;
+            if (sz.threadLen <= sz.pilotLen || sz.major > sz.d) continue;
+            if (sz.holeLen > 0.0 && (sz.pilotD < sz.major || sz.pilotD >= sz.d || sz.holeLen < sz.threadLen
+                                     || sz.holeLen + sz.a >= sz.lMin)) continue;
+            if (sz.holeLen <= 0.0 && (sz.pilotD >= sz.major || sz.neck <= 0.0
+                                      || sz.threadLen + sz.neck >= sz.lMin)) continue;
+        }
+        // 스프링 핀: 두께가 구멍보다 얇고, 끼우기 전 바깥지름이 구멍보다 커야 한다
+        if (sz.s > 0.0 && (2.0 * sz.s >= sz.d || sz.d1Min <= sz.d || sz.d1Max < sz.d1Min)) continue;
+        out.append(sz);
+    }
+    return out;
+}
+
 QVector<HexBoltSize> loadHexBoltSizesFromJson(const QString &fileName) {
     QVector<HexBoltSize> out;
     QJsonDocument doc = readMechPartsJson(fileName);

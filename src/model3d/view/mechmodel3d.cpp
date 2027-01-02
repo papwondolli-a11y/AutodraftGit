@@ -6,6 +6,7 @@
 #include "projectionview.h"
 
 #include "fittolerancecalculator.h"
+#include "mechpartstandards.h"
 
 #include "mechpartdata.h"
 #include "mechparttag.h"
@@ -1478,6 +1479,321 @@ QList<Model3DMeshPart> MechModel3D::hexBoltParts(double dNom, double s, double k
     // Blender 용 나사골 커터 (3D 보기에서는 그리지 않음 — 어두운 띠 유지)
     if (pitch > kEps && L - tStart > kEps)
         parts << threadCutterPart(name, 1, tStart, L, true, r, pitch, f);
+    return parts;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 핀: 하나의 닫힌 회전체. 기준점 쪽 끝(모따기 또는 둥글기) → 몸통 → 반대쪽 끝(모따기)
+// ─────────────────────────────────────────────────────────────────────────────
+QList<Model3DMeshPart> MechModel3D::pinParts(double d, double L, double baseChamfer, double baseRound,
+                                             double tipChamfer, const QString &fit, const QPointF &origin,
+                                             double angleDeg, const QString &name)
+{
+    QList<Model3DMeshPart> parts;
+    const double r = d * 0.5;
+    const double slope = std::tan(15.0 * M_PI / 180.0);
+    const double base = std::max(baseChamfer, baseRound);
+    if (d <= 0.0 || L <= 0.0 || baseChamfer < 0.0 || baseRound < 0.0 || tipChamfer < 0.0 ||
+        base + tipChamfer >= L || baseRound >= r || std::max(baseChamfer, tipChamfer) * slope >= r)
+        return parts;
+    const Frame f = makeFrame(origin, angleDeg);
+
+    std::vector<ProfilePt> prof;
+    prof.push_back({0.0, 0.0});
+    if (baseRound > kEps) {
+        const int steps = 8;                                   // 90° 를 8등분
+        for (int i = 0; i <= steps; ++i) {
+            const double t = 0.5 * M_PI * i / steps;
+            prof.push_back({baseRound * (1.0 - std::sin(t)), r - baseRound * (1.0 - std::cos(t))});
+        }
+        std::reverse(prof.begin() + 1, prof.end());            // 끝면에서 몸통 쪽으로
+    } else {
+        prof.push_back({0.0, r - baseChamfer * slope});
+        if (baseChamfer > kEps)
+            prof.push_back({baseChamfer, r});
+    }
+    prof.push_back({L - tipChamfer, r});
+    if (tipChamfer > kEps)
+        prof.push_back({L, r - tipChamfer * slope});
+    prof.push_back({L, 0.0});
+
+    Model3DMeshGroup steel;
+    steel.material = QStringLiteral("Steel");
+    revolveOpen(steel.tris, prof, f);
+
+    Model3DMeshPart part;
+    part.name = name;
+    part.type = QStringLiteral("MechPin");
+    part.groups << steel;
+
+    // 끼워맞춤 면: 지름이 일정한 몸통 (공차표에 있는 기호면 위·아래 허용차를 함께 둔다)
+    Model3DFitFeature ft = fitFeature(f.map(0.0, 0.0, 0.0), f.c, f.s, base, L - tipChamfer, r, false);
+    ft.label = QStringLiteral("Ø%1").arg(d);
+    const FitToleranceResult tr = FitToleranceCalculator::calculate(d, fit);
+    if (!fit.isEmpty() && tr.valid) {
+        ft.hasTol = true;
+        ft.upper = tr.upper;
+        ft.lower = tr.lower;
+        ft.label += QLatin1Char(' ') + fit;
+    }
+    part.fits << ft;
+    parts << part;
+    return parts;
+}
+
+// 테이퍼 핀: 볼록한 끝(구의 일부) → 1:50 으로 가늘어지는 몸통 → 볼록한 끝.
+//   옆면이 원통이 아니라 끼워맞춤 면은 두지 않는다 (간섭 계산은 원통면끼리만 한다)
+QList<Model3DMeshPart> MechModel3D::taperPinParts(double d, double L, double a, const QPointF &origin,
+                                                  double angleDeg, const QString &name)
+{
+    QList<Model3DMeshPart> parts;
+    if (d <= 0.0 || a <= 0.0 || 2.0 * a >= L || 2.0 * a >= d)
+        return parts;
+    const Frame f = makeFrame(origin, angleDeg);
+    const double thin = d * 0.5;
+    const double thick = (d + (L - 2.0 * a) * kPinTaper) * 0.5;
+    // 모서리와 꼭짓점을 지나는 구의 반지름
+    const double sphereThick = (thick * thick + a * a) / (2.0 * a);
+    const double sphereThin = (thin * thin + a * a) / (2.0 * a);
+    const int steps = 8;
+
+    std::vector<ProfilePt> prof;
+    for (int i = 0; i <= steps; ++i) {            // 굵은 쪽: 꼭짓점 → 모서리
+        const double r = thick * i / steps;
+        prof.push_back({sphereThick - std::sqrt(sphereThick * sphereThick - r * r), r});
+    }
+    for (int i = steps; i >= 0; --i) {            // 가는 쪽: 모서리 → 꼭짓점
+        const double r = thin * i / steps;
+        prof.push_back({L - sphereThin + std::sqrt(sphereThin * sphereThin - r * r), r});
+    }
+
+    Model3DMeshGroup steel;
+    steel.material = QStringLiteral("Steel");
+    revolveOpen(steel.tris, prof, f);
+    Model3DMeshPart part;
+    part.name = name;
+    part.type = QStringLiteral("MechPin");
+    part.groups << steel;
+    parts << part;
+    return parts;
+}
+
+namespace {
+// 사각형 하나 (A→B→C→D 로 돌 때 오른손 법칙의 방향이 바깥)
+void addQuad(QVector<QVector3D> &out, const QVector3D &A, const QVector3D &B, const QVector3D &C, const QVector3D &D)
+{
+    addTri(out, A, B, C);
+    addTri(out, A, C, D);
+}
+
+// 홈(너비 slot, +z 쪽)이 난 고리의 점 k (0..n). 홈의 양쪽 벽이 서로 나란하도록 반지름마다 시작 각도가 다르다
+QVector3D slottedRingPoint(const Frame &f, double x, double r, double slot, int k, int n)
+{
+    const double start = std::asin(slot * 0.5 / r);
+    const double t = start + (2.0 * M_PI - 2.0 * start) * double(k) / n;
+    return f.map(x, r * std::sin(t), r * std::cos(t));
+}
+} // namespace
+
+// 스프링 핀: 옆이 길게 갈라진 관. 양 끝은 바깥쪽만 모따기한다.
+//   구멍에 눌러 끼우는 핀이라 끼워맞춤 면(원통 허용차)은 두지 않는다
+QList<Model3DMeshPart> MechModel3D::springPinParts(double outerD, double innerD, double endD, double a, double slot,
+                                                   double L, const QPointF &origin, double angleDeg,
+                                                   const QString &name)
+{
+    QList<Model3DMeshPart> parts;
+    if (innerD <= 0.0 || endD <= innerD || outerD < endD || a <= 0.0 || 2.0 * a >= L || slot <= 0.0 || slot >= innerD)
+        return parts;
+    const Frame f = makeFrame(origin, angleDeg);
+    const int n = radialSteps();
+    const double x[4] = {0.0, a, L - a, L};                                        // 단면의 위치
+    const double R[4] = {endD * 0.5, outerD * 0.5, outerD * 0.5, endD * 0.5};      // 그 자리의 바깥 반지름
+    const double r = innerD * 0.5;
+
+    Model3DMeshGroup steel;
+    steel.material = QStringLiteral("Steel");
+    QVector<QVector3D> &out = steel.tris;
+    for (int k = 0; k < n; ++k) {
+        for (int i = 0; i < 3; ++i) {
+            addQuad(out, slottedRingPoint(f, x[i], R[i], slot, k, n), slottedRingPoint(f, x[i + 1], R[i + 1], slot, k, n),
+                    slottedRingPoint(f, x[i + 1], R[i + 1], slot, k + 1, n), slottedRingPoint(f, x[i], R[i], slot, k + 1, n));
+            addQuad(out, slottedRingPoint(f, x[i], r, slot, k, n), slottedRingPoint(f, x[i], r, slot, k + 1, n),
+                    slottedRingPoint(f, x[i + 1], r, slot, k + 1, n), slottedRingPoint(f, x[i + 1], r, slot, k, n));
+        }
+        // 양 끝의 고리 면
+        addQuad(out, slottedRingPoint(f, 0.0, R[0], slot, k, n), slottedRingPoint(f, 0.0, R[0], slot, k + 1, n),
+                slottedRingPoint(f, 0.0, r, slot, k + 1, n), slottedRingPoint(f, 0.0, r, slot, k, n));
+        addQuad(out, slottedRingPoint(f, L, R[3], slot, k, n), slottedRingPoint(f, L, r, slot, k, n),
+                slottedRingPoint(f, L, r, slot, k + 1, n), slottedRingPoint(f, L, R[3], slot, k + 1, n));
+    }
+    // 홈의 두 벽
+    for (int i = 0; i < 3; ++i) {
+        addQuad(out, slottedRingPoint(f, x[i], r, slot, 0, n), slottedRingPoint(f, x[i + 1], r, slot, 0, n),
+                slottedRingPoint(f, x[i + 1], R[i + 1], slot, 0, n), slottedRingPoint(f, x[i], R[i], slot, 0, n));
+        addQuad(out, slottedRingPoint(f, x[i], R[i], slot, n, n), slottedRingPoint(f, x[i + 1], R[i + 1], slot, n, n),
+                slottedRingPoint(f, x[i + 1], r, slot, n, n), slottedRingPoint(f, x[i], r, slot, n, n));
+    }
+
+    Model3DMeshPart part;
+    part.name = name;
+    part.type = QStringLiteral("MechPin");
+    part.groups << steel;
+    parts << part;
+    return parts;
+}
+
+namespace {
+// 분할 핀 철사의 한 자리: 반원 단면의 평평한 쪽(inner)과 볼록한 쪽(outer)의 위치 (x = 다리 방향, y = 왼쪽)
+struct WireStation {
+    QPointF inner, outer;
+};
+} // namespace
+
+// 분할 핀: 긴 다리 끝 → 고리 → 짧은 다리 끝으로 반원 단면을 이어 붙인다.
+//   구멍에 헐겁게 끼우는 핀이라 끼워맞춤 면은 두지 않는다
+QList<Model3DMeshPart> MechModel3D::splitPinParts(double legD, double eyeD, double holeD, double eyeAt, double tail,
+                                                  double cut, double L, const QPointF &origin, double angleDeg,
+                                                  const QString &name)
+{
+    QList<Model3DMeshPart> parts;
+    if (legD <= 0.0 || holeD <= 0.0 || eyeD <= holeD || eyeAt <= eyeD * 0.5 || tail <= 0.0 || cut < 0.0 || cut > tail
+        || L <= 0.0)
+        return parts;
+    const Frame f = makeFrame(origin, angleDeg);
+    const double r = legD * 0.5;
+    const double g = 0.005 * legD;      // 두 다리의 면이 겹치지 않게 아주 조금 띄운다 (한 덩어리의 닫힌 입체)
+    const double R = eyeD * 0.5, h = holeD * 0.5;
+    const double outerStart = splitPinNeckAngle(eyeAt, r, R);
+    const double innerStart = splitPinNeckAngle(eyeAt, g, h);
+
+    std::vector<WireStation> path;
+    path.push_back({QPointF(L + tail, g), QPointF(L + tail - cut, r)});
+    path.push_back({QPointF(0.0, g), QPointF(0.0, r)});
+    const int around = radialSteps();
+    for (int i = 0; i <= around; ++i) {
+        const double to = outerStart + (2.0 * M_PI - 2.0 * outerStart) * double(i) / around;
+        const double ti = innerStart + (2.0 * M_PI - 2.0 * innerStart) * double(i) / around;
+        path.push_back({QPointF(-eyeAt + h * std::cos(ti), h * std::sin(ti)),
+                        QPointF(-eyeAt + R * std::cos(to), R * std::sin(to))});
+    }
+    path.push_back({QPointF(0.0, -g), QPointF(0.0, -r)});
+    path.push_back({QPointF(L, -g), QPointF(L, -r)});
+
+    // 단면의 점 k (0..m): 앞쪽(+z) 모서리 → 볼록한 쪽 → 뒤쪽 모서리. m 과 0 사이가 평평한 면이다
+    const int m = std::max(12, around / 2);
+    std::vector<QVector3D> pts;
+    for (size_t i = 0; i < path.size(); ++i) {
+        for (int k = 0; k <= m; ++k) {
+            const double t = M_PI * double(k) / m;
+            const QPointF p = path[i].inner + (path[i].outer - path[i].inner) * std::sin(t);
+            pts.push_back(f.map(p.x(), p.y(), r * std::cos(t)));
+        }
+    }
+
+    Model3DMeshGroup steel;
+    steel.material = QStringLiteral("Steel");
+    const size_t ring = size_t(m) + 1;
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        for (size_t k = 0; k < ring; ++k) {
+            const size_t n = (k + 1) % ring;
+            addQuad(steel.tris, pts[i * ring + k], pts[i * ring + n], pts[(i + 1) * ring + n], pts[(i + 1) * ring + k]);
+        }
+    }
+    // 두 다리의 끝면
+    const size_t last = (path.size() - 1) * ring;
+    for (size_t k = 1; k + 1 < ring; ++k) {
+        addTri(steel.tris, pts[0], pts[k + 1], pts[k]);
+        addTri(steel.tris, pts[last], pts[last + k], pts[last + k + 1]);
+    }
+
+    Model3DMeshPart part;
+    part.name = name;
+    part.type = QStringLiteral("MechPin");
+    part.groups << steel;
+    parts << part;
+    return parts;
+}
+
+QList<Model3DMeshPart> MechModel3D::threadPinParts(PinType type, const PinSize &size, double L,
+                                                   const QPointF &origin, double angleDeg, const QString &name)
+{
+    QList<Model3DMeshPart> parts;
+    if (size.d <= 0.0 || size.major <= 0.0 || size.pitch <= 0.0 || L <= 0.0)
+        return parts;
+    const Frame f = makeFrame(origin, angleDeg);
+    const ThreadPinShape p = threadPinShape(type, size, L);
+    const double thin = size.d * 0.5, thick = p.thickD * 0.5, pilot = p.pilotD * 0.5;
+    const double R = size.major * 0.5, minor = p.minorD * 0.5;
+    const int steps = 8;
+
+    // 축에서 시작해 굵은 쪽 끝을 지나 가는 끝의 축에서 끝나는 윤곽. 나사 면은 threadEdge 번째 변이다
+    std::vector<ProfilePt> prof;
+    size_t threadEdge = 0;
+    if (type == PinType::TaperInner) {
+        prof.push_back({p.coneTo, 0.0});            // 구멍: 드릴 끝 → 입구
+        prof.push_back({p.holeTo, minor});
+        prof.push_back({p.threadTo, minor});
+        threadEdge = prof.size() - 1;
+        prof.push_back({p.pilotTo, minor});
+        prof.push_back({p.pilotTo, pilot});
+        prof.push_back({0.0, pilot});
+        prof.push_back({0.0, p.faceD * 0.5});
+        prof.push_back({p.taperAt, thick});
+    } else {
+        const double sphere = p.crown > kEps ? (pilot * pilot + p.crown * p.crown) / (2.0 * p.crown) : 0.0;
+        for (int i = 0; i <= steps; ++i) {          // 나사 끝의 볼록한 면
+            const double r = pilot * i / steps;
+            prof.push_back({sphere > 0.0 ? sphere - std::sqrt(sphere * sphere - r * r) : 0.0, r});
+        }
+        prof.push_back({p.pilotTo, pilot});
+        prof.push_back({p.shoulder, R});
+        threadEdge = prof.size() - 1;
+        prof.push_back({p.threadTo, R});
+        prof.push_back({p.taperAt, thick});
+    }
+    if (p.tipA > kEps) {                            // 가는 쪽: 모서리 → 꼭짓점
+        const double sphere = (thin * thin + p.tipA * p.tipA) / (2.0 * p.tipA);
+        for (int i = steps; i >= 0; --i) {
+            const double r = thin * i / steps;
+            prof.push_back({L - sphere + std::sqrt(sphere * sphere - r * r), r});
+        }
+    } else {
+        prof.push_back({L, thin});
+        prof.push_back({L, 0.0});
+    }
+
+    Model3DMeshGroup steel, thread;
+    steel.material = QStringLiteral("Steel");
+    thread.material = QStringLiteral("Thread");
+    for (size_t i = 0; i + 1 < prof.size(); ++i) {
+        std::vector<ProfilePt> edge;
+        edge.push_back(prof[i]);
+        edge.push_back(prof[i + 1]);
+        revolveOpen(i == threadEdge ? thread.tris : steel.tris, edge, f);
+    }
+    Model3DMeshPart part;
+    part.name = name;
+    part.type = QStringLiteral("MechPin");
+    part.groups << steel << thread;
+    parts << part;
+
+    // Blender 용 나사골 커터 (3D 보기에서는 그리지 않음)
+    if (type == PinType::TaperOuter) {
+        if (p.threadTo - p.pilotTo > size.pitch)
+            parts << threadCutterPart(name, 1, p.pilotTo, p.threadTo, false, R, size.pitch, f);
+    } else if (p.threadTo - p.pilotTo > size.pitch) {
+        Model3DMeshPart cutter;
+        cutter.name = name + QStringLiteral("_나사커터");
+        cutter.type = QStringLiteral("Cutter");
+        cutter.cutterFor = name;
+        Model3DMeshGroup cg;
+        cg.material = QStringLiteral("Cutter");
+        // 넓힌 입구에서 시작해 나사 깊이 안에서 끝난다
+        addInternalThreadCutterAxis(cg.tris, p.pilotTo, p.threadTo - 3.0 * size.pitch / 8.0, minor, R, size.pitch,
+                                    makeAxis(QVector3D(0.0f, 0.0f, 0.0f), QVector3D(1.0f, 0.0f, 0.0f)), f);
+        cutter.groups << cg;
+        parts << cutter;
+    }
     return parts;
 }
 
@@ -4695,6 +5011,49 @@ Model3D MechModel3D::build(MyGraphicsScene *scene, bool forView)
                                          pr.value(QStringLiteral("pitch")).toDouble(),
                                          pr.value(QStringLiteral("threadLen")).toDouble(),
                                          origin, angleDeg, name);
+        } else if (info.type == QLatin1String("MechPin") &&
+                   pr.value(QStringLiteral("Kind")).toInt() == static_cast<int>(PinType::Taper)) {
+            model.meshes << taperPinParts(pr.value(QStringLiteral("d")).toDouble(),
+                                          pr.value(QStringLiteral("L")).toDouble(),
+                                          pr.value(QStringLiteral("a")).toDouble(), origin, angleDeg, name);
+        } else if (info.type == QLatin1String("MechPin") && pr.contains(QStringLiteral("major"))) {
+            // 나사붙이 테이퍼 핀
+            PinSize z;
+            z.d = pr.value(QStringLiteral("d")).toDouble();
+            z.a = pr.value(QStringLiteral("a")).toDouble();
+            z.major = pr.value(QStringLiteral("major")).toDouble();
+            z.pitch = pr.value(QStringLiteral("pitch")).toDouble();
+            z.threadLen = pr.value(QStringLiteral("threadLen")).toDouble();
+            z.holeLen = pr.value(QStringLiteral("holeLen")).toDouble();
+            z.pilotD = pr.value(QStringLiteral("pilotD")).toDouble();
+            z.pilotLen = pr.value(QStringLiteral("pilotLen")).toDouble();
+            z.neck = pr.value(QStringLiteral("neck")).toDouble();
+            model.meshes << threadPinParts(static_cast<PinType>(pr.value(QStringLiteral("Kind")).toInt()), z,
+                                           pr.value(QStringLiteral("L")).toDouble(), origin, angleDeg, name);
+        } else if (info.type == QLatin1String("MechPin") &&
+                   pr.value(QStringLiteral("Kind")).toInt() == static_cast<int>(PinType::Split)) {
+            model.meshes << splitPinParts(pr.value(QStringLiteral("legD")).toDouble(),
+                                          pr.value(QStringLiteral("eyeD")).toDouble(),
+                                          pr.value(QStringLiteral("holeD")).toDouble(),
+                                          pr.value(QStringLiteral("eyeAt")).toDouble(),
+                                          pr.value(QStringLiteral("tail")).toDouble(),
+                                          pr.value(QStringLiteral("cut")).toDouble(),
+                                          pr.value(QStringLiteral("L")).toDouble(), origin, angleDeg, name);
+        } else if (info.type == QLatin1String("MechPin") &&
+                   pr.value(QStringLiteral("Kind")).toInt() == static_cast<int>(PinType::Spring)) {
+            model.meshes << springPinParts(pr.value(QStringLiteral("outerD")).toDouble(),
+                                           pr.value(QStringLiteral("innerD")).toDouble(),
+                                           pr.value(QStringLiteral("endD")).toDouble(),
+                                           pr.value(QStringLiteral("a")).toDouble(),
+                                           pr.value(QStringLiteral("slot")).toDouble(),
+                                           pr.value(QStringLiteral("L")).toDouble(), origin, angleDeg, name);
+        } else if (info.type == QLatin1String("MechPin")) {
+            model.meshes << pinParts(pr.value(QStringLiteral("d")).toDouble(),
+                                     pr.value(QStringLiteral("L")).toDouble(),
+                                     pr.value(QStringLiteral("baseChamfer")).toDouble(),
+                                     pr.value(QStringLiteral("baseRound")).toDouble(),
+                                     pr.value(QStringLiteral("tipChamfer")).toDouble(),
+                                     pr.value(QStringLiteral("fit")).toString(), origin, angleDeg, name);
         }
         for (int m = firstMesh; m < model.meshes.size(); ++m)
             model.meshes[m].partId = id;

@@ -1,6 +1,7 @@
 #ifndef MECHMODEL3D_H
 #define MECHMODEL3D_H
 
+#include "mechpartstandards.h"
 #include "buildingmodel3d.h"
 #include "extrudefeature.h"
 #include "holefeature.h"
@@ -53,6 +54,33 @@ public:
     static QList<Model3DMeshPart> hexBoltParts(double dNom, double s, double k, double L, double pitch,
                                                double threadLen, const QPointF &origin, double angleDeg,
                                                const QString &name);
+
+    // 핀 (origin = 기준점 쪽 끝의 중심, angleDeg = 길이 방향). 기준점 쪽 끝은 모따기 baseChamfer 또는 둥글기 baseRound,
+    //   반대쪽 끝은 모따기 tipChamfer (모두 길이, 모따기 각도 15°). fit = 끼워맞춤 기호 (예: m6)
+    static QList<Model3DMeshPart> pinParts(double d, double L, double baseChamfer, double baseRound,
+                                           double tipChamfer, const QString &fit, const QPointF &origin,
+                                           double angleDeg, const QString &name);
+
+    // 테이퍼 핀 (origin = 굵은 쪽 끝의 꼭짓점, angleDeg = 가는 쪽으로 가는 방향). d = 가는 쪽 지름, a = 양 끝 볼록한 부분 길이
+    static QList<Model3DMeshPart> taperPinParts(double d, double L, double a, const QPointF &origin,
+                                                double angleDeg, const QString &name);
+
+    // 스프링 핀 (origin = 한쪽 끝의 중심, angleDeg = 길이 방향). 홈은 도면 앞쪽(+z)을 향한다.
+    //   outerD·innerD = 바깥·안지름, endD = 모따기 끝의 바깥지름, a = 모따기 길이, slot = 홈 너비
+    static QList<Model3DMeshPart> springPinParts(double outerD, double innerD, double endD, double a, double slot,
+                                                 double L, const QPointF &origin, double angleDeg,
+                                                 const QString &name);
+
+    // 분할 핀 (origin = 고리 바로 아래의 중심, angleDeg = 다리 방향). 반원 철사를 접은 한 덩어리이고
+    //   긴 다리는 진행 방향의 왼쪽이다. 치수의 뜻은 SplitPinShape 와 같다
+    static QList<Model3DMeshPart> splitPinParts(double legD, double eyeD, double holeD, double eyeAt, double tail,
+                                                double cut, double L, const QPointF &origin, double angleDeg,
+                                                const QString &name);
+
+    // 나사붙이 테이퍼 핀 (origin = 나사가 있는 굵은 쪽 끝의 중심, angleDeg = 가는 끝 방향).
+    //   나사산은 볼트처럼 어두운 면으로 보이고, Blender 용 나사 커터를 따로 붙인다
+    static QList<Model3DMeshPart> threadPinParts(PinType type, const PinSize &size, double L, const QPointF &origin,
+                                                 double angleDeg, const QString &name);
 
     // 해칭 단면 회전체 (origin = 회전축 시작점, angleDeg = 축 방향, loops = RevolveProfile 축 좌표 단면)
     //   fits = 원통면 끼워맞춤 기호 (키 RevolveCylinder::key(), 예 "H:37" → "H7")

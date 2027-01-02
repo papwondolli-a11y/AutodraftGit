@@ -55,6 +55,9 @@ QVector<WasherSize>     loadWasherSizesFromJson(const QString &fileName);
 // 키 — woodruff 가 true 면 반달키(d0 필요), false 면 평행키.
 // 치수가 성립하지 않는 행(b, h <= 0, 모따기가 너무 큼, 반달키의 h 가 반지름 이상)은 건너뛴다.
 QVector<KeySize>        loadKeySizesFromJson(const QString &fileName, bool woodruff);
+// 핀 — 모든 종류가 같은 형식 (r1Min·r1Max 는 맞춤 핀, a 는 테이퍼 핀, aMin·aMax·s·d1Min·d1Max 는 스프링 핀, b·eyeMin·eyeMax 는 분할 핀, M·P·d3 등은 나사붙이 테이퍼 핀에만 있다).
+// 호칭이 없거나(출처를 적은 줄) 치수가 성립하지 않는 행은 건너뛴다.
+QVector<PinSize>        loadPinSizesFromJson(const QString &fileName);
 // kKsPreferredBoltLengths는 구조체 배열이 아니라 정수 배열이라 JSON 형태가 다르다
 // (예: [10, 12, 16, ...]) — 별도 파서로 분리.
 QVector<int>            loadBoltLengthsFromJson(const QString &fileName = QStringLiteral("bolt/boltlengths.json"));

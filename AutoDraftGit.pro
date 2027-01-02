@@ -410,9 +410,15 @@ SOURCES += \
     src/mech/fastener/washersetupdialog.cpp \
     src/mech/fastener/keytool.cpp \
     src/mech/fastener/keysetupdialog.cpp \
+    src/mech/fastener/pintool.cpp \
+    src/mech/fastener/pinsetupdialog.cpp \
     src/mech/bearing/bearingpickerdialog.cpp \
     src/mech/bearing/bearinglayer.cpp \
     src/tools/draw/polygontool.cpp \
+    src/model3d/part/slotcut.cpp \
+    src/tools/draw/slottool.cpp \
+    src/tools/draw/slot2dialog.cpp \
+    src/tools/draw/slot2tool.cpp \
     src/tools/draw/angledlinetool.cpp \
     src/tools/draw/rectangletool.cpp \
     src/tools/draw/rectangledialog.cpp \
@@ -834,9 +840,15 @@ HEADERS += \
     src/mech/fastener/washersetupdialog.h \
     src/mech/fastener/keytool.h \
     src/mech/fastener/keysetupdialog.h \
+    src/mech/fastener/pintool.h \
+    src/mech/fastener/pinsetupdialog.h \
     src/mech/bearing/bearingpickerdialog.h \
     src/mech/bearing/bearinglayer.h \
     src/tools/draw/polygontool.h \
+    src/model3d/part/slotcut.h \
+    src/tools/draw/slottool.h \
+    src/tools/draw/slot2dialog.h \
+    src/tools/draw/slot2tool.h \
     src/tools/draw/angledlinetool.h \
     src/tools/draw/rectangletool.h \
     src/tools/draw/rectangledialog.h \

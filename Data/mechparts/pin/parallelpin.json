@@ -1,0 +1,16 @@
+[
+    { "source": "CHANGHO INC (changhoinc.com) 부품 도면 자료실, 기준 KS B ISO 2338" },
+    { "label": "1", "d": 1, "c": 0.2, "lMin": 4, "lMax": 10 },
+    { "label": "1.5", "d": 1.5, "c": 0.3, "lMin": 4, "lMax": 16 },
+    { "label": "2", "d": 2, "c": 0.35, "lMin": 6, "lMax": 20 },
+    { "label": "2.5", "d": 2.5, "c": 0.4, "lMin": 6, "lMax": 24 },
+    { "label": "3", "d": 3, "c": 0.5, "lMin": 8, "lMax": 30 },
+    { "label": "4", "d": 4, "c": 0.63, "lMin": 8, "lMax": 40 },
+    { "label": "5", "d": 5, "c": 0.8, "lMin": 10, "lMax": 50 },
+    { "label": "6", "d": 6, "c": 1.2, "lMin": 12, "lMax": 60 },
+    { "label": "8", "d": 8, "c": 1.6, "lMin": 14, "lMax": 80 },
+    { "label": "10", "d": 10, "c": 2, "lMin": 18, "lMax": 95 },
+    { "label": "12", "d": 12, "c": 2.5, "lMin": 22, "lMax": 140 },
+    { "label": "16", "d": 16, "c": 3, "lMin": 26, "lMax": 180 },
+    { "label": "20", "d": 20, "c": 3.5, "lMin": 35, "lMax": 200 }
+]
